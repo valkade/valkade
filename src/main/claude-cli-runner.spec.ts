@@ -25,6 +25,7 @@ import {
   resolveClaudeCliApproval,
   resolveClaudeCliQuestion,
   runClaudeCliChatTurn,
+  runClaudeCliTurnWithSummary,
   sanitizeClaudeSuggestedTitle,
   setClaudeCliBridgeForTests,
   setClaudeCliSpawnForTests,
@@ -125,8 +126,87 @@ describe('claude-cli-runner', () => {
     expect(args).not.toContain('--effort');
   });
 
-  it('excludes claude-cli from Python LangGraph subagent sources', () => {
-    expect(subagentSource(createPinnedClaudeCliProvider(), 'Claude Code')).toBeNull();
+  it('includes claude-cli as a selectable subagent source', () => {
+    const src = subagentSource(createPinnedClaudeCliProvider(), 'Claude Code');
+    expect(src).toMatchObject({
+      provider: 'claude-cli',
+      label: 'Claude Code',
+      local: false,
+      launchable: false,
+    });
+  });
+
+  it('bridges ValkAde sub-agent tools and disables native Agent on main turns when subagentsEnabled is true', () => {
+    const args = buildClaudeCliArgs({
+      modelId: 'claude-opus-5-5',
+      effort: 'high',
+      sessionId: null,
+      applyMode: true,
+      autoApplyMode: false,
+      composerMode: 'agent',
+      allowWebAccess: false,
+      settings: { ...DEFAULT_CLAUDE_CLI_SETTINGS },
+      workspaceNotes: [],
+      mcpConfigPath: '/tmp/valkade-mcp.json',
+      mcpBridgeAttached: true,
+      subagentsEnabled: true,
+    });
+    const allowed = args[args.indexOf('--allowedTools') + 1] ?? '';
+    expect(allowed).toContain('mcp__valkade__spawn_subagent');
+    expect(allowed).toContain('mcp__valkade__wait_for_subagents');
+    expect(allowed).toContain('mcp__valkade__stop_subagent');
+    const disallowed = args[args.indexOf('--disallowedTools') + 1] ?? '';
+    expect(disallowed).toContain('Agent');
+    const sysPrompt = args[args.indexOf('--append-system-prompt') + 1] ?? '';
+    expect(sysPrompt).toContain('spawn_subagent');
+  });
+
+  it('enforces sub-agent role tool groups, --no-session-persistence, and --strict-mcp-config', () => {
+    const args = buildClaudeCliArgs({
+      modelId: 'claude-sonnet-5-5',
+      effort: 'low',
+      sessionId: 'should-not-resume',
+      applyMode: true,
+      autoApplyMode: false,
+      composerMode: 'agent',
+      allowWebAccess: true,
+      settings: { ...DEFAULT_CLAUDE_CLI_SETTINGS },
+      workspaceNotes: [],
+      mcpConfigPath: '/tmp/valkade-mcp.json',
+      mcpBridgeAttached: true,
+      subagent: {
+        parentConversationId: 'parent-1',
+        parentTurnId: 'turn-1',
+        name: 'Explorer',
+        role: {
+          name: 'Explorer',
+          readOnly: true,
+          tools: ['read', 'search'],
+          instructions: 'Focus on public APIs only.',
+        },
+      },
+    });
+    expect(args).toContain('--no-session-persistence');
+    expect(args).not.toContain('--resume');
+    expect(args).toContain('--strict-mcp-config');
+    expect(args[args.indexOf('--permission-mode') + 1]).toBe('plan');
+    const disallowed = (args[args.indexOf('--disallowedTools') + 1] ?? '').split(',');
+    expect(disallowed).toContain('Agent');
+    expect(disallowed).toContain('AskUserQuestion');
+    expect(disallowed).toContain('Edit');
+    expect(disallowed).toContain('Bash');
+    expect(disallowed).toContain('WebSearch');
+    expect(disallowed).toContain('LSP');
+    expect(disallowed).toContain('mcp__valkade__propose_theme');
+    expect(disallowed).toContain('mcp__valkade__spawn_subagent');
+    expect(disallowed).not.toContain('Read');
+    expect(disallowed).not.toContain('Grep');
+    const allowed = args[args.indexOf('--allowedTools') + 1] ?? '';
+    expect(allowed).toContain('mcp__valkade__retrieve_workspace_semantic');
+    expect(allowed).not.toContain('mcp__valkade__lsp_get_diagnostics');
+    const sysPrompt = args[args.indexOf('--append-system-prompt') + 1] ?? '';
+    expect(sysPrompt).toContain('Role instructions (Explorer):');
+    expect(sysPrompt).toContain('Focus on public APIs only.');
   });
 
   it('builds manual + host permission-prompt args in Editor mode when routeApprovals is enabled', () => {
@@ -647,5 +727,440 @@ describe('claude-cli-runner', () => {
     expect(hasPendingClaudeCliApproval('conv-abort-pending', 'req-stuck-1')).toBe(false);
     expect(mcpPath).toBeTruthy();
     await expect(fs.stat(mcpPath)).rejects.toThrow();
+  });
+
+async function waitForCondition(predicate: () => boolean, timeoutMs = 3_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() >= deadline) {
+      throw new Error('Timed out waiting for condition in claude-cli-runner.spec');
+    }
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}
+
+function attachFakeSpawn(fake: ReturnType<typeof createFakeChildProcess>): Promise<void> {
+  return new Promise<void>((resolve) => {
+    setClaudeCliSpawnForTests((() => {
+      setImmediate(resolve);
+      return fake.child;
+    }) as unknown as typeof import('child_process').spawn);
+  });
+}
+
+  it('auto-denies AskUserQuestion and tracks per-tool file journals on sub-agent turns', async () => {
+    const tmpWs = await fs.mkdtemp(path.join(tmpdir(), 'valkade-subagent-ws-'));
+    const targetFile = path.join(tmpWs, 'notes.txt');
+    await fs.writeFile(targetFile, 'before\n', 'utf-8');
+
+    const fake = createFakeChildProcess();
+    configureClaudeCliStatusForTests({ resolveExe: async () => '/usr/local/bin/claude' });
+    const spawned = attachFakeSpawn(fake);
+
+    const provider = createPinnedClaudeCliProvider();
+    provider.claudeCli = { ...DEFAULT_CLAUDE_CLI_SETTINGS, captureTurnDiffs: false, bridgeWorkspaceTools: false };
+
+    const emitted: ParsedAgentStreamPayload[] = [];
+    const summaryPromise = runClaudeCliTurnWithSummary({
+      conversationId: 'child-sub-1',
+      userMessageId: 'parent-turn-9',
+      message: 'Update notes.txt',
+      provider,
+      applyMode: true,
+      autoApplyMode: false,
+      composerMode: 'agent',
+      allowWebAccess: false,
+      subagent: {
+        parentConversationId: 'parent-9',
+        parentTurnId: 'parent-turn-9',
+        name: 'Editor',
+        role: { name: 'Editor', readOnly: false, tools: ['read', 'edit'], instructions: '' },
+      },
+      workspaceRoot: tmpWs,
+      workspaceNotes: [],
+      signal: new AbortController().signal,
+      emit: (p) => emitted.push(p),
+    });
+
+    await spawned;
+    // Sub-agent attempts AskUserQuestion -> must be denied immediately without emitting an agent_question card.
+    fake.stdout.write(
+      `${JSON.stringify({
+        type: 'control_request',
+        request_id: 'req-q-sub',
+        request: { subtype: 'can_use_tool', tool_name: 'AskUserQuestion', input: { questions: [{ question: 'Hi?' }] } },
+      })}\n`,
+    );
+    // Sub-agent edits notes.txt
+    fake.stdout.write(
+      `${JSON.stringify({
+        type: 'assistant',
+        message: {
+          content: [
+            {
+              type: 'tool_use',
+              id: 'tu-edit-1',
+              name: 'Edit',
+              input: { file_path: targetFile, old_string: 'before', new_string: 'after' },
+            },
+          ],
+        },
+      })}\n`,
+    );
+    await waitForCondition(() => emitted.some((e) => e.type === 'status' && e.status.id === 'tu-edit-1'));
+    await fs.writeFile(targetFile, 'after\n', 'utf-8');
+    fake.stdout.write(
+      `${JSON.stringify({
+        type: 'result',
+        result: 'Updated notes.txt cleanly.',
+        is_error: false,
+      })}\n`,
+    );
+    fake.finish(0);
+
+    const summary = await summaryPromise;
+    expect(summary.outcome).toBe('completed');
+    expect(summary.finalText).toBe('Updated notes.txt cleanly.');
+    expect(summary.touchedPaths).toEqual(['notes.txt']);
+    expect(emitted.some((e) => e.type === 'agent_question')).toBe(false);
+    const denyResp = fake.stdinLines.find((l) => l.includes('req-q-sub'));
+    expect(denyResp).toContain('"behavior":"deny"');
+    const journalEvent = emitted.find((e) => e.type === 'file_journal');
+    expect(journalEvent).toMatchObject({
+      type: 'file_journal',
+      fileJournal: {
+        userMessageId: 'parent-turn-9',
+        relativePath: 'notes.txt',
+        op: 'modify',
+        beforeContent: 'before\n',
+      },
+    });
+    await fs.rm(tmpWs, { recursive: true, force: true });
+  });
+
+  it('auto-allows mcp__valkade__spawn_subagent on main turns and attaches subagent ref to the pill', async () => {
+    const fake = createFakeChildProcess();
+    configureClaudeCliStatusForTests({ resolveExe: async () => '/usr/local/bin/claude' });
+    const spawned = attachFakeSpawn(fake);
+    setClaudeCliBridgeForTests({
+      bridgeUrl: 'http://127.0.0.1:5124/claude-bridge/mcp',
+      sidecarToken: 'tok-subagent-pill',
+      drainEvents: async () => [
+        { type: 'subagent_spawned', subagent: { conversationId: 'child-xyz999', name: 'Researcher' } },
+      ],
+    });
+
+    const provider = createPinnedClaudeCliProvider();
+    provider.claudeCli = { ...DEFAULT_CLAUDE_CLI_SETTINGS, captureTurnDiffs: false, bridgeWorkspaceTools: true };
+    const emitted: ParsedAgentStreamPayload[] = [];
+
+    const turnPromise = runClaudeCliChatTurn({
+      conversationId: 'parent-main-1',
+      userMessageId: 'msg-1',
+      message: 'Delegate research',
+      provider,
+      applyMode: true,
+      autoApplyMode: false,
+      composerMode: 'agent',
+      allowWebAccess: false,
+      subagentsEnabled: true,
+      workspaceRoot: null,
+      workspaceNotes: [],
+      signal: new AbortController().signal,
+      emit: (p) => emitted.push(p),
+    });
+
+    await spawned;
+    fake.stdout.write(
+      `${JSON.stringify({
+        type: 'control_request',
+        request_id: 'req-spawn-1',
+        request: {
+          subtype: 'can_use_tool',
+          tool_name: 'mcp__valkade__spawn_subagent',
+          input: { name: 'Researcher', task: 'Check docs' },
+        },
+      })}\n`,
+    );
+    fake.stdout.write(
+      `${JSON.stringify({
+        type: 'assistant',
+        message: {
+          content: [
+            {
+              type: 'tool_use',
+              id: 'tu-spawn-1',
+              name: 'mcp__valkade__spawn_subagent',
+              input: { name: 'Researcher', task: 'Check docs' },
+            },
+          ],
+        },
+      })}\n`,
+    );
+    fake.stdout.write(
+      `${JSON.stringify({
+        type: 'user',
+        message: {
+          content: [
+            {
+              type: 'tool_result',
+              tool_use_id: 'tu-spawn-1',
+              content: 'Started sub-agent `Researcher` in the background (id child-xyz999).',
+              is_error: false,
+            },
+          ],
+        },
+      })}\n`,
+    );
+    fake.stdout.write(`${JSON.stringify({ type: 'result', result: 'Done.', is_error: false })}\n`);
+    fake.finish(0);
+
+    const outcome = await turnPromise;
+    expect(outcome).toBe('completed');
+    const allowResp = fake.stdinLines.find((l) => l.includes('req-spawn-1'));
+    expect(allowResp).toContain('"behavior":"allow"');
+    const completedPill = emitted.find(
+      (e) => e.type === 'status' && e.status.id === 'tu-spawn-1' && e.status.state === 'complete',
+    );
+    expect(completedPill).toMatchObject({
+      type: 'status',
+      status: {
+        id: 'tu-spawn-1',
+        label: 'mcp__valkade__spawn_subagent',
+        subagent: { conversationId: 'child-xyz999', name: 'Researcher' },
+      },
+    });
+  });
+
+  it('uses per-step message.usage instead of cumulative result.usage for context window token_usage', async () => {
+    const fake = createFakeChildProcess();
+    configureClaudeCliStatusForTests({ resolveExe: async () => '/usr/local/bin/claude' });
+    const spawned = attachFakeSpawn(fake);
+
+    const provider = createPinnedClaudeCliProvider();
+    provider.claudeCli = { ...DEFAULT_CLAUDE_CLI_SETTINGS, captureTurnDiffs: false, bridgeWorkspaceTools: false };
+    const emitted: ParsedAgentStreamPayload[] = [];
+
+    const turnPromise = runClaudeCliChatTurn({
+      conversationId: 'conv-multi-step-usage',
+      userMessageId: 'msg-1',
+      message: 'Do multi-step work',
+      provider,
+      applyMode: true,
+      autoApplyMode: false,
+      composerMode: 'agent',
+      allowWebAccess: false,
+      workspaceRoot: null,
+      workspaceNotes: [],
+      signal: new AbortController().signal,
+      emit: (p) => emitted.push(p),
+    });
+
+    await spawned;
+    // Step 1: 50,083 prompt tokens
+    fake.stdout.write(
+      `${JSON.stringify({
+        type: 'assistant',
+        message: {
+          content: [{ type: 'text', text: 'Working...' }],
+          usage: { input_tokens: 2, cache_creation_input_tokens: 703, cache_read_input_tokens: 49_378, output_tokens: 87 },
+        },
+      })}\n`,
+    );
+    // Final step: 69,943 prompt tokens
+    fake.stdout.write(
+      `${JSON.stringify({
+        type: 'assistant',
+        message: {
+          content: [{ type: 'text', text: 'All done.' }],
+          usage: { input_tokens: 4, cache_creation_input_tokens: 10_691, cache_read_input_tokens: 59_248, output_tokens: 46 },
+        },
+      })}\n`,
+    );
+    // Cumulative result.usage across 21 API calls sums to >1M tokens (would falsely show 99–100%!)
+    fake.stdout.write(
+      `${JSON.stringify({
+        type: 'result',
+        result: 'All done.',
+        is_error: false,
+        duration_ms: 12_345,
+        usage: { input_tokens: 46, cache_creation_input_tokens: 69_939, cache_read_input_tokens: 993_869, output_tokens: 9_124 },
+      })}\n`,
+    );
+    fake.finish(0);
+
+    const outcome = await turnPromise;
+    expect(outcome).toBe('completed');
+    const usageEvents = emitted.filter((e): e is Extract<ParsedAgentStreamPayload, { type: 'token_usage' }> => e.type === 'token_usage');
+    expect(usageEvents.map((u) => u.inputTokens)).toEqual([50_083, 69_943, 69_943]);
+    expect(usageEvents[usageEvents.length - 1]).toMatchObject({
+      inputTokens: 69_943,
+      outputTokens: 9_124,
+      generationMs: 12_345,
+    });
+  });
+
+  it('skips unchanged and never-created files in sub-agent file tracker when edits fail or are denied', async () => {
+    const tmpWs = await fs.mkdtemp(path.join(tmpdir(), 'valkade-subagent-unchanged-'));
+    const untouchedFile = path.join(tmpWs, 'untouched.txt');
+    const neverCreatedFile = path.join(tmpWs, 'never-created.txt');
+    await fs.writeFile(untouchedFile, 'same\n', 'utf-8');
+
+    const fake = createFakeChildProcess();
+    configureClaudeCliStatusForTests({ resolveExe: async () => '/usr/local/bin/claude' });
+    const spawned = attachFakeSpawn(fake);
+
+    const provider = createPinnedClaudeCliProvider();
+    provider.claudeCli = { ...DEFAULT_CLAUDE_CLI_SETTINGS, captureTurnDiffs: false, bridgeWorkspaceTools: false };
+    const emitted: ParsedAgentStreamPayload[] = [];
+
+    const summaryPromise = runClaudeCliTurnWithSummary({
+      conversationId: 'child-sub-denied',
+      userMessageId: 'parent-turn-10',
+      message: 'Try editing files',
+      provider,
+      applyMode: true,
+      autoApplyMode: false,
+      composerMode: 'agent',
+      allowWebAccess: false,
+      subagent: {
+        parentConversationId: 'parent-10',
+        parentTurnId: 'parent-turn-10',
+        name: 'Editor',
+        role: { name: 'Editor', readOnly: false, tools: ['read', 'edit'], instructions: '' },
+      },
+      workspaceRoot: tmpWs,
+      workspaceNotes: [],
+      signal: new AbortController().signal,
+      emit: (p) => emitted.push(p),
+    });
+
+    await spawned;
+    // Sub-agent requests Edit on untouched.txt and Write on never-created.txt, neither writes to disk.
+    fake.stdout.write(
+      `${JSON.stringify({
+        type: 'assistant',
+        message: {
+          content: [
+            { type: 'tool_use', id: 'tu-1', name: 'Edit', input: { file_path: untouchedFile, old_string: 'x', new_string: 'y' } },
+            { type: 'tool_use', id: 'tu-2', name: 'Write', input: { file_path: neverCreatedFile, content: 'new' } },
+          ],
+        },
+      })}\n`,
+    );
+    // Defense-in-depth: out-of-group LSP bridge tool is denied immediately even though it is read-only.
+    fake.stdout.write(
+      `${JSON.stringify({
+        type: 'control_request',
+        request_id: 'req-lsp-denied',
+        request: { subtype: 'can_use_tool', tool_name: 'mcp__valkade__lsp_hover', input: {} },
+      })}\n`,
+    );
+    // Approval card for Edit can be resolved using the parent conversation id as well as the child id.
+    fake.stdout.write(
+      `${JSON.stringify({
+        type: 'control_request',
+        request_id: 'req-edit-parent',
+        request: { subtype: 'can_use_tool', tool_name: 'Edit', input: { file_path: untouchedFile } },
+      })}\n`,
+    );
+    await waitForCondition(() => hasPendingClaudeCliApproval('parent-10', 'req-edit-parent'));
+    expect(hasPendingClaudeCliApproval('parent-10', 'req-edit-parent')).toBe(true);
+    expect(resolveClaudeCliApproval('parent-10', 'req-edit-parent', 'deny', 'no')).toBe(true);
+
+    fake.stdout.write(`${JSON.stringify({ type: 'result', result: 'Stopped.', is_error: false })}\n`);
+    fake.finish(0);
+
+    const summary = await summaryPromise;
+    expect(summary.outcome).toBe('completed');
+    expect(summary.touchedPaths).toEqual([]);
+    expect(emitted.some((e) => e.type === 'file_journal')).toBe(false);
+    expect(fake.stdinLines.find((l) => l.includes('req-lsp-denied'))).toContain('"behavior":"deny"');
+    expect(fake.stdinLines.find((l) => l.includes('req-edit-parent'))).toContain('"behavior":"deny"');
+    await fs.rm(tmpWs, { recursive: true, force: true });
+  });
+
+  it('matches parallel mcp__valkade__spawn_subagent pills to their own subagent refs', async () => {
+    const fake = createFakeChildProcess();
+    configureClaudeCliStatusForTests({ resolveExe: async () => '/usr/local/bin/claude' });
+    const spawned = attachFakeSpawn(fake);
+    let drainCall = 0;
+    setClaudeCliBridgeForTests({
+      bridgeUrl: 'http://127.0.0.1:5124/claude-bridge/mcp',
+      sidecarToken: 'tok-parallel',
+      drainEvents: async () => {
+        drainCall += 1;
+        return drainCall === 1
+          ? [
+              { type: 'subagent_spawned', subagent: { conversationId: 'child-alpha-1111', name: 'Alpha' } },
+              { type: 'subagent_spawned', subagent: { conversationId: 'child-beta-2222', name: 'Beta' } },
+            ]
+          : [];
+      },
+    });
+
+    const provider = createPinnedClaudeCliProvider();
+    provider.claudeCli = { ...DEFAULT_CLAUDE_CLI_SETTINGS, captureTurnDiffs: false, bridgeWorkspaceTools: true };
+    const emitted: ParsedAgentStreamPayload[] = [];
+
+    const turnPromise = runClaudeCliChatTurn({
+      conversationId: 'parent-parallel',
+      userMessageId: 'msg-p',
+      message: 'Run two sub-agents',
+      provider,
+      applyMode: true,
+      autoApplyMode: false,
+      composerMode: 'agent',
+      allowWebAccess: false,
+      subagentsEnabled: true,
+      workspaceRoot: null,
+      workspaceNotes: [],
+      signal: new AbortController().signal,
+      emit: (p) => emitted.push(p),
+    });
+
+    await spawned;
+    fake.stdout.write(
+      `${JSON.stringify({
+        type: 'assistant',
+        message: {
+          content: [
+            { type: 'tool_use', id: 'tu-a', name: 'mcp__valkade__spawn_subagent', input: { name: 'Alpha', task: 'A' } },
+            { type: 'tool_use', id: 'tu-b', name: 'mcp__valkade__spawn_subagent', input: { name: 'Beta', task: 'B' } },
+          ],
+        },
+      })}\n`,
+    );
+    fake.stdout.write(
+      `${JSON.stringify({
+        type: 'user',
+        message: {
+          content: [
+            { type: 'tool_result', tool_use_id: 'tu-a', content: 'Started sub-agent `Alpha` in the background (id child-alpha-1111).', is_error: false },
+            { type: 'tool_result', tool_use_id: 'tu-b', content: 'Started sub-agent `Beta` in the background (id child-beta-2222).', is_error: false },
+          ],
+        },
+      })}\n`,
+    );
+    fake.stdout.write(`${JSON.stringify({ type: 'result', result: 'Both started.', is_error: false })}\n`);
+    fake.finish(0);
+
+    expect(await turnPromise).toBe('completed');
+    const pillA = emitted.find((e) => e.type === 'status' && e.status.id === 'tu-a' && e.status.state === 'complete');
+    const pillB = emitted.find((e) => e.type === 'status' && e.status.id === 'tu-b' && e.status.state === 'complete');
+    expect(pillA).toMatchObject({ status: { subagent: { conversationId: 'child-alpha-1111', name: 'Alpha' } } });
+    expect(pillB).toMatchObject({ status: { subagent: { conversationId: 'child-beta-2222', name: 'Beta' } } });
+  });
+
+  it('infers 200K for Claude 4.5 models and 1M for Claude 4.6+ and 5.x models', async () => {
+    const { inferContextWindowTokens } = await import('../shared');
+    expect(inferContextWindowTokens('claude-haiku-4-5-20251001', 'anthropic')).toBe(200_000);
+    expect(inferContextWindowTokens('claude-sonnet-4-5-20250929', 'anthropic')).toBe(200_000);
+    expect(inferContextWindowTokens('claude-opus-4-5-20251101', 'anthropic')).toBe(200_000);
+    expect(inferContextWindowTokens('claude-opus-4-6', 'anthropic')).toBe(1_000_000);
+    expect(inferContextWindowTokens('claude-sonnet-4.6', 'anthropic')).toBe(1_000_000);
+    expect(inferContextWindowTokens('claude-opus-5-5', 'claude-cli')).toBe(1_000_000);
+    expect(inferContextWindowTokens('claude-haiku-5-5', 'claude-cli')).toBe(1_000_000);
+    expect(inferContextWindowTokens('claude-fable-5-2', 'claude-cli')).toBe(1_000_000);
   });
 });

@@ -10,6 +10,7 @@ import {
   type SubagentsConfig,
 } from '@shared/subagents-config';
 import { AnthropicService } from '../../../core/anthropic.service';
+import { ClaudeCliService } from '../../../core/claude-cli.service';
 import { ElectronService } from '../../../core/electron.service';
 import { ThemedConfirmDialogService } from '../../../shared/themed-confirm-dialog/themed-confirm-dialog.service';
 import { SettingsStore } from '../settings/settings-store';
@@ -77,12 +78,20 @@ function setup(roles: SubagentRoleConfig[] = [], options: SetupOptions = {}) {
     ],
     ensureLoaded: vi.fn().mockResolvedValue(undefined),
   };
+  const claudeCli = {
+    models: () => [
+      { id: 'claude-opus-5-5', displayName: 'Opus 5.5', contextWindowTokens: 1_000_000, effortLevels: ['low', 'medium', 'high', 'max'] },
+      { id: 'claude-haiku-5-5', displayName: 'Haiku 5.5', contextWindowTokens: 1_000_000, effortLevels: ['low', 'medium'] },
+    ],
+    ensureLoaded: vi.fn().mockResolvedValue(undefined),
+  };
   TestBed.configureTestingModule({
     imports: [SettingsSubagents],
     providers: [
       { provide: SettingsStore, useValue: store },
       { provide: ThemedConfirmDialogService, useValue: confirm },
       { provide: AnthropicService, useValue: claude },
+      { provide: ClaudeCliService, useValue: claudeCli },
       { provide: ElectronService, useValue: electron },
     ],
   });
@@ -443,5 +452,45 @@ describe('SettingsSubagents', () => {
     limit.dispatchEvent(new Event('input'));
     await refresh();
     expect(store.patchSubagents).toHaveBeenCalledWith({ cloudConcurrency: 16 });
+  });
+
+  it('offers Claude Code CLI model picks, effort levels, and subscription notice for a claude-cli role', async () => {
+    const cliSource = {
+      id: 'claude-cli-default',
+      connectionId: 'default-claude-cli',
+      label: 'Claude Code',
+      provider: 'claude-cli',
+      model: 'claude-opus-5-5',
+      preset: 'generic',
+      local: false,
+      launchable: false,
+      saved: true,
+    };
+    const { host, refresh } = setup(
+      [role('r-cli', 'Fast reviewer', { connectionId: 'claude-cli-default', model: 'claude-haiku-5-5' })],
+      { sources: [...SOURCES, cliSource] as unknown as typeof SOURCES },
+    );
+    await refresh();
+
+    const modelSelect = fieldControl<HTMLSelectElement>(host, 'Model');
+    expect(modelSelect?.tagName).toBe('SELECT');
+    expect([...(modelSelect?.options ?? [])].map((o) => o.textContent?.trim())).toEqual([
+      "The source's model",
+      'Opus 5.5',
+      'Haiku 5.5',
+    ]);
+
+    const thinkingSelect = fieldControl<HTMLSelectElement>(host, 'Thinking');
+    expect([...(thinkingSelect?.options ?? [])].map((o) => o.textContent?.trim())).toContain('Lowest effort');
+
+    const levelSelect = fieldControl<HTMLSelectElement>(host, 'Thinking level');
+    expect([...(levelSelect?.options ?? [])].map((o) => o.textContent?.trim())).toEqual([
+      "The source's setting",
+      'Low',
+      'Medium',
+    ]);
+
+    const notices = [...host.querySelectorAll('.settings-subagents__notice')].map((el) => el.textContent?.trim());
+    expect(notices.some((t) => t?.includes('Claude subscription usage window'))).toBe(true);
   });
 });

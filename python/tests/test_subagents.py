@@ -174,7 +174,8 @@ async def checkpoints(monkeypatch: pytest.MonkeyPatch, tmp_path):
     yield
     # Sub-agents outlive their turns: stop the ones a test left running before the checkpointer goes.
     await subagents.stop_all_subagents()
-    await asyncio.sleep(0.05)  # let teardown tasks finish before the connection closes
+    if subagents._background:
+        await asyncio.wait(list(subagents._background), timeout=2.0)
     await shutdown_graph_checkpointing()
 
 
@@ -604,11 +605,11 @@ async def test_parallel_subagents_publish_on_the_bus_and_parent_keeps_its_stream
     assert not any(REPORTS_ARRIVED_HEADER in t for t in _texts(view))
     assert parent.subagent_pending_reports == {} and not bus.ready()
 
-    await asyncio.sleep(0.05)
-    assert not parent.subagent_children
     # Torn down: gone from the store, but still known as sub-agent ids so routes never recreate them.
-    for name in ('alpha', 'beta'):
-        cid = bus.child(name)
+    cids = [bus.child(name) for name in ('alpha', 'beta')]
+    await _wait_for(lambda: not parent.subagent_children and all(cid not in state.sessions for cid in cids))
+    assert not parent.subagent_children
+    for cid in cids:
         assert cid not in state.sessions and is_subagent_session_id(cid)
 
 

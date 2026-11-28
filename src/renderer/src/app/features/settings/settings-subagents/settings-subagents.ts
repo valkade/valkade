@@ -13,6 +13,7 @@ import {
   type SubagentToolGroup,
 } from '@shared/subagents-config';
 import { AnthropicService } from '../../../core/anthropic.service';
+import { ClaudeCliService } from '../../../core/claude-cli.service';
 import { ElectronService } from '../../../core/electron.service';
 import { claudeModelOptions } from '../../../core/claude-models';
 import { SubagentSourceStatusService, type SourcePhase } from '../../../core/subagent-source-status.service';
@@ -44,6 +45,7 @@ const PHASE_ACTION: Record<SourcePhase, string> = { off: 'Launch', loading: 'Can
 export class SettingsSubagents implements OnInit {
   protected readonly s = inject(SettingsStore);
   private readonly claude = inject(AnthropicService);
+  private readonly claudeCli = inject(ClaudeCliService);
   private readonly confirm = inject(ThemedConfirmDialogService);
   private readonly electron = inject(ElectronService);
   private readonly destroyRef = inject(DestroyRef);
@@ -164,8 +166,12 @@ export class SettingsSubagents implements OnInit {
   }
 
   ngOnInit(): void {
-    if (this.s.subagentSourceOptions().some((option) => option.provider === 'anthropic')) {
+    const options = this.s.subagentSourceOptions();
+    if (options.some((option) => option.provider === 'anthropic')) {
       void this.claude.ensureLoaded();
+    }
+    if (options.some((option) => option.provider === 'claude-cli')) {
+      void this.claudeCli.ensureLoaded();
     }
   }
 
@@ -216,17 +222,25 @@ export class SettingsSubagents implements OnInit {
       // A managed server runs the one model it was started with.
       return 'none';
     }
+    if (provider === 'claude-cli') {
+      return this.claudeCli.models().length > 0 ? 'claude' : 'text';
+    }
     return provider === 'anthropic' && this.claudeModels().length > 0 ? 'claude' : 'text';
   }
 
   protected claudeOptions(role: SubagentRoleConfig): { id: string; label: string }[] {
-    const rows = this.claudeModels().map((row) => ({ id: row.id, label: row.label }));
+    const provider = this.effectiveSource(role)?.provider;
+    const rows =
+      provider === 'claude-cli'
+        ? this.claudeCli.models().map((row) => ({ id: row.id, label: row.displayName }))
+        : this.claudeModels().map((row) => ({ id: row.id, label: row.label }));
     return role.model && !rows.some((row) => row.id === role.model) ? [{ id: role.model, label: role.model }, ...rows] : rows;
   }
 
   /** Claude has no off switch: the role runs at its lowest effort instead, so the option says so. */
   protected thinkingOffLabel(role: SubagentRoleConfig): string {
-    return this.effectiveSource(role)?.provider === 'anthropic' ? 'Lowest effort' : 'Off';
+    const provider = this.effectiveSource(role)?.provider;
+    return provider === 'anthropic' || provider === 'claude-cli' ? 'Lowest effort' : 'Off';
   }
 
   /**
@@ -237,11 +251,19 @@ export class SettingsSubagents implements OnInit {
     const source = this.effectiveSource(role);
     const model = role.model || source?.model || '';
     const offered =
-      source?.provider === 'anthropic' ? this.claude.models().find((entry) => entry.id === model)?.effortLevels : null;
+      source?.provider === 'anthropic'
+        ? this.claude.models().find((entry) => entry.id === model)?.effortLevels
+        : source?.provider === 'claude-cli'
+          ? (this.claudeCli.models().find((entry) => entry.id === model)?.effortLevels ?? null)
+          : null;
     const levels: { id: string; label: string }[] = subagentThinkingLevelOptions(source?.preset, offered);
     return role.thinkingLevel && !levels.some((level) => level.id === role.thinkingLevel)
       ? [...levels, { id: role.thinkingLevel, label: role.thinkingLevel }]
       : levels;
+  }
+
+  protected isClaudeCliRole(role: SubagentRoleConfig): boolean {
+    return this.effectiveSource(role)?.provider === 'claude-cli';
   }
 
   protected sourceModel(role: SubagentRoleConfig): string {

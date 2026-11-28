@@ -284,3 +284,311 @@ def test_mcp_semantic_reports_background_build_error_immediately(monkeypatch, tm
         state.sessions.pop(sid, None)
 
 
+def test_mcp_subagent_tools_list_and_role_filtering(monkeypatch) -> None:
+    monkeypatch.setenv('VALKADE_SIDECAR_AUTH_OPTIONAL', '1')
+    monkeypatch.delenv('VALKADE_SIDECAR_TOKEN', raising=False)
+    monkeypatch.delenv('CLARA_SIDECAR_TOKEN', raising=False)
+    prev_enabled = state.runtime_config.subagents.enabled
+
+    try:
+        with TestClient(app) as client:
+            state.runtime_config.subagents.enabled = True
+            r_main = client.post(
+                '/claude-bridge/mcp',
+                headers={'X-Valkade-Apply-Mode': '1', 'X-Valkade-Allow-Web': '0'},
+                json=_rpc('tools/list'),
+            )
+            tools_main = {t['name']: t for t in r_main.json()['result']['tools']}
+            assert 'spawn_subagent' in tools_main
+            assert 'wait_for_subagents' in tools_main
+            assert 'stop_subagent' in tools_main
+            # Injected LangChain fields must never leak into the MCP schema
+            spawn_props = tools_main['spawn_subagent']['inputSchema']['properties']
+            assert 'task' in spawn_props
+            assert 'name' in spawn_props
+            assert 'tool_call_id' not in spawn_props
+            assert 'config' not in spawn_props
+            assert 'callbacks' not in spawn_props
+
+            # Sub-agent turns get neither sub-agent tools nor propose_theme, and obey allowed tool groups
+            r_sub = client.post(
+                '/claude-bridge/mcp',
+                headers={
+                    'X-Valkade-Apply-Mode': '1',
+                    'X-Valkade-Allow-Web': '1',
+                    'X-Valkade-Subagent': '1',
+                    'X-Valkade-Allowed-Tool-Groups': 'search',
+                },
+                json=_rpc('tools/list'),
+            )
+            sub_names = {t['name'] for t in r_sub.json()['result']['tools']}
+            assert sub_names == {'retrieve_workspace_semantic'}
+
+            # Disabling sub-agents in Settings removes the tools on main turns too
+            state.runtime_config.subagents.enabled = False
+            r_off = client.post(
+                '/claude-bridge/mcp',
+                headers={'X-Valkade-Apply-Mode': '1'},
+                json=_rpc('tools/list'),
+            )
+            off_names = {t['name'] for t in r_off.json()['result']['tools']}
+            assert 'spawn_subagent' not in off_names
+            assert 'wait_for_subagents' not in off_names
+            assert 'stop_subagent' not in off_names
+    finally:
+        state.runtime_config.subagents.enabled = prev_enabled
+
+
+def test_claude_cli_subagent_bus_dispatch_complete_and_bridge_turn_lifecycle(monkeypatch, tmp_path: Path) -> None:
+    import asyncio
+    import time
+
+    from valkade_backend.domain import RuntimeConnection, RuntimeSubagentRole
+    from valkade_backend.lang_agent import subagents as sub_mod
+    from valkade_backend.lang_agent.subagent_bus import SUBAGENT_BUS
+
+    monkeypatch.setenv('VALKADE_SIDECAR_AUTH_OPTIONAL', '1')
+    monkeypatch.delenv('VALKADE_SIDECAR_TOKEN', raising=False)
+    monkeypatch.delenv('CLARA_SIDECAR_TOKEN', raising=False)
+
+    prev_conns = list(state.runtime_config.connections)
+    prev_active = state.runtime_config.active_connection_id
+    prev_subagents = state.runtime_config.subagents
+    sid = 'claude-main-parent-1'
+    sub_mod.reset_subagents_for_tests()
+    claude_bridge.drain_bridge_events(sid)
+
+    try:
+        cli_conn = RuntimeConnection(
+            id='conn-claude-cli',
+            name='Claude Code',
+            provider='claude-cli',
+            base_url='',
+            model='claude-sonnet-5-5',
+            reasoning_effort='medium',
+        )
+        state.runtime_config.connections = [cli_conn]
+        state.runtime_config.active_connection_id = cli_conn.id
+        state.runtime_config.subagents.enabled = True
+        state.runtime_config.subagents.roles = [
+            RuntimeSubagentRole(
+                id='role-rev',
+                name='reviewer',
+                description='Reviews code read-only',
+                enabled=True,
+                connection_id=cli_conn.id,
+                model='claude-haiku-5-5',
+                read_only=True,
+                tool_groups=frozenset({'read', 'search'}),
+                instructions='Keep it concise.',
+            )
+        ]
+
+        # 1. Readiness check triggers fallback when rate-limited
+        limited_conn = RuntimeConnection(
+            id='conn-claude-cli',
+            name='Claude Code',
+            provider='claude-cli',
+            base_url='',
+            model='claude-sonnet-5-5',
+            claude_cli_rate_limited_until=(time.time() + 3600) * 1000.0,
+        )
+        assert 'rate limit' in sub_mod._source_problem(limited_conn)
+
+        # 2. Live turn holds subagent_results_ready until turn/end, and Electron-hosted claude-cli subagent completes via POST
+        async def _exercise() -> None:
+            q = SUBAGENT_BUS.subscribe()
+            try:
+                parent = state.get_session(sid)
+                parent.workspace_path = str(tmp_path)
+                parent.current_user_message_id = 'turn-msg-7'
+                parent.subagent_live_turns = 1
+
+                text, is_err = await claude_bridge._run_spawn_subagent_bridge(
+                    sid,
+                    {'task': 'Audit auth.py', 'name': 'audit', 'role': 'reviewer', 'background': True},
+                    apply_mode=True,
+                )
+                assert is_err is False
+                assert 'Started sub-agent `audit` in the background' in text
+
+                # Wait for subagent_claude_cli_run on SUBAGENT_BUS
+                run_ev = None
+                for _ in range(10):
+                    ev = await asyncio.wait_for(q.get(), timeout=2.0)
+                    if ev.get('type') == 'subagent_claude_cli_run':
+                        run_ev = ev
+                        break
+                assert run_ev is not None
+                child_id = run_ev['conversation_id']
+                assert run_ev['parent_conversation_id'] == sid
+                assert run_ev['parent_turn_id'] == 'turn-msg-7'
+                assert run_ev['model'] == 'claude-haiku-5-5'
+                assert run_ev['apply_mode'] is False
+                assert run_ev['role']['read_only'] is True
+                assert run_ev['role']['tools'] == ['read', 'search']
+
+                # Complete from Electron side
+                ok = sub_mod.complete_claude_cli_subagent(
+                    child_id,
+                    outcome='completed',
+                    final_text='No auth issues found.',
+                    touched_paths=['src/auth.py'],
+                )
+                assert ok is True
+
+                # Wait for subagent_finished
+                fin_ev = None
+                for _ in range(10):
+                    ev = await asyncio.wait_for(q.get(), timeout=2.0)
+                    if ev.get('type') == 'subagent_finished':
+                        fin_ev = ev
+                        break
+                assert fin_ev is not None
+                assert fin_ev['outcome'] == 'completed'
+                # Because parent.subagent_live_turns == 1, results_ready is NOT emitted yet
+                assert q.empty()
+                assert child_id in parent.subagent_pending_reports
+                assert 'No auth issues found.' in parent.subagent_pending_reports[child_id].text
+                assert '`src/auth.py`' in parent.subagent_pending_reports[child_id].text
+
+                # Ending the live Claude CLI turn emits subagent_results_ready
+                parent.subagent_live_turns = 0
+                assert sub_mod.maybe_publish_results_ready(sid, ending_turn=True) is True
+                ready_ev = await asyncio.wait_for(q.get(), timeout=1.0)
+                assert ready_ev['type'] == 'subagent_results_ready'
+                assert ready_ev['parent_conversation_id'] == sid
+                assert ready_ev['names'] == ['audit']
+            finally:
+                SUBAGENT_BUS.unsubscribe(q)
+
+        asyncio.run(_exercise())
+
+        # 3. Drain & requeue via HTTP endpoints
+        with TestClient(app) as client:
+            r_begin = client.post(
+                '/claude-bridge/turn/begin',
+                json={'session_id': sid, 'user_message_id': 'turn-msg-8'},
+            )
+            assert r_begin.status_code == 200
+            r_drain = client.post('/claude-bridge/subagent-reports/drain', json={'session_id': sid})
+            assert r_drain.status_code == 200
+            drained = r_drain.json()
+            assert drained['count'] == 1
+            assert 'No auth issues found.' in drained['text']
+
+            # Simulate failed/aborted continue turn -> requeue puts report back
+            r_end_fail = client.post(
+                '/claude-bridge/turn/end',
+                json={'session_id': sid, 'requeue_reports': True, 'failed': True},
+            )
+            assert r_end_fail.status_code == 200
+            r_drain2 = client.post(
+                '/claude-bridge/subagent-reports/drain',
+                json={'session_id': sid, 'include_closing': False},
+            )
+            drained2 = r_drain2.json()
+            assert drained2['count'] == 1
+            assert 'Continue the task with these results.' not in drained2['text']
+    finally:
+        sub_mod.reset_subagents_for_tests()
+        state.sessions.pop(sid, None)
+        state.runtime_config.connections = prev_conns
+        state.runtime_config.active_connection_id = prev_active
+        state.runtime_config.subagents = prev_subagents
+
+
+def test_mcp_plain_clone_inherits_claude_cli_headers_and_readonly_hides_terminals(monkeypatch, tmp_path: Path) -> None:
+    import asyncio
+
+    from valkade_backend.domain import RuntimeConnection
+    from valkade_backend.lang_agent import subagents as sub_mod
+    from valkade_backend.lang_agent.subagent_bus import SUBAGENT_BUS
+
+    monkeypatch.setenv('VALKADE_SIDECAR_AUTH_OPTIONAL', '1')
+    monkeypatch.delenv('VALKADE_SIDECAR_TOKEN', raising=False)
+    monkeypatch.delenv('CLARA_SIDECAR_TOKEN', raising=False)
+
+    prev_conns = list(state.runtime_config.connections)
+    prev_active = state.runtime_config.active_connection_id
+    prev_subagents = state.runtime_config.subagents
+    sid = 'claude-main-override-1'
+    sub_mod.reset_subagents_for_tests()
+
+    try:
+        other_conn = RuntimeConnection(
+            id='conn-other',
+            name='Other',
+            provider='openai',
+            base_url='https://api.example.com/v1',
+            model='gpt-5',
+        )
+        cli_conn = RuntimeConnection(
+            id='conn-claude-cli',
+            name='Claude Code',
+            provider='claude-cli',
+            base_url='',
+            model='claude-opus-5-5',
+            reasoning_effort='high',
+        )
+        # Global active connection is NOT claude-cli, but this conversation is running Claude CLI with Sonnet/low.
+        state.runtime_config.connections = [other_conn, cli_conn]
+        state.runtime_config.active_connection_id = other_conn.id
+        state.runtime_config.subagents.enabled = True
+
+        with TestClient(app) as client:
+            r_ro = client.post(
+                '/claude-bridge/mcp',
+                headers={
+                    'X-Valkade-Apply-Mode': '0',
+                    'X-Valkade-Subagent': '1',
+                    'X-Valkade-Allowed-Tool-Groups': 'read,commands',
+                },
+                json=_rpc('tools/list'),
+            )
+            ro_names = {t['name'] for t in r_ro.json()['result']['tools']}
+            assert 'check_user_terminals' not in ro_names
+
+        async def _exercise_clone() -> None:
+            q = SUBAGENT_BUS.subscribe()
+            try:
+                parent = state.get_session(sid)
+                parent.workspace_path = str(tmp_path)
+                text, is_err = await claude_bridge._run_spawn_subagent_bridge(
+                    sid,
+                    {'task': 'Inspect repo', 'name': 'clone', 'background': True},
+                    apply_mode=True,
+                    main_model='claude-sonnet-5-5',
+                    main_effort='low',
+                )
+                assert is_err is False
+                assert 'Started sub-agent `clone`' in text
+                run_ev = None
+                for _ in range(10):
+                    ev = await asyncio.wait_for(q.get(), timeout=2.0)
+                    if ev.get('type') == 'subagent_claude_cli_run':
+                        run_ev = ev
+                        break
+                assert run_ev is not None
+                assert run_ev['model'] == 'claude-sonnet-5-5'
+                assert run_ev['effort'] == 'low'
+                sub_mod.complete_claude_cli_subagent(run_ev['conversation_id'], outcome='completed', final_text='ok')
+                for _ in range(10):
+                    ev = await asyncio.wait_for(q.get(), timeout=2.0)
+                    if ev.get('type') == 'subagent_finished':
+                        break
+                if sub_mod._background:
+                    await asyncio.wait(list(sub_mod._background), timeout=2.0)
+            finally:
+                SUBAGENT_BUS.unsubscribe(q)
+
+        asyncio.run(_exercise_clone())
+    finally:
+        sub_mod.reset_subagents_for_tests()
+        state.sessions.pop(sid, None)
+        state.runtime_config.connections = prev_conns
+        state.runtime_config.active_connection_id = prev_active
+        state.runtime_config.subagents = prev_subagents
+
+
+

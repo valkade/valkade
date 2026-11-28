@@ -1,3 +1,4 @@
+import { abortClaudeCliSubagent } from '../../claude-cli-subagent';
 import { pythonControlFetch } from '../../python/http-client';
 
 /** Per-conversation abort controllers so the renderer can cancel an in-flight stream. */
@@ -117,6 +118,7 @@ export async function abortChatStream(conversationId: string): Promise<{ ok: boo
     streamWorkspaceByConversationId.delete(conversationId);
     liveTurns.delete(conversationId);
   }
+  const abortedSubagent = abortClaudeCliSubagent(conversationId);
   try {
     await pythonControlFetch('/chat/abort', {
       method: 'POST',
@@ -125,7 +127,7 @@ export async function abortChatStream(conversationId: string): Promise<{ ok: boo
     });
   } catch {
     // Best-effort: Python abort may fail if stream already ended.
-    if (!controller) {
+    if (!controller && !abortedSubagent) {
       return { ok: false, error: 'No active stream' };
     }
   }

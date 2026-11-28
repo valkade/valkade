@@ -33,8 +33,8 @@ export interface ClaudeCliSettings {
   bridgeWorkspaceTools: boolean;
 }
 
-/** Read-only ValkAde MCP bridge tools (auto-allowed even when Auto Run is off). */
-export const CLAUDE_CLI_BRIDGE_READ_TOOLS: readonly string[] = [
+/** Read-only LSP tools exposed by the ValkAde MCP bridge. */
+export const CLAUDE_CLI_BRIDGE_LSP_READ_TOOLS: readonly string[] = [
   'mcp__valkade__lsp_get_diagnostics',
   'mcp__valkade__lsp_hover',
   'mcp__valkade__lsp_find_definition',
@@ -44,8 +44,20 @@ export const CLAUDE_CLI_BRIDGE_READ_TOOLS: readonly string[] = [
   'mcp__valkade__lsp_workspace_symbols',
   'mcp__valkade__lsp_call_hierarchy',
   'mcp__valkade__lsp_type_hierarchy',
+];
+
+/** Read-only ValkAde MCP bridge tools (auto-allowed even when Auto Run is off). */
+export const CLAUDE_CLI_BRIDGE_READ_TOOLS: readonly string[] = [
+  ...CLAUDE_CLI_BRIDGE_LSP_READ_TOOLS,
   'mcp__valkade__check_user_terminals',
   'mcp__valkade__retrieve_workspace_semantic',
+];
+
+/** Sub-agent orchestration tools exposed by the ValkAde MCP bridge on main turns. */
+export const CLAUDE_CLI_BRIDGE_SUBAGENT_TOOLS: readonly string[] = [
+  'mcp__valkade__spawn_subagent',
+  'mcp__valkade__wait_for_subagents',
+  'mcp__valkade__stop_subagent',
 ];
 
 /** Mutating or network ValkAde MCP bridge tools (prompt on approval card when Auto Run is off). */

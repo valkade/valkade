@@ -452,6 +452,27 @@ let cachedStatus: { configDirKey: string; fetchedAt: number; result: ClaudeCliSt
 let cachedLiveModels: ClaudeCliModelOption[] = [...CLAUDE_CLI_MODELS];
 let rateLimitCache: PersistedRateLimitState | null = null;
 let rateLimitLoaded = false;
+let readinessChangeListener: (() => void) | null = null;
+let lastReadinessSignature = '';
+
+/** Register a listener invoked whenever cached Claude CLI readiness (install/auth/rate-limit) changes. */
+export function setClaudeCliReadinessChangeListener(listener: (() => void) | null): void {
+  readinessChangeListener = listener;
+}
+
+function notifyReadinessIfChanged(now: number = Date.now()): void {
+  const readiness = getCachedClaudeCliReadiness(now);
+  const sig = readiness ? `${readiness.problem}|${readiness.rateLimitedUntil}` : '|0';
+  if (sig === lastReadinessSignature) {
+    return;
+  }
+  lastReadinessSignature = sig;
+  try {
+    readinessChangeListener?.();
+  } catch (err) {
+    console.warn('[claude-cli] Readiness change listener failed:', err);
+  }
+}
 
 /** Test hook: inject fake CLI runner / executable resolver / initialize probe / usage file path. */
 export function configureClaudeCliStatusForTests(opts: {
@@ -470,6 +491,7 @@ export function configureClaudeCliStatusForTests(opts: {
   cachedLiveModels = [...CLAUDE_CLI_MODELS];
   rateLimitCache = null;
   rateLimitLoaded = false;
+  lastReadinessSignature = '';
 }
 
 export function resetClaudeCliStatusCache(): void {
@@ -479,6 +501,45 @@ export function resetClaudeCliStatusCache(): void {
 /** Return the most recently probed live Claude CLI model list (falls back to built-in defaults). */
 export function getCachedClaudeCliModels(): readonly ClaudeCliModelOption[] {
   return cachedLiveModels;
+}
+
+/**
+ * Non-spawning readiness snapshot from in-memory status/rate-limit caches, used when syncing
+ * runtime config to Python so sub-agent role binding can fall back immediately when unavailable.
+ */
+export function getCachedClaudeCliReadiness(
+  now: number = Date.now(),
+): { problem: string; rateLimitedUntil: number } | null {
+  let rateLimitedUntil = 0;
+  if (rateLimitCache) {
+    const fiveHour = normalizeRateWindow(rateLimitCache.fiveHour, now);
+    const sevenDay = normalizeRateWindow(rateLimitCache.sevenDay, now);
+    const rejectedUntil = Math.max(
+      fiveHour.status === 'rejected' && fiveHour.resetsAt && fiveHour.resetsAt > now ? fiveHour.resetsAt : 0,
+      sevenDay.status === 'rejected' && sevenDay.resetsAt && sevenDay.resetsAt > now ? sevenDay.resetsAt : 0,
+    );
+    if (typeof rateLimitCache.rateLimitedUntil === 'number' && rateLimitCache.rateLimitedUntil > now) {
+      rateLimitedUntil = rateLimitCache.rateLimitedUntil;
+    } else if (rejectedUntil > now) {
+      rateLimitedUntil = rejectedUntil;
+    }
+  }
+  let problem = '';
+  if (cachedStatus) {
+    const st = cachedStatus.result.status;
+    if (!st.installed) {
+      problem = 'Claude Code CLI is not installed';
+    } else if (!st.loggedIn) {
+      problem = 'Claude Code CLI is not signed in';
+    }
+    if (!rateLimitedUntil && typeof st.rateLimitedUntil === 'number' && st.rateLimitedUntil > now) {
+      rateLimitedUntil = st.rateLimitedUntil;
+    }
+  }
+  if (!cachedStatus && rateLimitedUntil === 0) {
+    return null;
+  }
+  return { problem, rateLimitedUntil };
 }
 
 /** Expand a leading `~` or `~/` using the current user's home directory. */
@@ -824,6 +885,7 @@ export async function recordClaudeCliRateLimitEvent(
         typeof data.rateLimitedUntil === 'number' && data.rateLimitedUntil > now ? data.rateLimitMessage : undefined,
     };
   }
+  notifyReadinessIfChanged(now);
 }
 
 /** Record a rate-limit error (or clear it after a successful turn). */
@@ -868,6 +930,7 @@ export async function recordClaudeCliTurnUsage(opts: {
   }
   // Invalidate cached status so next Settings refresh rescans the newly written Claude transcript.
   cachedStatus = null;
+  notifyReadinessIfChanged(now);
 }
 
 /** Parse version string like `"2.1.292 (Claude Code)"` into `"2.1.292"`. */
@@ -973,6 +1036,7 @@ export async function getClaudeCliStatus(opts?: {
     };
     const result: ClaudeCliStatusResult = { ok: false, error: status.error!, status };
     cachedStatus = { configDirKey: configDir, fetchedAt: now, result };
+    notifyReadinessIfChanged(now);
     return result;
   }
 
@@ -1064,6 +1128,7 @@ export async function getClaudeCliStatus(opts?: {
 
   const result: ClaudeCliStatusResult = error ? { ok: false, error, status } : { ok: true, status };
   cachedStatus = { configDirKey: configDir, fetchedAt: now, result };
+  notifyReadinessIfChanged(now);
   return result;
 }
 

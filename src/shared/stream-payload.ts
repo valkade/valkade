@@ -110,6 +110,33 @@ export type ParsedAgentStreamPayload =
       type: 'subagent_results_ready';
       parentConversationId: string;
       names: string[];
+    }
+  | {
+      /** Python requests Electron to run a `claude-cli` sub-agent turn locally and report completion. */
+      type: 'subagent_claude_cli_run';
+      conversationId: string;
+      parentConversationId: string;
+      parentTurnId?: string;
+      name: string;
+      task: string;
+      model: string;
+      effort?: string;
+      thinkingMode?: string;
+      applyMode: boolean;
+      autoApplyMode: boolean;
+      workspaceRoot?: string;
+      workspaceId?: string;
+      role?: {
+        name: string;
+        readOnly: boolean;
+        tools: string[];
+        instructions: string;
+      } | null;
+    }
+  | {
+      /** Python requests Electron to abort a running `claude-cli` sub-agent process. */
+      type: 'subagent_claude_cli_abort';
+      conversationId: string;
     };
 
 /**
@@ -170,6 +197,15 @@ type RawAgentStreamPayload = {
   names?: unknown;
   /** `subagent_event`: the wrapped event of the sub-agent's stream. */
   payload?: unknown;
+  /** `subagent_claude_cli_run`: model/effort/workspace/role fields. */
+  model?: unknown;
+  effort?: unknown;
+  thinking_mode?: unknown;
+  apply_mode?: unknown;
+  auto_apply_mode?: unknown;
+  workspace_root?: unknown;
+  workspace_id?: unknown;
+  role?: unknown;
 };
 
 const SUBAGENT_OUTCOMES: ReadonlySet<string> = new Set(['completed', 'aborted', 'error']);
@@ -192,7 +228,9 @@ function isSubagentPayload(payload: ParsedAgentStreamPayload): boolean {
     payload.type === 'subagent_started' ||
     payload.type === 'subagent_event' ||
     payload.type === 'subagent_finished' ||
-    payload.type === 'subagent_results_ready'
+    payload.type === 'subagent_results_ready' ||
+    payload.type === 'subagent_claude_cli_run' ||
+    payload.type === 'subagent_claude_cli_abort'
   );
 }
 
@@ -324,6 +362,53 @@ export function parseAgentStreamValue(value: unknown): ParsedAgentStreamPayload 
             ? (parsed.outcome as SubagentOutcome)
             : 'error';
         return { type: 'subagent_finished', conversationId, outcome };
+      }
+    }
+
+    if (parsed.type === 'subagent_claude_cli_run') {
+      const conversationId = optionalTrimmedString(parsed.conversation_id);
+      const parentConversationId = optionalTrimmedString(parsed.parent_conversation_id);
+      if (conversationId && parentConversationId) {
+        const parentTurnId = optionalTrimmedString(parsed.parent_turn_id);
+        const effort = optionalTrimmedString(parsed.effort);
+        const thinkingMode = optionalTrimmedString(parsed.thinking_mode);
+        const workspaceRoot = optionalTrimmedString(parsed.workspace_root);
+        const workspaceId = optionalTrimmedString(parsed.workspace_id);
+        let role: { name: string; readOnly: boolean; tools: string[]; instructions: string } | null = null;
+        if (parsed.role && typeof parsed.role === 'object' && !Array.isArray(parsed.role)) {
+          const r = parsed.role as Record<string, unknown>;
+          role = {
+            name: optionalTrimmedString(r['name']) ?? '',
+            readOnly: r['read_only'] === true,
+            tools: Array.isArray(r['tools'])
+              ? r['tools'].filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+              : [],
+            instructions: typeof r['instructions'] === 'string' ? r['instructions'] : '',
+          };
+        }
+        return {
+          type: 'subagent_claude_cli_run',
+          conversationId,
+          parentConversationId,
+          ...(parentTurnId ? { parentTurnId } : {}),
+          name: optionalTrimmedString(parsed.name) ?? 'Sub-agent',
+          task: typeof parsed.task === 'string' ? parsed.task : '',
+          model: typeof parsed.model === 'string' ? parsed.model.trim() : '',
+          ...(effort ? { effort } : {}),
+          ...(thinkingMode ? { thinkingMode } : {}),
+          applyMode: parsed.apply_mode === true,
+          autoApplyMode: parsed.auto_apply_mode === true,
+          ...(workspaceRoot ? { workspaceRoot } : {}),
+          ...(workspaceId ? { workspaceId } : {}),
+          role,
+        };
+      }
+    }
+
+    if (parsed.type === 'subagent_claude_cli_abort') {
+      const conversationId = optionalTrimmedString(parsed.conversation_id);
+      if (conversationId) {
+        return { type: 'subagent_claude_cli_abort', conversationId };
       }
     }
 

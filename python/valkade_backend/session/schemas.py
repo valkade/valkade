@@ -402,6 +402,15 @@ class RuntimeConnectionRequest(BaseModel):
         default=None,
         validation_alias=AliasChoices('chatTemplateReasoning', 'chat_template_reasoning'),
     )
+    claudeCliProblem: str = Field(
+        default='',
+        validation_alias=AliasChoices('claudeCliProblem', 'claude_cli_problem'),
+    )
+    claudeCliRateLimitedUntil: float = Field(
+        default=0.0,
+        ge=0.0,
+        validation_alias=AliasChoices('claudeCliRateLimitedUntil', 'claude_cli_rate_limited_until'),
+    )
 
     @field_validator('optimizationPreset', mode='before')
     @classmethod

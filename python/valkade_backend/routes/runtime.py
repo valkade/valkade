@@ -281,6 +281,8 @@ async def set_runtime_config(request: RuntimeConfigRequest) -> dict[str, bool]:
             open_ai_compat=item.openAiCompat.model_dump() if item.openAiCompat else None,
             custom_headers=dict(item.customHeaders),
             chat_template_reasoning=_chat_template_reasoning_dict(item.chatTemplateReasoning),
+            claude_cli_problem=(item.claudeCliProblem or '').strip(),
+            claude_cli_rate_limited_until=float(item.claudeCliRateLimitedUntil or 0.0),
         )
         for item in request.connections
     ]

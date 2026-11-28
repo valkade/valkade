@@ -12,13 +12,31 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 
+from typing import Literal
+
 from fastapi import APIRouter
 from fastapi.responses import StreamingResponse
+from pydantic import AliasChoices, BaseModel, Field
 from starlette.types import Receive, Scope, Send
 
 from valkade_backend.lang_agent.subagent_bus import SUBAGENT_BUS
+from valkade_backend.lang_agent.subagents import complete_claude_cli_subagent
 
 router = APIRouter(tags=['subagents'])
+
+
+class ClaudeCliSubagentCompleteRequest(BaseModel):
+    """Completion report posted by Electron when a ``claude-cli`` sub-agent process finishes."""
+
+    conversation_id: str = Field(validation_alias=AliasChoices('conversation_id', 'conversationId'))
+    outcome: Literal['completed', 'aborted', 'error'] = 'completed'
+    final_text: str = Field(default='', validation_alias=AliasChoices('final_text', 'finalText'))
+    partial_text: str = Field(default='', validation_alias=AliasChoices('partial_text', 'partialText'))
+    error_detail: str = Field(default='', validation_alias=AliasChoices('error_detail', 'errorDetail'))
+    touched_paths: list[str] = Field(
+        default_factory=list,
+        validation_alias=AliasChoices('touched_paths', 'touchedPaths'),
+    )
 
 #: Seconds between keepalive comments while no event arrives.
 KEEPALIVE_SEC = 15.0
@@ -78,4 +96,18 @@ async def subagent_events() -> StreamingResponse:
     return _BusStreamingResponse(_BusSubscription())
 
 
-__all__ = ['KEEPALIVE_SEC', 'router']
+@router.post('/subagents/claude-cli/complete')
+async def claude_cli_subagent_complete(request: ClaudeCliSubagentCompleteRequest) -> dict[str, bool]:
+    """Deliver an Electron-hosted ``claude-cli`` sub-agent's result back to its waiting Python task."""
+    ok = complete_claude_cli_subagent(
+        request.conversation_id,
+        outcome=request.outcome,
+        final_text=request.final_text,
+        partial_text=request.partial_text,
+        error_detail=request.error_detail,
+        touched_paths=request.touched_paths,
+    )
+    return {'ok': ok}
+
+
+__all__ = ['ClaudeCliSubagentCompleteRequest', 'KEEPALIVE_SEC', 'router']

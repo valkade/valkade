@@ -274,15 +274,89 @@ export function registerChatIpc(): void {
       const targetLoc =
         appConfig && targetModelId ? findLlmModelLocation(appConfig.llmProviders, targetModelId) : null;
       if (appConfig && targetLoc?.provider.provider === 'claude-cli') {
+        const workspaceRoot = workspacePathForWorkspaceId(turn.workspaceId) ?? null;
+        const subagentsEnabled = appConfig.subagents?.enabled !== false;
+        let turnBeganInPython = false;
+        let drainedNormalReports = false;
+        let outcome: ChatStreamOutcome = 'error';
         try {
-          const validStructured = Array.isArray(body.structuredContent)
+          // Track live-turn state in Python so background sub-agents wait until this turn finishes
+          // before announcing `subagent_results_ready`, and inherit workspace + turn metadata.
+          try {
+            const beginRes = await pythonControlFetch('/claude-bridge/turn/begin', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                session_id: conversationId,
+                user_message_id: turn.userMessageId,
+                workspace_root: workspaceRoot ?? '',
+                workspace_id: turn.workspaceId ?? '',
+                apply_mode: applyMode && composerMode !== 'ask' && composerMode !== 'plan',
+                auto_apply_mode: autoApplyMode,
+              }),
+            });
+            turnBeganInPython = beginRes.ok;
+          } catch {
+            // Sidecar may not be running; turn can still proceed without bridge sub-agent tracking.
+          }
+
+          let effectiveMessage = msg;
+          let effectiveStructured = Array.isArray(body.structuredContent)
             ? (body.structuredContent as Record<string, unknown>[])
             : undefined;
-          const outcome = await runClaudeCliChatTurn({
+          if (continueWithSubagentResults === true) {
+            effectiveStructured = undefined;
+            try {
+              const drainRes = await pythonControlFetch('/claude-bridge/subagent-reports/drain', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ session_id: conversationId, include_closing: true }),
+              });
+              if (drainRes.ok) {
+                const drained = (await drainRes.json()) as { text?: unknown };
+                if (typeof drained?.text === 'string' && drained.text.trim()) {
+                  effectiveMessage = drained.text;
+                }
+              }
+            } catch (err) {
+              console.warn('[Chat] Failed to drain sub-agent reports for Claude CLI turn:', err);
+            }
+          } else if (turnBeganInPython) {
+            try {
+              const drainRes = await pythonControlFetch('/claude-bridge/subagent-reports/drain', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ session_id: conversationId, include_closing: false }),
+              });
+              if (drainRes.ok) {
+                const drained = (await drainRes.json()) as { count?: unknown; text?: unknown };
+                if (
+                  typeof drained?.count === 'number' &&
+                  drained.count > 0 &&
+                  typeof drained?.text === 'string' &&
+                  drained.text.trim()
+                ) {
+                  drainedNormalReports = true;
+                  const reportHeader = drained.text.trim();
+                  if (effectiveStructured) {
+                    effectiveStructured = [{ type: 'text', text: reportHeader }, ...effectiveStructured];
+                  } else {
+                    effectiveMessage = effectiveMessage.trim()
+                      ? `${reportHeader}\n\n${effectiveMessage}`
+                      : reportHeader;
+                  }
+                }
+              }
+            } catch (err) {
+              console.warn('[Chat] Failed to drain pending sub-agent reports for Claude CLI turn:', err);
+            }
+          }
+
+          outcome = await runClaudeCliChatTurn({
             conversationId,
             userMessageId: turn.userMessageId,
-            message: msg,
-            structuredContent: validStructured,
+            message: effectiveMessage,
+            structuredContent: effectiveStructured,
             provider: targetLoc.provider,
             modelOverride: conversationSettings.model,
             effortOverride: conversationSettings.reasoning_effort,
@@ -290,8 +364,9 @@ export function registerChatIpc(): void {
             autoApplyMode,
             composerMode,
             allowWebAccess: appConfig.workspaceTools?.allowWebAccess === true,
+            subagentsEnabled,
             workspaceId: turn.workspaceId,
-            workspaceRoot: workspacePathForWorkspaceId(turn.workspaceId) ?? null,
+            workspaceRoot,
             workspaceNotes: notes,
             signal: abortController.signal,
             emit: forwardParsed,
@@ -302,11 +377,31 @@ export function registerChatIpc(): void {
           }
           await replyMessageDone(send, conversationId, outcome, turn, abortController);
         } catch (err) {
+          outcome = 'error';
           console.error('[Chat] Claude Code CLI turn failed:', err);
           send('message-chunk', conversationId, `Error: ${err instanceof Error ? err.message : String(err)}`);
           await replyMessageDone(send, conversationId, 'error', turn, abortController);
         } finally {
+          // Clear active stream state BEFORE notifying Python so a resulting `subagent_results_ready`
+          // follow-up turn never races with this turn's still-registered abortController.
           endChatStream(conversationId, abortController);
+          if (turnBeganInPython) {
+            try {
+              await pythonControlFetch('/claude-bridge/turn/end', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  session_id: conversationId,
+                  requeue_reports:
+                    (continueWithSubagentResults === true && outcome !== 'completed') ||
+                    (drainedNormalReports && outcome === 'error'),
+                  failed: outcome === 'error',
+                }),
+              });
+            } catch {
+              // Best-effort cleanup.
+            }
+          }
         }
         return;
       }

@@ -198,6 +198,11 @@
               <strong>{{ source.label }}</strong>@if (source.local) {, which runs on this machine}.
             </p>
           }
+          @if (isClaudeCliRole(role)) {
+            <p class='settings-subagents__notice' role='note'>
+              Runs through the local Claude Code CLI and shares your Claude subscription usage window.
+            </p>
+          }
           @if (sourceMissing(role)) {
             <p class='settings-subagents__notice' role='note'>
               This role's source is no longer in Sources. Pick another, or it follows the setting above.

@@ -32,8 +32,9 @@ const MODEL_CONTEXT_WINDOWS: Array<{ pattern: RegExp; tokens: number }> = [
   // OpenAI GPT-3.5 (16k context)
   { pattern: /^gpt-3\.5-turbo($|[-:])/i, tokens: 16_385 },
 
-  // Anthropic Claude (200k base context, 1M for newer Opus/Sonnet 4.6+)
-  { pattern: /claude.*(opus|sonnet).*4\.[6-9]/i, tokens: 1_000_000 },
+  // Anthropic Claude (200k base context, 1M for newer Opus/Sonnet/Haiku/Fable 4.6+ and 5.x+ models)
+  { pattern: /claude.*(?:opus|sonnet|haiku|fable)[-_. ](?:4[.-][6-9]|[5-9][.-]\d)(?:$|[-_. :])/i, tokens: 1_000_000 },
+  { pattern: /claude[-_. ](?:4[.-][6-9]|[5-9][.-]\d)[-_. ](?:opus|sonnet|haiku|fable)(?:$|[-_. :])/i, tokens: 1_000_000 },
   { pattern: /claude.*mythos/i, tokens: 1_000_000 },
   { pattern: /claude/i, tokens: 200_000 },
 
