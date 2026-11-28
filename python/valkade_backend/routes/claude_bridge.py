@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import dataclasses
 import logging
 import threading
 import uuid
@@ -27,6 +28,27 @@ from typing import Any
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
 
+from valkade_backend.lang_agent.subagents import (
+    CONTINUE_WITH_REPORTS_TEXT,
+    NO_NEW_REPORTS_TEXT,
+    SubagentRun,
+    bind_subagent_role,
+    claim_subagent_report,
+    drain_subagent_reports,
+    enabled_subagent_roles,
+    find_subagent_role,
+    fork_subagent_session,
+    format_subagent_reports,
+    is_subagent_session_id,
+    maybe_publish_results_ready,
+    requeue_subagent_reports,
+    start_subagent,
+    subagent_report,
+    subagent_session,
+    subagents_enabled,
+    unique_subagent_name,
+    wait_for_runs,
+)
 from valkade_backend.session import state
 from valkade_backend.theme.propose_theme import (
     PROPOSE_THEME_NAME,
@@ -38,6 +60,18 @@ from valkade_backend.tools.lsp_rename import LSP_RENAME_SYMBOL_NAME, lsp_rename_
 from valkade_backend.tools.lsp_tools import LSP_READ_TOOLS
 from valkade_backend.tools.screenshot_webpage import SCREENSHOT_WEBPAGE_NAME, screenshot_webpage_tool
 from valkade_backend.tools.semantic import RETRIEVE_WORKSPACE_SEMANTIC_NAME, retrieve_workspace_semantic
+from valkade_backend.tools.spawn_subagent import (
+    SPAWN_SUBAGENT_NAME,
+    _background_started_text,
+    _clean_name,
+    bound_spawn_subagent_tool,
+)
+from valkade_backend.tools.subagent_control import (
+    STOP_SUBAGENT_NAME,
+    WAIT_FOR_SUBAGENTS_NAME,
+    stop_subagent_tool,
+    wait_for_subagents_tool,
+)
 from valkade_backend.tools.user_terminals import CHECK_USER_TERMINALS_NAME, check_user_terminals_tool
 
 logger = logging.getLogger('valkade.claude_bridge')
@@ -48,10 +82,11 @@ _DEFAULT_MCP_PROTOCOL_VERSION = '2025-03-26'
 _SERVER_INFO = {'name': 'valkade', 'version': '0.6.2'}
 
 # Keep MCP `tools/call` responses well under Claude Code's ~60s HTTP MCP timeout so a first-time
-# CPU index build on a large workspace never causes a silent timeout.
+# CPU index build or long-running sub-agent never causes a silent MCP timeout.
 _SEMANTIC_BRIDGE_WAIT_SEC = 15.0
 _SEMANTIC_BRIDGE_BUILD_WAIT_SEC = 20.0
 _SEMANTIC_BRIDGE_QUERY_TIMEOUT_SEC = 25.0
+_SUBAGENT_BRIDGE_WAIT_SEC = 40.0
 
 _MAX_PENDING_EVENTS_PER_SESSION = 32
 _MAX_PENDING_EVENT_SESSIONS = 64
@@ -91,15 +126,29 @@ def _parse_bool_header(request: Request, name: str) -> bool:
     return raw in ('1', 'true', 'yes', 'on')
 
 
+def _parse_allowed_tool_groups(request: Request) -> frozenset[str] | None:
+    raw = (request.headers.get('x-valkade-allowed-tool-groups') or '').strip()
+    if not raw:
+        return None
+    if raw == '__none__':
+        return frozenset()
+    return frozenset(part.strip().lower() for part in raw.split(',') if part.strip())
+
+
 def _ensure_bridge_session_workspace(
     session_id: str,
     workspace_root: str,
     workspace_id: str,
+    *,
+    user_message_id: str = '',
+    apply_mode: bool | None = None,
+    auto_apply_mode: bool | None = None,
 ) -> None:
-    """Ensure the Python session knows the active workspace even before any LangGraph turn."""
+    """Ensure the Python session knows the active workspace and turn metadata even before any LangGraph turn."""
     sess = state.get_session(session_id)
     root = (workspace_root or '').strip()
     wid = (workspace_id or '').strip()
+    umid = (user_message_id or '').strip()
     if root:
         try:
             resolved = str(Path(root).expanduser().resolve())
@@ -109,36 +158,68 @@ def _ensure_bridge_session_workspace(
             sess.workspace_path = resolved
     if wid and wid != (sess.workspace_id or '').strip():
         sess.workspace_id = wid
+    if umid:
+        sess.current_user_message_id = umid
+    if apply_mode is not None:
+        sess.worker_apply_mode = bool(apply_mode)
+    if auto_apply_mode is not None:
+        sess.auto_apply_mode = bool(auto_apply_mode)
 
 
-def _bridge_tools_for_request(*, apply_mode: bool, allow_web: bool) -> list[Any]:
+def _bridge_tools_for_request(
+    *,
+    apply_mode: bool,
+    allow_web: bool,
+    is_subagent: bool = False,
+    allowed_tool_groups: frozenset[str] | None = None,
+) -> list[Any]:
     """Curated ValkAde-only tool list available for this Claude Code turn."""
-    tools: list[Any] = [
-        *LSP_READ_TOOLS,
-        check_user_terminals_tool,
-        retrieve_workspace_semantic,
-        propose_theme_tool,
-    ]
-    if apply_mode:
+
+    def _group_allowed(group: str) -> bool:
+        return allowed_tool_groups is None or group in allowed_tool_groups
+
+    tools: list[Any] = []
+    if _group_allowed('lsp'):
+        tools.extend(LSP_READ_TOOLS)
+    if _group_allowed('commands') and (not is_subagent or apply_mode):
+        tools.append(check_user_terminals_tool)
+    if _group_allowed('search'):
+        tools.append(retrieve_workspace_semantic)
+    if not is_subagent:
+        tools.append(propose_theme_tool)
+        if subagents_enabled():
+            tools.extend([bound_spawn_subagent_tool(), wait_for_subagents_tool, stop_subagent_tool])
+    if apply_mode and _group_allowed('edit'):
         tools.append(lsp_rename_symbol)
-    if allow_web and bool(getattr(state.runtime_config.tools, 'allow_web_access', False)):
+    if allow_web and _group_allowed('web') and bool(getattr(state.runtime_config.tools, 'allow_web_access', False)):
         tools.append(screenshot_webpage_tool)
     return tools
 
 
+_INTERNAL_SCHEMA_FIELDS = frozenset({'tool_call_id', 'config', 'callbacks'})
+
+
 def _tool_input_schema(tool_obj: Any) -> dict[str, Any]:
     """Extract a clean JSON Schema ``object`` descriptor from a LangChain tool."""
-    schema_model = getattr(tool_obj, 'args_schema', None)
+    schema_model = getattr(tool_obj, 'tool_call_schema', None) or getattr(tool_obj, 'args_schema', None)
     if schema_model is not None and hasattr(schema_model, 'model_json_schema'):
         try:
             raw = schema_model.model_json_schema()
             if isinstance(raw, dict):
+                raw_props = raw.get('properties', {})
+                props = (
+                    {k: v for k, v in raw_props.items() if k not in _INTERNAL_SCHEMA_FIELDS}
+                    if isinstance(raw_props, dict)
+                    else {}
+                )
                 out: dict[str, Any] = {
                     'type': 'object',
-                    'properties': raw.get('properties', {}),
+                    'properties': props,
                 }
-                if isinstance(raw.get('required'), list) and raw['required']:
-                    out['required'] = raw['required']
+                if isinstance(raw.get('required'), list):
+                    req = [k for k in raw['required'] if k not in _INTERNAL_SCHEMA_FIELDS]
+                    if req:
+                        out['required'] = req
                 if isinstance(raw.get('$defs'), dict) and raw['$defs']:
                     out['$defs'] = raw['$defs']
                 return out
@@ -348,6 +429,134 @@ async def _run_semantic_bridge(session_id: str, arguments: dict[str, Any]) -> tu
         state.current_session_id.reset(tok_sid)
 
 
+def _claude_cli_main_connection(*, model: str = '', effort: str = '') -> Any:
+    """Resolve the active Claude CLI connection for this turn with any per-conversation model/effort pin."""
+    base = next((c for c in state.runtime_config.connections if c.provider == 'claude-cli'), None)
+    if base is None:
+        return None
+    updates: dict[str, Any] = {}
+    clean_model = (model or '').strip()
+    clean_effort = (effort or '').strip()
+    if clean_model and clean_model != base.model:
+        updates['model'] = clean_model
+    if clean_effort and clean_effort != base.reasoning_effort:
+        updates['reasoning_effort'] = clean_effort
+    return dataclasses.replace(base, **updates) if updates else base
+
+
+async def _run_spawn_subagent_bridge(
+    session_id: str,
+    arguments: dict[str, Any],
+    *,
+    apply_mode: bool,
+    main_model: str = '',
+    main_effort: str = '',
+) -> tuple[str, bool]:
+    """Spawn a ValkAde sub-agent from a Claude Code main turn with bounded wait under the MCP timeout."""
+    parent = state.get_session(session_id)
+    if parent.subagent_parent_session_id:
+        return 'Tool error: sub-agents cannot start sub-agents; do the work yourself.', True
+
+    task_text = str(arguments.get('task') or '').strip()
+    if not task_text:
+        return 'Tool error: `task` is empty; describe the whole job the sub-agent should do.', True
+
+    name = str(arguments.get('name') or '')
+    role_name = str(arguments.get('role') or '').strip()
+    background = bool(arguments.get('background', False))
+
+    role = None
+    if role_name:
+        role = find_subagent_role(role_name)
+        if role is None:
+            known = ', '.join(f'`{r.name.strip()}`' for r in enabled_subagent_roles()) or 'none'
+            return (
+                f'Tool error: no role named `{role_name}`. Roles: {known}. '
+                'Omit `role` for a copy of yourself.',
+                True,
+            )
+
+    main_cli_conn = _claude_cli_main_connection(model=main_model, effort=main_effort)
+    conn_tok = state.current_connection_override.set(main_cli_conn) if main_cli_conn is not None else None
+    try:
+        binding = bind_subagent_role(role)
+    finally:
+        if conn_tok is not None:
+            state.current_connection_override.reset(conn_tok)
+    if binding.error:
+        return binding.error, True
+
+    label = unique_subagent_name(parent, _clean_name(name))
+    child_id = uuid.uuid4().hex
+    child = fork_subagent_session(session_id, parent, child_id, label, role)
+    run = SubagentRun(
+        parent_session_id=session_id,
+        parent=parent,
+        child_id=child_id,
+        child=child,
+        name=label,
+        task_text=task_text,
+        background=background,
+        parent_turn_id=parent.current_user_message_id,
+        apply_mode=bool(apply_mode) and not (role is not None and role.read_only),
+        role=role,
+        connection=binding.connection,
+        role_note=binding.note,
+    )
+    # No LangGraph parent stream will announce this spawn, so release the child to announce itself at once.
+    run.announced.set()
+    child_task = start_subagent(run)
+    _enqueue_bridge_event(
+        session_id,
+        {'type': 'subagent_spawned', 'subagent': {'conversationId': child_id, 'name': label}},
+    )
+
+    note = f'{run.role_note}\n\n' if run.role_note else ''
+    if run.background:
+        return note + _background_started_text(run), False
+
+    await wait_for_runs([run], timeout=_SUBAGENT_BRIDGE_WAIT_SEC)
+    if child_task.done():
+        report = claim_subagent_report(parent, child_id)
+        return note + (report.text if report is not None else subagent_report(run)), False
+
+    wait_sec = int(_SUBAGENT_BRIDGE_WAIT_SEC)
+    return (
+        f'{note}Sub-agent `{run.name}` (id {run.child_id}) is still running after {wait_sec}s and will continue '
+        'in the background. If you have other work, keep going; otherwise end your turn instead of polling '
+        '`wait_for_subagents` in a loop — ValkAde will automatically resume you with its report when it finishes.'
+    ), False
+
+
+async def _run_wait_for_subagents_bridge(session_id: str, arguments: dict[str, Any]) -> tuple[str, bool]:
+    """Run ``wait_for_subagents`` with timeout clamped below Claude Code's ~60s HTTP MCP timeout."""
+    raw_names = arguments.get('names')
+    names = [str(n) for n in raw_names] if isinstance(raw_names, list) else None
+    try:
+        req_timeout = int(arguments.get('timeout_seconds', int(_SUBAGENT_BRIDGE_WAIT_SEC)))
+    except (TypeError, ValueError):
+        req_timeout = int(_SUBAGENT_BRIDGE_WAIT_SEC)
+    clamped = max(1, min(req_timeout, int(_SUBAGENT_BRIDGE_WAIT_SEC)))
+
+    tok_sid = state.current_session_id.set(session_id)
+    tok_call = state.current_tool_call_id.set(f'claude-mcp-{uuid.uuid4().hex[:12]}')
+    try:
+        raw = await wait_for_subagents_tool.ainvoke({'names': names, 'timeout_seconds': clamped})
+        text = raw if isinstance(raw, str) else str(raw)
+        if 'Still running after' in text:
+            text += (
+                '\n\nTip: Do not poll `wait_for_subagents` in a loop — if you have no other work right now, '
+                'end your turn and ValkAde will automatically resume you with their reports as soon as they finish.'
+            )
+        return text, text.startswith('Tool error:')
+    except Exception as exc:
+        logger.warning('Claude MCP bridge wait_for_subagents failed: %s', exc, exc_info=True)
+        return f'Tool error: {type(exc).__name__}: {exc}', True
+    finally:
+        state.current_tool_call_id.reset(tok_call)
+        state.current_session_id.reset(tok_sid)
+
+
 async def _invoke_bridge_tool(
     tool_obj: Any,
     tool_name: str,
@@ -355,12 +564,24 @@ async def _invoke_bridge_tool(
     *,
     session_id: str,
     apply_mode: bool,
+    main_model: str = '',
+    main_effort: str = '',
 ) -> tuple[str, bool]:
     """Invoke one ValkAde tool with session/apply-mode ContextVars bound."""
     if tool_name == PROPOSE_THEME_NAME:
         return _run_propose_theme_bridge(session_id, arguments)
     if tool_name == RETRIEVE_WORKSPACE_SEMANTIC_NAME:
         return await _run_semantic_bridge(session_id, arguments)
+    if tool_name == SPAWN_SUBAGENT_NAME:
+        return await _run_spawn_subagent_bridge(
+            session_id,
+            arguments,
+            apply_mode=apply_mode,
+            main_model=main_model,
+            main_effort=main_effort,
+        )
+    if tool_name == WAIT_FOR_SUBAGENTS_NAME:
+        return await _run_wait_for_subagents_bridge(session_id, arguments)
 
     tok_sid = state.current_session_id.set(session_id)
     tok_apply = state.current_stream_apply_mode.set(apply_mode)
@@ -438,15 +659,47 @@ async def claude_bridge_mcp_post(request: Request) -> Response:
     session_id = (request.headers.get('x-valkade-session-id') or '').strip() or 'claude-bridge-default'
     workspace_root = (request.headers.get('x-valkade-workspace-root') or '').strip()
     workspace_id = (request.headers.get('x-valkade-workspace-id') or '').strip()
+    user_message_id = (request.headers.get('x-valkade-user-message-id') or '').strip()
+    main_model = (request.headers.get('x-valkade-model') or '').strip()
+    main_effort = (request.headers.get('x-valkade-effort') or '').strip()
     apply_mode = _parse_bool_header(request, 'x-valkade-apply-mode')
+    auto_apply_raw = request.headers.get('x-valkade-auto-apply')
+    auto_apply_mode = _parse_bool_header(request, 'x-valkade-auto-apply') if auto_apply_raw is not None else None
     allow_web = _parse_bool_header(request, 'x-valkade-allow-web')
+    is_subagent = _parse_bool_header(request, 'x-valkade-subagent')
+    allowed_tool_groups = _parse_allowed_tool_groups(request) if is_subagent else None
 
-    tools = _bridge_tools_for_request(apply_mode=apply_mode, allow_web=allow_web)
+    if is_subagent_session_id(session_id) and subagent_session(session_id) is None:
+        if method == 'tools/list':
+            return _jsonrpc_result(req_id, {'tools': []})
+        if method == 'tools/call':
+            return _jsonrpc_result(
+                req_id,
+                {
+                    'content': [{'type': 'text', 'text': 'Tool error: sub-agent session has already ended.'}],
+                    'isError': True,
+                },
+            )
+
+    tools = _bridge_tools_for_request(
+        apply_mode=apply_mode,
+        allow_web=allow_web,
+        is_subagent=is_subagent,
+        allowed_tool_groups=allowed_tool_groups,
+    )
 
     if method == 'tools/list':
-        if workspace_root:
-            _ensure_bridge_session_workspace(session_id, workspace_root, workspace_id)
-            _maybe_warmup_semantic_index(session_id)
+        if workspace_root or user_message_id or auto_apply_mode is not None:
+            _ensure_bridge_session_workspace(
+                session_id,
+                workspace_root,
+                workspace_id,
+                user_message_id=user_message_id,
+                apply_mode=apply_mode,
+                auto_apply_mode=auto_apply_mode,
+            )
+            if workspace_root and (allowed_tool_groups is None or 'search' in allowed_tool_groups):
+                _maybe_warmup_semantic_index(session_id)
         return _jsonrpc_result(req_id, {'tools': [_mcp_tool_descriptor(t) for t in tools]})
 
     if method == 'tools/call':
@@ -463,13 +716,22 @@ async def claude_bridge_mcp_post(request: Request) -> Response:
                     'isError': True,
                 },
             )
-        _ensure_bridge_session_workspace(session_id, workspace_root, workspace_id)
+        _ensure_bridge_session_workspace(
+            session_id,
+            workspace_root,
+            workspace_id,
+            user_message_id=user_message_id,
+            apply_mode=apply_mode,
+            auto_apply_mode=auto_apply_mode,
+        )
         text, is_err = await _invoke_bridge_tool(
             tool_obj,
             tool_name,
             arguments,
             session_id=session_id,
             apply_mode=apply_mode,
+            main_model=main_model,
+            main_effort=main_effort,
         )
         return _jsonrpc_result(
             req_id,
@@ -495,12 +757,101 @@ async def claude_bridge_drain_events(request: Request) -> JSONResponse:
     return JSONResponse({'events': drain_bridge_events(raw_sid)})
 
 
+@router.post('/turn/begin')
+async def claude_bridge_turn_begin(request: Request) -> JSONResponse:
+    """Mark a Claude Code CLI main turn as live so sub-agent reports wait until it ends (or are claimed)."""
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    sid = str(body.get('session_id') or body.get('sessionId') or '').strip()
+    if not sid:
+        return JSONResponse({'ok': False}, status_code=400)
+    workspace_root = str(body.get('workspace_root') or body.get('workspaceRoot') or '').strip()
+    workspace_id = str(body.get('workspace_id') or body.get('workspaceId') or '').strip()
+    user_message_id = str(body.get('user_message_id') or body.get('userMessageId') or '').strip()
+    apply_raw = body.get('apply_mode') if 'apply_mode' in body else body.get('applyMode')
+    auto_raw = body.get('auto_apply_mode') if 'auto_apply_mode' in body else body.get('autoApplyMode')
+    _ensure_bridge_session_workspace(
+        sid,
+        workspace_root,
+        workspace_id,
+        user_message_id=user_message_id,
+        apply_mode=bool(apply_raw) if apply_raw is not None else None,
+        auto_apply_mode=bool(auto_raw) if auto_raw is not None else None,
+    )
+    sess = state.get_session(sid)
+    if not sess.subagent_parent_session_id:
+        if sess.subagent_live_turns == 0:
+            sess.subagent_turn_reports.clear()
+        sess.subagent_live_turns += 1
+    return JSONResponse({'ok': True})
+
+
+@router.post('/turn/end')
+async def claude_bridge_turn_end(request: Request) -> JSONResponse:
+    """Finish a Claude Code CLI main turn and announce any waiting sub-agent reports."""
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    sid = str(body.get('session_id') or body.get('sessionId') or '').strip()
+    if not sid:
+        return JSONResponse({'ok': False}, status_code=400)
+    requeue = bool(body.get('requeue_reports') or body.get('requeueReports'))
+    failed = bool(body.get('failed'))
+    sess = state.sessions.get(sid)
+    if sess is not None and not sess.subagent_parent_session_id:
+        sess.subagent_live_turns = max(0, sess.subagent_live_turns - 1)
+        if requeue and sess.subagent_turn_reports:
+            requeue_subagent_reports(sess, sess.subagent_turn_reports)
+        if sess.subagent_live_turns == 0:
+            sess.subagent_turn_reports.clear()
+        if not requeue and not failed:
+            maybe_publish_results_ready(sid, ending_turn=True)
+    return JSONResponse({'ok': True})
+
+
+@router.post('/subagent-reports/drain')
+async def claude_bridge_drain_subagent_reports(request: Request) -> JSONResponse:
+    """Drain waiting sub-agent reports as a formatted prompt for a resumed Claude Code CLI turn."""
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    sid = str(body.get('session_id') or body.get('sessionId') or '').strip()
+    raw_closing = body.get('include_closing') if 'include_closing' in body else body.get('includeClosing')
+    include_closing = True if raw_closing is None else bool(raw_closing)
+    sess = state.sessions.get(sid) if sid else None
+    if sess is None or sess.subagent_parent_session_id:
+        return JSONResponse({'count': 0, 'text': NO_NEW_REPORTS_TEXT if include_closing else ''})
+    reports = drain_subagent_reports(sess)
+    if not reports:
+        return JSONResponse({'count': 0, 'text': NO_NEW_REPORTS_TEXT if include_closing else ''})
+    closing = CONTINUE_WITH_REPORTS_TEXT if include_closing else ''
+    return JSONResponse(
+        {
+            'count': len(reports),
+            'text': format_subagent_reports(reports, closing=closing),
+        }
+    )
+
+
 __all__ = [
     'CHECK_USER_TERMINALS_NAME',
     'LSP_RENAME_SYMBOL_NAME',
     'PROPOSE_THEME_NAME',
     'RETRIEVE_WORKSPACE_SEMANTIC_NAME',
     'SCREENSHOT_WEBPAGE_NAME',
+    'SPAWN_SUBAGENT_NAME',
+    'STOP_SUBAGENT_NAME',
+    'WAIT_FOR_SUBAGENTS_NAME',
     'drain_bridge_events',
     'router',
 ]

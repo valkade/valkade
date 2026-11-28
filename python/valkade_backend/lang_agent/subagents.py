@@ -103,6 +103,8 @@ NO_NEW_REPORTS_TEXT = 'No new sub-agent results; continue or wrap up.'
 
 _runs: dict[str, SubagentRun] = {}
 _retired: OrderedDict[str, None] = OrderedDict()
+#: Pending Electron-hosted ``claude-cli`` sub-agent completions keyed by child conversation id.
+_claude_cli_waiters: dict[str, asyncio.Future[dict[str, Any]]] = {}
 #: Fire-and-forget teardown / reaper tasks (strong references until they finish).
 _background: set[asyncio.Task] = set()
 
@@ -272,6 +274,12 @@ def _source_problem(connection: RuntimeConnection) -> str:
     """Why a role's source cannot take a request right now ('' when it can)."""
     from valkade_backend.workspace_index.embeddings_factory import chat_connected
 
+    if connection.provider == 'claude-cli':
+        if connection.claude_cli_rate_limited_until and connection.claude_cli_rate_limited_until > time.time() * 1000.0:
+            return 'its Claude subscription rate limit is reached'
+        if (connection.claude_cli_problem or '').strip():
+            return connection.claude_cli_problem.strip()
+        return ''
     if not (connection.model or '').strip():
         return 'its source has no model selected'
     if connection.provider == 'llamacpp' and not chat_connected(connection)[0]:
@@ -722,6 +730,95 @@ def maybe_publish_results_ready(parent_sid: str, *, ending_turn: bool = False) -
 # ---------------------------------------------------------------------------
 
 
+def complete_claude_cli_subagent(
+    child_id: str,
+    *,
+    outcome: str = 'completed',
+    final_text: str = '',
+    partial_text: str = '',
+    error_detail: str = '',
+    touched_paths: Iterable[str] = (),
+) -> bool:
+    """Resolve an Electron-hosted ``claude-cli`` sub-agent run once Electron finishes streaming it."""
+    sid = (child_id or '').strip()
+    fut = _claude_cli_waiters.get(sid)
+    if fut is None or fut.done():
+        return False
+    cleaned_paths = [str(p).strip() for p in touched_paths if isinstance(p, str) and p.strip()]
+    fut.set_result(
+        {
+            'outcome': outcome,
+            'final_text': str(final_text or ''),
+            'partial_text': str(partial_text or ''),
+            'error_detail': str(error_detail or ''),
+            'touched_paths': cleaned_paths,
+        }
+    )
+    return True
+
+
+async def _run_claude_cli_subagent(run: SubagentRun, connection: RuntimeConnection) -> None:
+    """Delegate a ``claude-cli`` sub-agent turn to Electron over ``SUBAGENT_BUS`` and await completion."""
+    loop = asyncio.get_running_loop()
+    fut: asyncio.Future[dict[str, Any]] = loop.create_future()
+    _claude_cli_waiters[run.child_id] = fut
+    role_payload = (
+        {
+            'name': run.role.name,
+            'read_only': bool(run.role.read_only),
+            'tools': sorted(run.role.tool_groups),
+            'instructions': run.role.instructions,
+        }
+        if run.role is not None
+        else None
+    )
+    try:
+        _publish(
+            {
+                'type': 'subagent_claude_cli_run',
+                'conversation_id': run.child_id,
+                'parent_conversation_id': run.parent_session_id,
+                'parent_turn_id': run.parent_turn_id,
+                'name': run.name,
+                'task': run.task_text,
+                'model': (connection.model or '').strip(),
+                'effort': (connection.reasoning_effort or '').strip(),
+                'thinking_mode': (connection.thinking_mode or 'default').strip(),
+                'apply_mode': bool(run.apply_mode),
+                'auto_apply_mode': bool(run.parent.auto_apply_mode),
+                'workspace_root': (run.child.workspace_path or '').strip(),
+                'workspace_id': (run.child.workspace_id or '').strip(),
+                'role': role_payload,
+            }
+        )
+        result = await fut
+    except asyncio.CancelledError:
+        _publish({'type': 'subagent_claude_cli_abort', 'conversation_id': run.child_id})
+        raise
+    finally:
+        if _claude_cli_waiters.get(run.child_id) is fut:
+            _claude_cli_waiters.pop(run.child_id, None)
+
+    for rel in result.get('touched_paths') or []:
+        run.child.subagent_touched_paths.add(rel)
+
+    outcome = str(result.get('outcome') or 'error').strip().lower()
+    final_text = str(result.get('final_text') or '')
+    partial_text = str(result.get('partial_text') or '')
+    error_detail = str(result.get('error_detail') or '')
+
+    if outcome == 'completed':
+        run.outcome.mark_completed(final_text=final_text or partial_text, partial_text=partial_text)
+    elif outcome == 'aborted':
+        run.outcome.mark_aborted(partial_text=partial_text or final_text)
+    else:
+        run.outcome.mark_failed_runtime(
+            error_detail or 'Claude Code sub-agent failed.',
+            final_text=final_text,
+            partial_text=partial_text,
+        )
+
+
 async def run_subagent(run: SubagentRun) -> None:
     """The child's one turn: wait for its announcement and a slot, stream it onto the bus, then finish.
 
@@ -742,9 +839,13 @@ async def run_subagent(run: SubagentRun) -> None:
         if run.connection is not None:
             # This task has its own context: the pin reaches the child's whole turn and nothing else.
             state.current_connection_override.set(run.connection)
+        effective_conn = run.connection if run.connection is not None else _active_connection()
         async with parent_subagent_semaphore(parent, run.connection):
             if run.child.subagent_cancel_requested:
                 run.outcome.mark_aborted()
+            elif effective_conn is not None and effective_conn.provider == 'claude-cli':
+                run.streaming = True
+                await _run_claude_cli_subagent(run, effective_conn)
             else:
                 run.streaming = True
                 async with aclosing(
@@ -877,6 +978,8 @@ async def abort_subagent(child_id: str, *, by: str = 'the user', discard_report:
         run.discard_report = run.discard_report or discard_report
     if child is not None:
         request_subagent_stop(child)
+    if child_id in _claude_cli_waiters:
+        _publish({'type': 'subagent_claude_cli_abort', 'conversation_id': child_id})
     if run is not None and run.task is not None and not run.task.done():
         if not run.streaming:
             # Still waiting for its announcement or a slot: nothing to wind down.
@@ -977,6 +1080,10 @@ def schedule_subagent_teardown(child_id: str) -> None:
 
 def reset_subagents_for_tests() -> None:
     """Forget runs, retired ids, background task references and the bus."""
+    for fut in list(_claude_cli_waiters.values()):
+        if not fut.done():
+            fut.cancel()
+    _claude_cli_waiters.clear()
     _runs.clear()
     _retired.clear()
     _background.clear()
@@ -995,6 +1102,7 @@ __all__ = [
     'abort_subagent',
     'announce_subagent',
     'claim_subagent_report',
+    'complete_claude_cli_subagent',
     'detached_subagent_note',
     'drain_subagent_reports',
     'find_subagent',

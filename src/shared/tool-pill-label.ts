@@ -492,7 +492,8 @@ export function toolPillLabel(part: StreamPart, live = false): ToolPillLabel {
 
 /** A `spawn_subagent` call: its sub-agent outlives the turn, so a cut-off call did not stop it. */
 export function isSubagentSpawnCall(part: Pick<StreamPart, 'label'>): boolean {
-  return part.label.trim() === 'spawn_subagent';
+  const label = part.label.trim();
+  return label === 'spawn_subagent' || label === 'mcp__valkade__spawn_subagent';
 }
 
 /**

@@ -10,7 +10,7 @@ import { getSidecarStartupState, setSidecarStartupState } from './python/sidecar
 import { registerNemoTtsStreamProtocol } from './protocol/nemo-tts';
 import { registerNemoAssetProtocol } from './protocol/nemo-asset';
 import { registerValkAdeThemeAssetProtocol } from './protocol/valkade-theme-asset';
-import { loadConfigSync, updateConfig } from './config/load-save';
+import { loadConfig, loadConfigSync, updateConfig } from './config/load-save';
 import { currentAppVersion } from './updater/app-updater';
 import { reconcileLostWorkspacesOnStartup } from './ipc/handlers/config-workspaces';
 import { setHealthMetricsEnabled, syncPythonLogLevel } from './ipc/handlers/health';
@@ -23,6 +23,7 @@ import { runPreBootMigrationPrompt } from './windows/migration-window';
 import { registerAllIpc } from './ipc/register-ipc';
 import { killAllWorkspacePtySessions } from './ipc/handlers/workspace-pty';
 import { killAllClaudeCliProcesses } from './claude-cli-runner';
+import { setClaudeCliReadinessChangeListener } from './claude-cli-status';
 import { envValkade, setEnvValkade } from './env-valkade';
 import { configureAppDataDir } from './paths';
 import { captureIpcForBrowserBridge, startBrowserBridge } from './dev/browser-bridge';
@@ -178,6 +179,12 @@ app
     rearmMcpOAuthRefresh();
     // Sub-agents report on their own channel: they can outlive the chat turn that started them.
     startSubagentEventPump();
+    // Keep Python's claude-cli readiness snapshot fresh when auth/rate-limit state changes at runtime.
+    setClaudeCliReadinessChangeListener(() => {
+      void loadConfig()
+        .then((cfg) => syncRuntimeConfigToPython(cfg, () => getLlamaManagedRuntimeOverrides(cfg)))
+        .catch(() => undefined);
+    });
   })
   .catch((err) => {
     preBootMigrationHandoff = false;

@@ -156,8 +156,8 @@ export function registerClaudeCliIpc(): void {
       if (configDirChanged) {
         resetClaudeCliStatusCache();
       }
-      await publish(config);
       const statusRes = await getClaudeCliStatus({ refresh: configDirChanged, configDir: nextSettings.configDir });
+      await publish(config);
       return { ok: true, status: statusRes.status };
     },
   );

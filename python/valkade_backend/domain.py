@@ -353,6 +353,10 @@ class RuntimeConnection:
     custom_headers: dict[str, str] = field(default_factory=dict)
     #: Live llama-server Jinja scan: ``{enableThinking, reasoningEffortValues}`` or None when unknown.
     chat_template_reasoning: dict[str, Any] | None = None
+    #: ``claude-cli`` only: non-empty reason when Electron knows the local CLI is unavailable or logged out.
+    claude_cli_problem: str = ''
+    #: ``claude-cli`` only: Unix ms timestamp when a detected Claude subscription rate limit resets (0 if not limited).
+    claude_cli_rate_limited_until: float = 0.0
 
     def __repr__(self) -> str:
         masked_key = '***' if self.api_key else ''

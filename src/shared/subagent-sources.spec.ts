@@ -41,9 +41,19 @@ describe('subagentSource', () => {
     expect(launchable(provider('cloud', 'openai', 'llama-server'))).toBe(false);
   });
 
-  it('skips what no role can run on', () => {
+  it('skips what no role can run on and keeps claude-cli', () => {
     expect(subagentSource(provider('img', 'python-t2i'), 'Images')).toBeNull();
     expect(subagentSource(provider('empty', 'openai', undefined, 0), 'Empty')).toBeNull();
+    expect(subagentSource(provider('claude-cli-default', 'claude-cli'), 'Claude Code')).toEqual({
+      id: 'claude-cli-default',
+      connectionId: 'claude-cli-default-preset-0',
+      label: 'Claude Code',
+      provider: 'claude-cli',
+      model: 'claude-cli-default-model',
+      preset: 'qwen',
+      local: false,
+      launchable: false,
+    });
   });
 });
 

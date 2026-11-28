@@ -1,4 +1,9 @@
 import { parseAgentStreamPayload } from '../../../shared';
+import {
+  abortAllClaudeCliSubagents,
+  abortClaudeCliSubagent,
+  startClaudeCliSubagent,
+} from '../../claude-cli-subagent';
 import { pythonSseGet } from '../../python/http-client';
 import { isPythonHealthy } from '../../python/server';
 import { mainState } from '../../state';
@@ -40,7 +45,14 @@ export function handleSubagentEventBlock(block: string, target: SubagentRelay): 
       continue;
     }
     try {
-      target.handle(parseAgentStreamPayload(payload));
+      const parsed = parseAgentStreamPayload(payload);
+      if (parsed.type === 'subagent_claude_cli_run') {
+        startClaudeCliSubagent(parsed, target);
+      } else if (parsed.type === 'subagent_claude_cli_abort') {
+        abortClaudeCliSubagent(parsed.conversationId);
+      } else {
+        target.handle(parsed);
+      }
     } catch (err) {
       // One bad event (e.g. a SQLite error creating its row) must not end the read: Python never
       // resends the events after it.
@@ -85,6 +97,7 @@ async function pumpLoop(signal: AbortSignal, target: SubagentRelay): Promise<voi
         const sidecar = mainState.pythonProcess?.pid ?? 'external';
         if (connectedSidecar !== null && sidecar !== connectedSidecar) {
           // A new sidecar: the old one's sub-agents are gone and will never report.
+          abortAllClaudeCliSubagents();
           target.finishAll('error');
         }
         connectedSidecar = sidecar;
@@ -117,6 +130,7 @@ export function runningSubagentCount(): number {
 }
 
 export function stopSubagentEventPump(): void {
+  abortAllClaudeCliSubagents();
   pumpAbort?.abort();
   pumpAbort = null;
   relay = null;

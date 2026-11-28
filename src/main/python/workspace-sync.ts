@@ -34,6 +34,7 @@ import { normalizeOpenAiCompatSettings, openAiCompatBaseUrl } from '../../shared
 import { refreshOpenRouterReasoningCaps } from '../openrouter-reasoning';
 import { refreshAnthropicReasoningCaps } from '../anthropic-models';
 import { getAnthropicApiKey } from '../anthropic-key-store';
+import { getCachedClaudeCliReadiness } from '../claude-cli-status';
 import { setEnvValkade } from '../env-valkade';
 
 /**
@@ -261,6 +262,17 @@ function connectionToRuntimeWire(
           openAiCompat: normalizeOpenAiCompatSettings(c.openAiCompat),
           customHeaders: Object.fromEntries((c.customHeaders ?? []).filter((h) => h.key.trim()).map((h) => [h.key.trim(), unwrapSecret(h.value)])),
         }
+      : {}),
+    ...(c.provider === 'claude-cli'
+      ? (() => {
+          const readiness = getCachedClaudeCliReadiness();
+          return readiness
+            ? {
+                claudeCliProblem: readiness.problem,
+                claudeCliRateLimitedUntil: readiness.rateLimitedUntil,
+              }
+            : {};
+        })()
       : {}),
     ...(chatTemplateReasoning ? { chatTemplateReasoning } : {}),
   };
