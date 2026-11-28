@@ -4131,9 +4131,10 @@
         "editor-lsp-status--muted",
         "editor-lsp-status--pending",
         "editor-lsp-status__label",
+        "editor-lsp-status--error",
+        "editor-lsp-status--action",
         "editor-lsp-status--ok",
-        "editor-lsp-status--warn",
-        "editor-lsp-status--error"
+        "editor-lsp-status--warn"
       ]
     },
     {

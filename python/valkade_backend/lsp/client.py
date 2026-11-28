@@ -16,6 +16,8 @@ from typing import Any
 logger = logging.getLogger('valkade.lsp.protocol')
 
 NotificationHandler = Callable[[str, dict[str, Any]], None]
+# Called once when the client closes, with the same text pending requests fail with.
+CloseListener = Callable[[str], None]
 
 __all__ = [
     'JsonRpcLspClient',
@@ -124,6 +126,17 @@ class JsonRpcLspClient:
         # Set when the options are the value of this one configuration section, not the whole tree.
         self._configuration_section = ''
         self._stderr_tail: deque[str] = deque(maxlen=10)
+        self._close_listener: CloseListener | None = None
+
+    def set_close_listener(self, listener: CloseListener | None) -> None:
+        """Register a callback for when the subprocess exits or the client is closed.
+
+        Runs once, on whichever thread closes the client (usually the stdout reader when the
+        server dies), without ``self._lock`` held.
+        """
+
+        with self._lock:
+            self._close_listener = listener
 
     def start(self) -> None:
         with self._lock:
@@ -289,14 +302,10 @@ class JsonRpcLspClient:
             pending = list(self._pending.values())
             self._pending.clear()
             stderr_summary = self._stderr_summary_locked()
-        error_payload = {
-            'error': {
-                'message': self._format_closed_message(
-                    exit_code=exit_code,
-                    stderr_summary=stderr_summary,
-                )
-            }
-        }
+            listener = self._close_listener
+            self._close_listener = None
+        closed_message = self._format_closed_message(exit_code=exit_code, stderr_summary=stderr_summary)
+        error_payload = {'error': {'message': closed_message}}
         for wait_q in pending:
             try:
                 wait_q.put_nowait(error_payload)
@@ -308,6 +317,11 @@ class JsonRpcLspClient:
             exit_code,
             stderr_summary or '(none)',
         )
+        if listener is not None:
+            try:
+                listener(closed_message)
+            except Exception as exc:
+                logger.debug('lsp close listener failed workspace=%s err=%s', self._workspace_root, exc)
 
     def _require_process(self) -> subprocess.Popen[bytes]:
         proc = self._proc

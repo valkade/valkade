@@ -7,6 +7,9 @@ export const LSP_ENV_SLOW_POLL_MS = 30_000;
 /** Fast poll while a server is starting, initializing, indexing, or shutting down. */
 export const LSP_LIFECYCLE_FAST_POLL_MS = 500;
 
+/** Poll while a server is crashed, so a respawn by a later request clears the chip. */
+export const LSP_CRASHED_POLL_MS = 5_000;
+
 const TRANSIENT_PHASES = new Set(['starting', 'initializing', 'indexing', 'shuttingDown']);
 
 /** True when the active tab needs an env that ``GET /lsp/status`` still reports as missing. */
@@ -43,6 +46,14 @@ export function needsLifecyclePoll(status: LspDashboardStatus | null | undefined
     }
   }
   return false;
+}
+
+/** True when any server is crashed: a hover or completion may respawn it without the bar asking. */
+export function needsCrashedPoll(status: LspDashboardStatus | null | undefined): boolean {
+  if (!status) {
+    return false;
+  }
+  return Object.values(status.servers).some((ent) => ent?.phase === 'crashed');
 }
 
 const ENV_RELEVANT_SEGMENTS = ['node_modules', '.venv', 'venv', 'package.json', 'pyproject.toml', 'requirements.txt'];

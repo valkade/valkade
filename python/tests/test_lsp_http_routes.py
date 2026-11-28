@@ -155,6 +155,8 @@ def lsp_http_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         return real_get(*args, **kwargs)
 
     monkeypatch.setattr('valkade_backend.routes.lsp.get_session_lsp_manager', _inject)
+    # ``restart_session_lsp_server`` looks the manager up inside the manager module.
+    monkeypatch.setattr('valkade_backend.lsp.manager.get_session_lsp_manager', _inject)
 
     from valkade_backend.main import app
 
@@ -486,6 +488,22 @@ def test_lsp_shutdown_all_http_route(lsp_http_env) -> None:
     assert r.status_code == 200
     assert r.json().get('ok') is True
     assert lsp_manager._SESSION_MANAGERS == {}
+
+
+def test_lsp_restart_server_http_route(lsp_http_env) -> None:
+    with TestClient(lsp_http_env.app) as client:
+        r = client.post(f'/lsp/restart-server?session_id={lsp_http_env.session_id}&server=python')
+        assert r.status_code == 200
+        assert r.json().get('server') == 'python'
+        st = get_lsp_dashboard_status(lsp_http_env.session_id)
+        assert st['servers']['python']['initialized'] is True
+        assert st['servers']['python']['phase'] == 'running'
+
+
+def test_lsp_restart_server_unknown_server_returns_400(lsp_http_env) -> None:
+    with TestClient(lsp_http_env.app) as client:
+        r = client.post(f'/lsp/restart-server?session_id={lsp_http_env.session_id}&server=cobol')
+    assert r.status_code == 400
 
 
 def test_lsp_warm_server_http_route(lsp_http_env) -> None:

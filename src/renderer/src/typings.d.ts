@@ -669,6 +669,7 @@ declare global {
       encoding?: string,
     ) => Promise<{ ok: true } | { ok: false; error: string }>;
     warmLspServer?: (sessionId: string, server: string) => Promise<{ ok: true } | { ok: false; error: string }>;
+    restartLspServer?: (sessionId: string, server: string) => Promise<{ ok: true } | { ok: false; error: string }>;
     lspEditorHover?: (
       sessionId: string,
       relativePath: string,
@@ -930,7 +931,7 @@ declare global {
         }
       | { ok: false; error: string }
     >;
-    /** Servers ``/runtime-config`` restarted because their settings changed. */
+    /** Servers ``/runtime-config`` restarted because their settings changed, or a manual restart restarted. */
     onLspSettingsApplied?: (callback: (payload: { servers: string[] }) => void) => () => void;
     lspDiagnosticsWatchStart?: (sessionId: string, relativePath: string) => void;
     lspDiagnosticsWatchStop?: () => void;

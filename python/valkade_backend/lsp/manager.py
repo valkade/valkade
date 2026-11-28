@@ -467,6 +467,22 @@ class SessionWorkspaceLspManager:
             self.scope,
         )
 
+    def _on_client_closed(self, client: Any, message: str) -> None:
+        """Mark the server crashed as soon as its subprocess exits, not on the next request.
+
+        Runs on the thread that closed the client, usually its stdout reader. A client this manager
+        already let go of (shutdown, restart) or one still in ``initialize`` is not this manager's
+        concern: ``shutdown`` cleared it and a failed ``initialize`` is handled by ``ensure_started``.
+        """
+
+        with self._lock:
+            if self._client is not client or self._lifecycle_phase == 'shuttingDown':
+                return
+            self._lifecycle_error = (message or '').strip()[:400] or 'Language server process exited.'
+            self._lifecycle_error_is_setup = False
+            self._forget_dead_client_locked()
+            self._diag_cond.notify_all()
+
     _PER_DOCUMENT_STATE = (
         '_doc_versions',
         '_diag_generation',
@@ -588,6 +604,9 @@ class SessionWorkspaceLspManager:
                     self._lifecycle_error_is_setup = False
                     self._diag_cond.notify_all()
                     raise
+                set_close_listener = getattr(client, 'set_close_listener', None)
+                if callable(set_close_listener):
+                    set_close_listener(lambda message, c=client: self._on_client_closed(c, message))
                 self._inflight_client = client
                 self._lifecycle_phase = 'initializing'
                 # Before ``initialize``: the server may start (and even finish) analyzing as soon as
@@ -768,12 +787,13 @@ class SessionWorkspaceLspManager:
                 disk_stat=disk_stat,
             )
 
-    def _restart_in_place(self) -> None:
+    def _restart_in_place(self, reason: str = 'plugin request') -> None:
         """Stop the server so the next ``ensure_started`` spawns a fresh one for this same manager.
 
         ``shutdown`` leaves the phase at ``shuttingDown`` because it normally ends a manager's
         life; ``ensure_started`` refuses that phase, so a plugin-requested restart (new project
-        root or Java build file) must clear it or every later request fails until app restart.
+        root or Java build file) or a user restart must clear it or every later request fails
+        until app restart.
         """
 
         active_scope = self.session.lsp.lsp_active_scope
@@ -786,8 +806,9 @@ class SessionWorkspaceLspManager:
                 self._lifecycle_error_is_setup = False
             self._diag_cond.notify_all()
         logger.info(
-            '%s LSP restarting for plugin request session=%s scope=%s',
+            '%s LSP restarting for %s session=%s scope=%s',
             self.server_kind,
+            reason,
             self.session_id,
             self.scope,
         )
@@ -2218,6 +2239,22 @@ def shutdown_session_lsp_server(session_id: str, server_id: str) -> None:
     with _MANAGERS_LOCK:
         pairs = [(k, mgr) for k, mgr in _SESSION_MANAGERS.items() if k[0] == sid and k[1] == srv]
     _shutdown_and_forget_managers(pairs)
+
+
+def restart_session_lsp_server(session_id: str, server_id: str) -> None:
+    """Restart one server id on this session (every scope) and start the active scope's again.
+
+    Managers stay in the map so their plugin state carries over; a scope other than the active one
+    respawns on its next request.
+    """
+
+    sid, _session, _root = _resolve_session_and_root(session_id)
+    srv = (server_id or '').strip()
+    with _MANAGERS_LOCK:
+        managers = [mgr for k, mgr in _SESSION_MANAGERS.items() if k[0] == sid and k[1] == srv]
+    for manager in managers:
+        manager._restart_in_place(reason='user request')
+    get_session_lsp_manager(sid, server=srv).ensure_started()
 
 
 def shutdown_lsp_server_for_all_sessions(server_id: str) -> None:

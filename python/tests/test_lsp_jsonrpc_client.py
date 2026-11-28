@@ -102,6 +102,33 @@ def test_request_send_failure_clears_pending_and_reports_closed_client() -> None
     assert client.is_running() is False
 
 
+def test_close_calls_close_listener_once_with_closed_message() -> None:
+    client = JsonRpcLspClient(['unused'], workspace_root=Path.cwd())
+    client._proc = _FakeClosedProcess()  # type: ignore[assignment]
+    messages: list[str] = []
+    client.set_close_listener(messages.append)
+
+    client.close()
+    client.close()
+
+    assert len(messages) == 1
+    assert messages[0].startswith('LSP client closed')
+    assert 'exit_code=-1' in messages[0]
+
+
+def test_close_survives_a_failing_close_listener() -> None:
+    client = JsonRpcLspClient(['unused'], workspace_root=Path.cwd())
+    client._proc = _FakeClosedProcess()  # type: ignore[assignment]
+
+    def boom(_message: str) -> None:
+        raise RuntimeError('listener failed')
+
+    client.set_close_listener(boom)
+    client.close()
+
+    assert client.is_running() is False
+
+
 def test_is_running_false_when_process_exited() -> None:
     client = JsonRpcLspClient(['unused'], workspace_root=Path.cwd())
 

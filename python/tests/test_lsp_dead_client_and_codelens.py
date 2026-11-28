@@ -23,9 +23,20 @@ class _FakeLspClient:
         self.closed = False
         self.initialized = False
         self.resolve_calls: list[dict] = []
+        self.close_listener = None
 
     def is_running(self) -> bool:
         return self.alive and not self.closed
+
+    def set_close_listener(self, listener) -> None:
+        self.close_listener = listener
+
+    def die(self, message: str = 'LSP client closed (exit_code=1)') -> None:
+        """The subprocess exits: the real client's stdout reader closes it and calls the listener."""
+        self.alive = False
+        self.closed = True
+        if self.close_listener is not None:
+            self.close_listener(message)
 
     def initialize(self, *, root_uri, process_id, capabilities, initialization_options=None):
         del root_uri, process_id, capabilities, initialization_options
@@ -214,6 +225,108 @@ def test_dead_client_marked_not_running_and_ensure_started_respawns(tmp_path: Pa
         # Fresh server must re-open documents (versions cleared on death).
         assert mgr._doc_versions == {}
         assert 'pkg/mod.py' not in session.lsp_diagnostics_by_scope['workspace']
+    finally:
+        current_session_id.reset(token)
+
+
+def _python_manager(tmp_path: Path, session_id: str):
+    workspace = tmp_path / 'ws'
+    workspace.mkdir()
+    (workspace / 'mod.py').write_text('value = 1\n', encoding='utf-8')
+    session = get_session(session_id)
+    session.workspace_path = str(workspace.resolve())
+    clients: list[_FakeLspClient] = []
+
+    def factory(**kwargs):
+        client = _FakeLspClient(**kwargs)
+        clients.append(client)
+        return client
+
+    mgr = SessionWorkspaceLspManager(
+        session_id=session_id,
+        session=session,
+        workspace_root=workspace.resolve(),
+        scope='workspace',
+        server_kind='python',
+        client_factory=factory,
+    )
+    return mgr, session, clients
+
+
+def test_subprocess_exit_marks_server_crashed_without_a_request(tmp_path: Path) -> None:
+    session_id = 'close-listener-crash'
+    token = current_session_id.set(session_id)
+    try:
+        mgr, session, clients = _python_manager(tmp_path, session_id)
+        mgr.ensure_started()
+        mgr._doc_versions['mod.py'] = 1
+        session.lsp_diagnostics_by_scope = {'workspace': {'mod.py': [{'message': 'stale'}]}, 'staging': {}}
+
+        clients[0].die('LSP client closed (exit_code=3, stderr=out of memory)')
+
+        assert mgr._client is None
+        assert mgr.lifecycle_phase() == 'crashed'
+        assert mgr._doc_versions == {}
+        assert 'mod.py' not in session.lsp_diagnostics_by_scope['workspace']
+        entry = mgr.dashboard_entry()
+        assert entry['phase'] == 'crashed'
+        assert 'exit_code=3' in entry['lastError']
+        assert 'setupError' not in entry
+
+        mgr.ensure_started()
+        assert len(clients) == 2
+        assert mgr.lifecycle_phase() == 'running'
+    finally:
+        current_session_id.reset(token)
+
+
+def test_exit_of_a_client_the_manager_let_go_of_is_ignored(tmp_path: Path) -> None:
+    session_id = 'close-listener-stale'
+    token = current_session_id.set(session_id)
+    try:
+        mgr, _session, clients = _python_manager(tmp_path, session_id)
+        mgr.ensure_started()
+        mgr._restart_in_place()
+        mgr.ensure_started()
+        assert len(clients) == 2
+
+        clients[0].die()
+        assert mgr._client is clients[1]
+        assert mgr.lifecycle_phase() == 'running'
+
+        mgr.shutdown()
+        clients[1].die()
+        assert mgr.lifecycle_phase() == 'shuttingDown'
+        assert 'lastError' not in mgr.dashboard_entry()
+    finally:
+        current_session_id.reset(token)
+
+
+def test_restart_session_lsp_server_respawns_a_crashed_server(tmp_path: Path) -> None:
+    from valkade_backend.lsp import manager as lsp_manager
+
+    session_id = 'manual-restart'
+    token = current_session_id.set(session_id)
+    try:
+        mgr, _session, clients = _python_manager(tmp_path, session_id)
+        lsp_manager._SESSION_MANAGERS[(session_id, 'python', 'workspace')] = mgr
+        mgr.ensure_started()
+        clients[0].die()
+        assert mgr.lifecycle_phase() == 'crashed'
+
+        lsp_manager.restart_session_lsp_server(session_id, 'python')
+
+        assert lsp_manager._SESSION_MANAGERS[(session_id, 'python', 'workspace')] is mgr
+        assert len(clients) == 2
+        assert mgr._client is clients[1]
+        assert mgr.lifecycle_phase() == 'running'
+        assert 'lastError' not in mgr.dashboard_entry()
+
+        # A running server is stopped and replaced too.
+        lsp_manager.restart_session_lsp_server(session_id, 'python')
+        assert len(clients) == 3
+        assert clients[1].closed is True
+        assert mgr._client is clients[2]
     finally:
         current_session_id.reset(token)
 

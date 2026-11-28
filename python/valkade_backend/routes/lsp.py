@@ -35,6 +35,7 @@ from valkade_backend.lsp.manager import (
     get_lsp_dashboard_status,
     get_session_lsp_manager,
     list_session_diagnostics,
+    restart_session_lsp_server,
     shutdown_all_lsp_managers,
 )
 from valkade_backend.lsp.registry import lsp_server_id_is_registered
@@ -797,6 +798,25 @@ async def lsp_warm_server(session_id: str, server: str) -> dict[str, str]:
     try:
         await _bootstrap_python_env_if_needed(session_id, server=server)
         return await asyncio.to_thread(_lsp_warm_server_sync, session_id, server)
+    except Exception as exc:
+        raise _lsp_http_400(exc) from exc
+
+
+def _lsp_restart_server_sync(session_id: str, server: str) -> dict[str, str]:
+    srv = (server or '').strip().lower()
+    if not lsp_server_id_is_registered(srv):
+        raise ValueError(f'Unknown LSP server id: {srv!r}.')
+    restart_session_lsp_server(session_id, srv)
+    return {'sessionId': session_id, 'server': srv}
+
+
+@router.post('/lsp/restart-server')
+async def lsp_restart_server(session_id: str, server: str) -> dict[str, str]:
+    """Stop the given language server (every scope) and start it again, e.g. after a crash."""
+
+    try:
+        await _bootstrap_python_env_if_needed(session_id, server=server)
+        return await asyncio.to_thread(_lsp_restart_server_sync, session_id, server)
     except Exception as exc:
         raise _lsp_http_400(exc) from exc
 

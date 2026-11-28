@@ -51,6 +51,8 @@ export const createLspHealthApi = (ipcRenderer: PreloadIpc) => ({
     >,
   warmLspServer: (sessionId: string, server: string) =>
     ipcRenderer.invoke('warm-lsp-server', sessionId, server) as Promise<{ ok: true } | { ok: false; error: string }>,
+  restartLspServer: (sessionId: string, server: string) =>
+    ipcRenderer.invoke('restart-lsp-server', sessionId, server) as Promise<{ ok: true } | { ok: false; error: string }>,
   lspEditorHover: (
     sessionId: string,
     relativePath: string,
