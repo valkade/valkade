@@ -573,7 +573,12 @@ def test_mcp_plain_clone_inherits_claude_cli_headers_and_readonly_hides_terminal
                 assert run_ev['model'] == 'claude-sonnet-5-5'
                 assert run_ev['effort'] == 'low'
                 sub_mod.complete_claude_cli_subagent(run_ev['conversation_id'], outcome='completed', final_text='ok')
-                await asyncio.sleep(0.05)
+                for _ in range(10):
+                    ev = await asyncio.wait_for(q.get(), timeout=2.0)
+                    if ev.get('type') == 'subagent_finished':
+                        break
+                if sub_mod._background:
+                    await asyncio.wait(list(sub_mod._background), timeout=2.0)
             finally:
                 SUBAGENT_BUS.unsubscribe(q)
 
