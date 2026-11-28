@@ -5,12 +5,14 @@ import { Subscription } from 'rxjs';
 import { ElectronService } from '../../../core/electron.service';
 import {
   envRelevantWorkspaceChange,
+  LSP_CRASHED_POLL_MS,
   LSP_ENV_SLOW_POLL_MS,
   LSP_LIFECYCLE_FAST_POLL_MS,
+  needsCrashedPoll,
   needsEnvPoll,
   needsLifecyclePoll,
 } from './lsp-env-poll-policy';
-import { buildLspStatusBarVm } from './lsp-status-bar-vm';
+import { buildLspStatusBarVm, withRestartingServer } from './lsp-status-bar-vm';
 
 @Component({
   selector: 'app-editor-lsp-status',
@@ -36,6 +38,8 @@ export class EditorLspStatusComponent {
   protected readonly loading = signal(false);
   /** Server id currently being warmed so the bar can show ``starting`` before the first poll. */
   protected readonly warmingServerId = signal<string | null>(null);
+  /** Server id whose chip restart is in flight; it shows ``starting`` and is not clickable meanwhile. */
+  protected readonly restartingServerId = signal<string | null>(null);
 
   /**
    * Serialized dashboard fetches: callers chain so a refresh after ``warmLspForActiveFile``
@@ -46,7 +50,7 @@ export class EditorLspStatusComponent {
   /** Dedupe ``warmLspForActiveFile`` when the same conversation + path effect re-runs. */
   private lastWarmConversationPath = '';
 
-  /** Counts settings or workspace trust changes that restarted servers; the warm effect follows it. */
+  /** Counts settings or workspace trust changes and manual restarts that restarted servers; the warm effect follows it. */
   private readonly serversRestarted = signal(0);
 
   private workspaceFilesChangedSubscription: Subscription | null = null;
@@ -60,6 +64,7 @@ export class EditorLspStatusComponent {
         this.fetchError.set('');
         this.lastWarmConversationPath = '';
         this.warmingServerId.set(null);
+        this.restartingServerId.set(null);
         return;
       }
       void this.refreshDashboard();
@@ -69,16 +74,21 @@ export class EditorLspStatusComponent {
       const conv = this.conversationId()?.trim();
       const path = this.activeFileRelativePath()?.trim().replace(/\\/g, '/') ?? null;
       const dash = this.dashboard();
-      const warming = Boolean(this.warmingServerId());
+      const warming = Boolean(this.warmingServerId() || this.restartingServerId());
       if (!this.electron.isElectron || !conv || !this.hasWorkspace()) {
         return;
       }
       const envPoll = needsEnvPoll(dash, path);
       const lifecyclePoll = needsLifecyclePoll(dash) || warming;
-      if (!envPoll && !lifecyclePoll) {
+      const crashedPoll = needsCrashedPoll(dash);
+      if (!envPoll && !lifecyclePoll && !crashedPoll) {
         return;
       }
-      const intervalMs = lifecyclePoll ? LSP_LIFECYCLE_FAST_POLL_MS : LSP_ENV_SLOW_POLL_MS;
+      const intervalMs = lifecyclePoll
+        ? LSP_LIFECYCLE_FAST_POLL_MS
+        : crashedPoll
+          ? LSP_CRASHED_POLL_MS
+          : LSP_ENV_SLOW_POLL_MS;
       if (warming || needsLifecyclePoll(dash)) {
         void this.refreshDashboard();
       }
@@ -87,7 +97,9 @@ export class EditorLspStatusComponent {
         if (
           !needsEnvPoll(this.dashboard(), activePath) &&
           !needsLifecyclePoll(this.dashboard()) &&
-          !this.warmingServerId()
+          !needsCrashedPoll(this.dashboard()) &&
+          !this.warmingServerId() &&
+          !this.restartingServerId()
         ) {
           return;
         }
@@ -106,6 +118,7 @@ export class EditorLspStatusComponent {
     this.workspaceChangedSubscription = this.electron.workspaceChanged$.subscribe(() => {
       this.lastWarmConversationPath = '';
       this.warmingServerId.set(null);
+      this.restartingServerId.set(null);
       if (!this.hasWorkspace()) {
         this.dashboard.set(null);
         this.fetchError.set('');
@@ -160,6 +173,28 @@ export class EditorLspStatusComponent {
     });
   }
 
+  /** Restart a crashed server from its chip; the backend latches any new failure as ``lastError``. */
+  protected async restartServer(serverId: string): Promise<void> {
+    const conv = this.conversationId()?.trim();
+    if (!conv || !this.hasWorkspace() || this.restartingServerId()) {
+      return;
+    }
+    // Shows ``starting`` at once and turns on the fast lifecycle poll until the request returns.
+    this.restartingServerId.set(serverId);
+    try {
+      const res = await this.electron.restartLspServer(conv, serverId);
+      if (!res.ok) {
+        console.warn(`[LSP] Restart of ${serverId} failed: ${res.error}`);
+      }
+    } finally {
+      try {
+        await this.refreshDashboard();
+      } finally {
+        this.restartingServerId.set(null);
+      }
+    }
+  }
+
   private hasWorkspace(): boolean {
     return Boolean(this.workspacePath()?.trim());
   }
@@ -190,7 +225,7 @@ export class EditorLspStatusComponent {
 
   protected readonly vm = computed(() =>
     buildLspStatusBarVm(
-      this.dashboard(),
+      withRestartingServer(this.dashboard(), this.restartingServerId()),
       this.fetchError(),
       this.loading(),
       this.warmingServerId(),

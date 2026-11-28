@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { LspDashboardStatus } from '@shared/index';
-import { needsEnvPoll, needsLifecyclePoll } from './lsp-env-poll-policy';
+import { needsCrashedPoll, needsEnvPoll, needsLifecyclePoll } from './lsp-env-poll-policy';
 
 function dashboard(partial: Partial<LspDashboardStatus> = {}): LspDashboardStatus {
   return {
@@ -76,5 +76,35 @@ describe('needsEnvPoll', () => {
   it('still waits for a python venv on a .py tab', () => {
     expect(needsEnvPoll(dashboard({ pythonEnvironmentPath: null }), 'src/app.py')).toBe(true);
     expect(needsEnvPoll(dashboard({ pythonEnvironmentPath: '/ws/.venv' }), 'src/app.py')).toBe(false);
+  });
+});
+
+describe('needsCrashedPoll', () => {
+  it('is true while any server is crashed', () => {
+    expect(
+      needsCrashedPoll(
+        dashboard({
+          servers: {
+            python: { initialized: false, phase: 'crashed' },
+            typescript: { initialized: true, phase: 'running' },
+          },
+        }),
+      ),
+    ).toBe(true);
+  });
+
+  it('is false without a crashed server or a dashboard', () => {
+    expect(needsCrashedPoll(dashboard())).toBe(false);
+    expect(needsCrashedPoll(null)).toBe(false);
+    expect(
+      needsCrashedPoll(
+        dashboard({
+          servers: {
+            python: { initialized: false, phase: 'starting' },
+            typescript: { initialized: true, phase: 'running' },
+          },
+        }),
+      ),
+    ).toBe(false);
   });
 });

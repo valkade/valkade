@@ -7,6 +7,8 @@ export interface LspStatusChip {
   text: string;
   title: string;
   tone: LspStatusChipTone;
+  /** Crashed server the chip can restart; a setup problem needs a settings or install fix instead. */
+  restartable?: boolean;
 }
 
 export interface LspStatusBarVm {
@@ -100,6 +102,33 @@ function effectivePhase(initialized: boolean, phase: LspLifecyclePhase | undefin
   return initialized ? 'running' : 'idle';
 }
 
+/** Phases a restart passes through before the backend reports ``starting`` itself. */
+const RESTART_PENDING_PHASES = new Set<LspLifecyclePhase>(['crashed', 'shuttingDown', 'idle']);
+
+/**
+ * ``dashboard`` with ``restartingServerId`` shown as ``starting`` while the bar's restart request is
+ * in flight, so a poll that lands before the backend acts does not bring back the crashed chip.
+ */
+export function withRestartingServer(
+  dashboard: LspDashboardStatus | null,
+  restartingServerId: string | null,
+): LspDashboardStatus | null {
+  const ent = restartingServerId ? dashboard?.servers[restartingServerId] : undefined;
+  if (!dashboard || !restartingServerId || !ent) {
+    return dashboard;
+  }
+  if (!RESTART_PENDING_PHASES.has(effectivePhase(Boolean(ent.initialized), ent.phase))) {
+    return dashboard;
+  }
+  return {
+    ...dashboard,
+    servers: {
+      ...dashboard.servers,
+      [restartingServerId]: { ...ent, initialized: false, phase: 'starting', lastError: null, setupError: false },
+    },
+  };
+}
+
 /** Right-justified chips for non-idle servers; empty chips means show the idle label. */
 export function buildLspStatusBarVm(
   dashboard: LspDashboardStatus | null,
@@ -179,12 +208,20 @@ export function buildLspStatusBarVm(
     const hints = dependencyDocHints(dashboard);
     // A server held back by a setting says why on the chip itself; the tooltip has the rest.
     const setupProblem = phase === 'crashed' && ent.setupError && lastErr ? firstSentence(lastErr) : '';
-    chips.push({
+    const restartable = phase === 'crashed' && !ent.setupError;
+    if (restartable) {
+      titleParts.push('Click to restart.');
+    }
+    const chip: LspStatusChip = {
       id,
       text: `${name} · ${setupProblem || phaseLabel}`,
       title: hints ? `${titleParts.join(' · ')}\n\n${hints}` : titleParts.join(' · '),
       tone: chipToneForPhase(phase),
-    });
+    };
+    if (restartable) {
+      chip.restartable = true;
+    }
+    chips.push(chip);
   }
 
   const warming = warmingServerId?.trim() || '';

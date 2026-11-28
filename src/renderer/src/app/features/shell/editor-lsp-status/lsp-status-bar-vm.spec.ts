@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { LspDashboardStatus } from '@shared/index';
-import { buildLspStatusBarVm } from './lsp-status-bar-vm';
+import { buildLspStatusBarVm, withRestartingServer } from './lsp-status-bar-vm';
 
 function dashboard(partial: Partial<LspDashboardStatus['servers']> = {}): LspDashboardStatus {
   return {
@@ -133,5 +133,49 @@ describe('buildLspStatusBarVm', () => {
     expect(vm.chips[0].text).toBe('Java · Project JDK JavaSE-17 has no Java executable at C:\\jdk-17.0.2\\bin\\java.exe');
     expect(vm.chips[0].tone).toBe('error');
     expect(vm.chips[0].title).toContain('Check Project JDKs in Settings → LSP → Java.');
+    // A restart would hit the same setting again.
+    expect(vm.chips[0].restartable).toBeUndefined();
+    expect(vm.chips[0].title).not.toContain('Click to restart.');
+  });
+
+  it('offers a restart on a crashed server', () => {
+    const vm = buildLspStatusBarVm(
+      dashboard({
+        python: { initialized: false, phase: 'crashed', lastError: 'LSP client closed (exit_code=1)' },
+        typescript: { initialized: true, phase: 'running' },
+      }),
+      '',
+      false,
+    );
+    const python = vm.chips.find((chip) => chip.id === 'python');
+    const typescript = vm.chips.find((chip) => chip.id === 'typescript');
+    expect(python?.restartable).toBe(true);
+    expect(python?.title).toContain('exit_code=1');
+    expect(python?.title).toContain('Click to restart.');
+    expect(typescript?.restartable).toBeUndefined();
+  });
+});
+
+describe('withRestartingServer', () => {
+  it('shows the restarting server as starting until the backend reports it starting', () => {
+    const crashed = dashboard({
+      python: { initialized: false, phase: 'crashed', lastError: 'LSP client closed (exit_code=1)' },
+    });
+    const python = buildLspStatusBarVm(withRestartingServer(crashed, 'python'), '', false).chips[0];
+    expect(python.text).toBe('Python · starting');
+    expect(python.tone).toBe('pending');
+    expect(python.restartable).toBeUndefined();
+    expect(python.title).not.toContain('exit_code=1');
+
+    // Between shutdown and spawn the backend briefly reports ``idle``.
+    expect(withRestartingServer(dashboard(), 'python')?.servers.python.phase).toBe('starting');
+  });
+
+  it('leaves later phases and other servers alone', () => {
+    const running = dashboard({ python: { initialized: true, phase: 'running' } });
+    expect(withRestartingServer(running, 'python')).toBe(running);
+    expect(withRestartingServer(running, null)).toBe(running);
+    expect(withRestartingServer(running, 'rust')).toBe(running);
+    expect(withRestartingServer(null, 'python')).toBeNull();
   });
 });

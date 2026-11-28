@@ -67,3 +67,19 @@
   border-color: var(--t-border-subtle);
   background: var(--t-bg);
 }
+
+/* A crashed server's chip restarts it. */
+.editor-lsp-status--action {
+  appearance: none;
+  margin: 0;
+  cursor: pointer;
+}
+
+.editor-lsp-status--action:hover {
+  background: color-mix(in srgb, var(--t-log-level-error) 18%, var(--t-bg));
+}
+
+.editor-lsp-status--action:focus-visible {
+  outline: 1px solid color-mix(in srgb, var(--t-log-level-error) 70%, var(--t-border));
+  outline-offset: 1px;
+}

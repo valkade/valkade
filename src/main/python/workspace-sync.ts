@@ -416,10 +416,11 @@ export function changedLspServerIds(
 }
 
 /**
- * Tell the editor which servers restarted with new settings. Open editors otherwise keep the
- * restarted server's old inlay hints until the text changes, since nothing asks for them again.
+ * Tell the editor which servers restarted, after Settings → Apply or a manual restart. The new
+ * server has never seen open buffers, and open editors otherwise keep its old inlay hints until
+ * the text changes, since nothing asks for them again.
  */
-function notifyLspSettingsApplied(servers: string[]): void {
+export function notifyLspServersRestarted(servers: string[]): void {
   const win = mainState.mainWindow;
   if (servers.length === 0 || !win || win.isDestroyed()) {
     return;
@@ -514,7 +515,7 @@ async function postRuntimeConfigToPython(
     );
     lastAppliedLspSettings = lsp;
     lastAppliedTrustedPaths = trustedKey;
-    notifyLspSettingsApplied(restarted);
+    notifyLspServersRestarted(restarted);
   } catch (err) {
     console.error('Failed to sync runtime config to Python:', err);
   }

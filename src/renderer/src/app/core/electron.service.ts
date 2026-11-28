@@ -2079,6 +2079,14 @@ export class ElectronService {
     );
   }
 
+  /** Stop and start the given LSP subprocess, e.g. after a crash (``POST /lsp/restart-server``). */
+  restartLspServer(sessionId: string, server: string): Promise<{ ok: true } | { ok: false; error: string }> {
+    return (
+      this.api?.restartLspServer?.(sessionId, server) ??
+      Promise.resolve({ ok: false as const, error: 'API not available' })
+    );
+  }
+
   /** Workspace Monaco hover via Python ``POST /lsp/hover`` (1-based line/column). */
   lspEditorHover(
     sessionId: string,
@@ -2605,7 +2613,7 @@ export class ElectronService {
     return typeof stop === 'function' ? stop : () => {};
   }
 
-  /** Language servers that restarted with new settings after Settings → Apply. */
+  /** Language servers that restarted, with new settings after Settings → Apply or from a manual restart. */
   onLspSettingsApplied(callback: (servers: string[]) => void): () => void {
     return this.api?.onLspSettingsApplied?.((payload) => this.zone.run(() => callback(payload.servers ?? []))) ?? (() => {});
   }
