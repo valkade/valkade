@@ -485,6 +485,10 @@ class RuntimeToolsRequest(BaseModel):
     editToolsStrict: bool = False
     maxFileReadLines: int = Field(default=400, ge=50, le=2000)
     maxSearchResults: int = Field(default=40, ge=1, le=200)
+    enforceToolLimits: bool = Field(
+        default=False,
+        validation_alias=AliasChoices('enforceToolLimits', 'enforce_tool_limits'),
+    )
     defaultWorkspaceEncoding: str = 'utf-8'
     defaultWorkspaceNewline: Literal['lf', 'crlf', 'preserve'] = 'lf'
     allowStagingOverlayCommands: bool = Field(
@@ -555,6 +559,11 @@ class RuntimeToolsRequest(BaseModel):
     @field_validator('allowStagingOverlayCommands', mode='before')
     @classmethod
     def _normalize_allow_overlay(cls, v: Any) -> Any:
+        return _coerce_boolish(v)
+
+    @field_validator('enforceToolLimits', mode='before')
+    @classmethod
+    def _normalize_enforce_tool_limits(cls, v: Any) -> Any:
         return _coerce_boolish(v)
 
     @field_validator('commandLineExplainStep', mode='before')

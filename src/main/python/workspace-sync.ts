@@ -473,6 +473,7 @@ async function postRuntimeConfigToPython(
           editToolsStrict: config.workspaceTools.editToolsMode === 'strict',
           maxFileReadLines: config.workspaceTools.maxFileReadLines,
           maxSearchResults: config.workspaceTools.maxSearchResults,
+          enforceToolLimits: config.workspaceTools.enforceToolLimits ?? false,
           defaultWorkspaceEncoding: config.workspaceTools.defaultWorkspaceEncoding,
           defaultWorkspaceNewline: config.workspaceTools.defaultWorkspaceNewline,
           allowStagingOverlayCommands: config.workspaceTools.allowStagingOverlayCommands ?? false,

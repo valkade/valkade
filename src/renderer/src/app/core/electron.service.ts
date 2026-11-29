@@ -138,6 +138,7 @@ const FALLBACK_APP_CONFIG: AppConfig = {
     editToolsMode: 'standard',
     maxFileReadLines: 400,
     maxSearchResults: 40,
+    enforceToolLimits: false,
     defaultWorkspaceEncoding: 'utf-8',
     defaultWorkspaceNewline: 'lf',
     allowStagingOverlayCommands: false,

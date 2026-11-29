@@ -306,6 +306,7 @@ async def set_runtime_config(request: RuntimeConfigRequest) -> dict[str, bool]:
             edit_tools_strict=request.tools.editToolsStrict,
             max_file_read_lines=request.tools.maxFileReadLines,
             max_search_results=request.tools.maxSearchResults,
+            enforce_tool_limits=request.tools.enforceToolLimits,
             default_workspace_encoding=default_enc,
             default_workspace_newline=nl,
             allow_staging_overlay_commands=request.tools.allowStagingOverlayCommands,

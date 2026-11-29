@@ -22,8 +22,11 @@ _MAX_SEARCH_MATCHES = 200
 
 
 def _effective_max_search_matches(max_matches: int) -> int:
-    configured = runtime_config.tools.max_search_results
-    cap = max(1, min(int(configured), _MAX_SEARCH_MATCHES))
+    if runtime_config.tools.enforce_tool_limits:
+        configured = runtime_config.tools.max_search_results
+        cap = max(1, min(int(configured), _MAX_SEARCH_MATCHES))
+    else:
+        cap = _MAX_SEARCH_MATCHES
     return max(1, min(int(max_matches), cap))
 
 

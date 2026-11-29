@@ -1934,6 +1934,15 @@ export function migrateConfig(config: AppConfig): AppConfig {
       wt.allowStagingOverlayCommands = false;
       migrated = true;
     }
+    const enforceLimitsRaw = (wt as unknown as { enforceToolLimits?: unknown }).enforceToolLimits;
+    if (typeof enforceLimitsRaw === 'string') {
+      const s = enforceLimitsRaw.trim().toLowerCase();
+      wt.enforceToolLimits = s === 'true' || s === '1' || s === 'yes' || s === 'on';
+      migrated = true;
+    } else if (typeof enforceLimitsRaw !== 'boolean') {
+      wt.enforceToolLimits = false;
+      migrated = true;
+    }
     const explainStepRaw = (wt as unknown as { commandLineExplainStep?: unknown }).commandLineExplainStep;
     if (typeof explainStepRaw === 'string') {
       const s = explainStepRaw.trim().toLowerCase();

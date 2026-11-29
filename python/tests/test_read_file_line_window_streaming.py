@@ -83,7 +83,9 @@ def test_streaming_window_slice_matches(tmp_path: Path) -> None:
 
 def test_read_workspace_file_header_total_and_tail_hint(tmp_path: Path) -> None:
     # ``_effective_max_file_read_lines`` clamps to at least 50, so use >50 lines to see tail + cap hints.
-    runtime_config.tools = RuntimeToolsConfig(edit_tools_strict=False, max_file_read_lines=50)
+    runtime_config.tools = RuntimeToolsConfig(
+        edit_tools_strict=False, max_file_read_lines=50, enforce_tool_limits=True
+    )
     session_id = 'read-ws-hdr'
     token = current_session_id.set(session_id)
     try:
@@ -100,6 +102,23 @@ def test_read_workspace_file_header_total_and_tail_hint(tmp_path: Path) -> None:
         assert 'line1' in out
         assert 'line50' in out
         assert 'line51' not in out
+    finally:
+        current_session_id.reset(token)
+
+
+def test_read_workspace_file_ignores_line_limit_when_limits_off(tmp_path: Path) -> None:
+    runtime_config.tools = RuntimeToolsConfig(edit_tools_strict=False, max_file_read_lines=50)
+    session_id = 'read-ws-nolimit'
+    token = current_session_id.set(session_id)
+    try:
+        root = tmp_path / 'ws-nolimit'
+        root.mkdir()
+        session = get_session(session_id)
+        session.workspace_path = str(root.resolve())
+        (root / 'big.txt').write_text('\n'.join(f'line{i}' for i in range(1, 81)), encoding='utf-8')
+        out = read_workspace_file.invoke({'relative_path': 'big.txt', 'start_line': 1, 'end_line': 80})
+        assert 'line80' in out
+        assert 'omitted below' not in out
     finally:
         current_session_id.reset(token)
 

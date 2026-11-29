@@ -422,6 +422,8 @@ class RuntimeToolsConfig:
     edit_tools_strict: bool = False
     max_file_read_lines: int = 400
     max_search_results: int = 40
+    #: When False (default), read/search tools use the hard ceilings instead of the two limits above.
+    enforce_tool_limits: bool = False
     #: Default text encoding for read/search/edit tools when the model omits ``encoding`` (Python codec name).
     default_workspace_encoding: str = 'utf-8'
     #: Default newline mode for edit writes: ``lf``, ``crlf``, or ``preserve`` (match existing file when present).
