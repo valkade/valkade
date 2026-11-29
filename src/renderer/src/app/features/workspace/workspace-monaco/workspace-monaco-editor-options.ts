@@ -46,6 +46,11 @@ export function resolveMonacoWorkspaceFontFamily(s: MonacoWorkspaceEditorSetting
   }
 }
 
+/** Scrollbar sizing from the theme's `--t-scrollbar-size` (colors and shape come from the theme/CSS). */
+export function monacoScrollbarOptions(sizePx: number): Monaco.editor.IEditorOptions {
+  return { scrollbar: { verticalScrollbarSize: sizePx, horizontalScrollbarSize: sizePx } };
+}
+
 /** Maps persisted settings to Monaco `IEditorOptions` (theme and `automaticLayout` are applied separately). */
 export function monacoWorkspaceSettingsToEditorOptions(
   s: MonacoWorkspaceEditorSettings,

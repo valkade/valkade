@@ -285,24 +285,6 @@ interface PanDrag {
       cursor: grabbing;
     }
 
-    .diagram-viewer__stage::-webkit-scrollbar {
-      width: 10px;
-      height: 10px;
-    }
-
-    .diagram-viewer__stage::-webkit-scrollbar-track,
-    .diagram-viewer__stage::-webkit-scrollbar-corner {
-      background: var(--t-bg-deep, #020402);
-    }
-
-    .diagram-viewer__stage::-webkit-scrollbar-thumb {
-      background: var(--t-border, #00ff4133);
-    }
-
-    .diagram-viewer__stage::-webkit-scrollbar-thumb:hover {
-      background: var(--t-secondary, #00ff4199);
-    }
-
     /* At least the stage's size so a small diagram centers; grows (and scrolls) with the zoom. */
     .diagram-viewer__canvas {
       box-sizing: border-box;

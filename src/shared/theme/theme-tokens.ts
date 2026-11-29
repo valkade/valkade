@@ -16,6 +16,7 @@ export type ThemeTokenCategoryId =
   | 'text'
   | 'borders'
   | 'interaction'
+  | 'scrollbars'
   | 'chat'
   | 'code'
   | 'syntax'
@@ -48,6 +49,7 @@ export const THEME_TOKEN_CATEGORIES: readonly ThemeTokenCategory[] = [
   { id: 'text', label: 'Text', description: 'Foreground, primary/secondary emphasis, and muted text.' },
   { id: 'borders', label: 'Borders & edges', description: 'Dividers, bevel edges, and ASCII frame colors.' },
   { id: 'interaction', label: 'Interaction', description: 'Hover, active, selection, glow, and elevation.' },
+  { id: 'scrollbars', label: 'Scrollbars', description: 'Scrollbar thumb, track, size, and corner radius.' },
   { id: 'chat', label: 'Chat bubbles', description: 'User and assistant message bubble colors.' },
   { id: 'code', label: 'Code', description: 'Code block and inline code surfaces.' },
   { id: 'syntax', label: 'Syntax highlighting', description: 'highlight.js token colors (also seeds the Monaco palette).' },
@@ -111,6 +113,16 @@ export const THEME_TOKENS: readonly ThemeTokenDef[] = [
   T('--t-glow', 'Glow', 'interaction', 'color', { description: 'Accent glow; transparent for flat themes.' }),
   T('--t-glow-soft', 'Glow (soft)', 'interaction'),
   T('--t-elev-shadow', 'Elevation shadow', 'interaction', 'shadow'),
+
+  // Scrollbars
+  T('--t-scrollbar-track', 'Track', 'scrollbars'),
+  T('--t-scrollbar-thumb', 'Thumb', 'scrollbars'),
+  T('--t-scrollbar-thumb-hover', 'Thumb (hover)', 'scrollbars'),
+  T('--t-scrollbar-thumb-active', 'Thumb (dragging)', 'scrollbars'),
+  T('--t-scrollbar-size', 'Size', 'scrollbars', 'length', {
+    description: 'Width of vertical and height of horizontal scrollbars, including the inset gap. Also sizes Monaco scrollbars.',
+  }),
+  T('--t-scrollbar-radius', 'Thumb radius', 'scrollbars', 'length', { description: 'Use 0 for square thumbs.' }),
 
   // Chat bubbles
   T('--t-user-bg', 'User bubble background', 'chat'),
