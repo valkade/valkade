@@ -1835,4 +1835,155 @@ describe('App', () => {
     expect(layout.columns[0]!.slots[0]!.activeTabId).toBe('file:rel:photos/b.png');
     expect(layout.columns[1]!.slots[0]!.activeTabId).toBe('file:rel:icons/logo.png');
   });
+
+  it('memoizes turnDiffByKey across streaming messages, guards rapid/closed file steps, and scopes reset notes by conversation', async () => {
+    const editedFiles: Array<{
+      relativePath: string;
+      op: 'modify';
+      additions: number;
+      deletions: number;
+      status: 'kept' | 'reset';
+    }> = [
+      { relativePath: 'src/a.ts', op: 'modify', additions: 2, deletions: 1, status: 'kept' },
+      { relativePath: 'src/b.ts', op: 'modify', additions: 1, deletions: 0, status: 'kept' },
+      { relativePath: 'src/c.ts', op: 'modify', additions: 3, deletions: 0, status: 'kept' },
+    ];
+    refs = stubElectronApi(
+      [
+        {
+          id: 'conv-1',
+          workspaceId: 'ws-1',
+          messages: [
+            { id: 'u1', role: 'user', text: 'Edit files' },
+            { id: 'a1', role: 'assistant', text: 'Done', editedFiles },
+          ],
+        },
+      ],
+      {
+        currentWorkspaceId: 'ws-1',
+        lastActiveConversationByWorkspaceId: { 'ws-1': 'conv-1' },
+        workspaces: [{ id: 'ws-1', name: 'Demo', path: '/ws', createdAt: '2026-01-01T00:00:00.000Z' }],
+      },
+    );
+    const api = (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI;
+    api['setLastActiveConversation'] = async () => ({ ...refs.loadedConfig });
+    const pendingDiffs: Array<{ path: string; resolve: (v: unknown) => void }> = [];
+    api['getTurnFileDiff'] = vi.fn(
+      (_convId: string, _turnId: string, rel: string) =>
+        new Promise((resolve) => {
+          pendingDiffs.push({ path: rel, resolve });
+        }),
+    );
+
+    const fixture = TestBed.createComponent(App);
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const session = TestBed.inject(ConversationSessionService);
+    const app = fixture.componentInstance as unknown as {
+      activeConversationId: () => string | null;
+      currentWorkspacePath: () => string;
+      messages: { (): Array<Record<string, unknown>>; set: (m: unknown[]) => void };
+      turnDiffByKey: () => ReadonlyMap<string, Record<string, unknown>>;
+      turnDiffContents: () => ReadonlyMap<string, Record<string, unknown>>;
+      editorGrid: () => { columns: Array<{ slots: Array<{ id: string; tabs: Array<unknown>; activeTabId: string | null }> }> };
+      openTurnDiffTab: (req: { userMessageId: string; relativePath: string; turnNumber: number }) => Promise<void>;
+      onSelectTurnDiffFile: (
+        slotId: string,
+        req: { conversationId?: string; userMessageId: string; relativePath: string; turnNumber: number; replaceModelKey: string },
+      ) => Promise<void>;
+      onDiffFileReset: (ev: {
+        conversationId?: string;
+        userMessageId: string;
+        turnNumber: number;
+        files: typeof editedFiles;
+        resetPaths: string[];
+      }) => void;
+    };
+
+    expect(app.activeConversationId()).toBe('conv-1');
+    expect(app.currentWorkspacePath()).toBe('/ws');
+
+    // Open initial diff tab for src/a.ts.
+    const openPromise = app.openTurnDiffTab({ userMessageId: 'u1', relativePath: 'src/a.ts', turnNumber: 1 });
+    expect(pendingDiffs).toHaveLength(1);
+    pendingDiffs.shift()!.resolve({
+      ok: true,
+      relativePath: 'src/a.ts',
+      op: 'modify',
+      before: 'a0',
+      after: 'a1',
+      beforeExisted: true,
+      afterExists: true,
+    });
+    await openPromise;
+
+    const keyA = 'turn-diff:u1:src/a.ts';
+    const firstSnapshot = app.turnDiffByKey().get(keyA);
+    expect(firstSnapshot).toBeDefined();
+    expect(firstSnapshot!['turnFiles']).toEqual(['src/a.ts', 'src/b.ts', 'src/c.ts']);
+    expect(firstSnapshot!['fileStatus']).toBe('kept');
+
+    // Unrelated streaming updates in a newer turn keep the exact same diff object reference.
+    app.messages.set([
+      ...app.messages(),
+      { id: 'u2', role: 'user', content: 'Follow up' },
+      { id: 'a2', role: 'assistant', content: 'Streaming chunk 1' },
+    ]);
+    expect(app.turnDiffByKey().get(keyA)).toBe(firstSnapshot);
+
+    // Rapid double-step: first request (src/b.ts) is superseded by second request (src/c.ts).
+    const slotId = app.editorGrid().columns[0]!.slots[0]!.id;
+    const step1 = app.onSelectTurnDiffFile(slotId, {
+      conversationId: 'conv-1',
+      userMessageId: 'u1',
+      relativePath: 'src/b.ts',
+      turnNumber: 1,
+      replaceModelKey: keyA,
+    });
+    const step2 = app.onSelectTurnDiffFile(slotId, {
+      conversationId: 'conv-1',
+      userMessageId: 'u1',
+      relativePath: 'src/c.ts',
+      turnNumber: 1,
+      replaceModelKey: keyA,
+    });
+    expect(pendingDiffs.map((p) => p.path)).toEqual(['src/b.ts', 'src/c.ts']);
+    pendingDiffs[1]!.resolve({
+      ok: true,
+      relativePath: 'src/c.ts',
+      op: 'modify',
+      before: 'c0',
+      after: 'c1',
+      beforeExisted: true,
+      afterExists: true,
+    });
+    pendingDiffs[0]!.resolve({
+      ok: true,
+      relativePath: 'src/b.ts',
+      op: 'modify',
+      before: 'b0',
+      after: 'b1',
+      beforeExisted: true,
+      afterExists: true,
+    });
+    await Promise.all([step1, step2]);
+
+    const slot = app.editorGrid().columns[0]!.slots[0]!;
+    expect(slot.tabs).toHaveLength(1);
+    expect(slot.activeTabId).toBe('turn-diff:u1:src/c.ts');
+    expect(app.turnDiffContents().has('turn-diff:u1:src/b.ts')).toBe(false);
+    expect(app.turnDiffContents().has(keyA)).toBe(false);
+
+    // Reset emitted for a background conversation queues notes on THAT conversation, not the active one.
+    app.onDiffFileReset({
+      conversationId: 'conv-other',
+      userMessageId: 'u1',
+      turnNumber: 1,
+      files: editedFiles.map((f) => (f.relativePath === 'src/c.ts' ? { ...f, status: 'reset' as const } : f)),
+      resetPaths: ['src/c.ts'],
+    });
+    expect(session.takeWorkspaceNotes('conv-1')).toEqual([]);
+    expect(session.takeWorkspaceNotes('conv-other')).toHaveLength(1);
+  });
 });

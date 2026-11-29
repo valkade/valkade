@@ -9,12 +9,256 @@
   }
   @if (readOnlyDiff(); as diff) {
     @if (monacoDiffActive()) {
-      <div class="workspace-monaco-diff-toolbar border-bottom px-2 py-2 d-flex flex-wrap align-items-center gap-2">
-        <span class="small text-secondary me-1">{{ diff.label }}</span>
-        <code class="small">{{ diff.relativePath }}</code>
-        <span class="badge text-bg-secondary">Read-only</span>
-        <span class="small text-secondary">Before this turn → after this turn</span>
+      <div class="workspace-monaco-diff-toolbar">
+        <div class="workspace-monaco-diff-toolbar__meta">
+          <span class="workspace-monaco-diff-toolbar__turn">{{ diff.label }}</span>
+          @if (diffTurnNav(); as turnNav) {
+            <div class="workspace-monaco-diff-file-nav" role="group" aria-label="Navigate edited files in turn">
+              <button
+                type="button"
+                class="workspace-monaco-diff-nav__btn"
+                [title]="'Previous file: ' + turnNav.prevPath"
+                aria-label="Previous file in turn"
+                (click)="stepTurnDiffFile('previous')"
+              >
+                <lucide-icon name="chevron-left" [size]="13" aria-hidden="true"></lucide-icon>
+              </button>
+              <span class="workspace-monaco-diff-nav__count">{{ turnNav.index }} / {{ turnNav.total }}</span>
+              <button
+                type="button"
+                class="workspace-monaco-diff-nav__btn"
+                [title]="'Next file: ' + turnNav.nextPath"
+                aria-label="Next file in turn"
+                (click)="stepTurnDiffFile('next')"
+              >
+                <lucide-icon name="chevron-right" [size]="13" aria-hidden="true"></lucide-icon>
+              </button>
+            </div>
+          }
+          <code class="workspace-monaco-diff-toolbar__path" [title]="diff.relativePath">{{ diff.relativePath }}</code>
+          @if (diffComputed() && (diffSummary().additions > 0 || diffSummary().deletions > 0)) {
+            <span class="workspace-monaco-diff-toolbar__stats" aria-label="Diff line statistics">
+              @if (diffSummary().additions > 0) {
+                <span class="workspace-monaco-diff-toolbar__add">+{{ diffSummary().additions }}</span>
+              }
+              @if (diffSummary().deletions > 0) {
+                <span class="workspace-monaco-diff-toolbar__del">−{{ diffSummary().deletions }}</span>
+              }
+            </span>
+          }
+          @if (diffFileWasReset()) {
+            <span
+              class="workspace-monaco-diff-toolbar__badge workspace-monaco-diff-toolbar__badge--reset"
+              title="This file was reset to its pre-turn state"
+            >
+              Reset
+            </span>
+          }
+          @if (diffCompareTarget() === 'disk') {
+            <span
+              class="workspace-monaco-diff-toolbar__badge workspace-monaco-diff-toolbar__badge--disk"
+              title="Comparing pre-turn snapshot against current file on disk"
+            >
+              {{ diffDiskDeleted() ? 'Deleted on disk' : 'vs. Disk' }}
+            </span>
+          } @else if (!diffFileWasReset()) {
+            <span
+              class="workspace-monaco-diff-toolbar__badge"
+              title="Read-only comparison: before this turn → after this turn"
+            >
+              Read-only
+            </span>
+          }
+        </div>
+
+        <div class="workspace-monaco-diff-toolbar__controls">
+          <div class="workspace-monaco-diff-nav" role="group" aria-label="Navigate diff changes">
+            <button
+              type="button"
+              class="workspace-monaco-diff-nav__btn"
+              [disabled]="diffSummary().hunkCount === 0"
+              title="Previous change (Shift+Alt+F5)"
+              aria-label="Previous change"
+              (click)="navigateDiff('previous')"
+            >
+              <lucide-icon name="arrow-up" [size]="13" aria-hidden="true"></lucide-icon>
+            </button>
+            @if (diffHunkCounterLabel(); as counterLabel) {
+              <span class="workspace-monaco-diff-nav__count" aria-live="polite">{{ counterLabel }}</span>
+            }
+            <button
+              type="button"
+              class="workspace-monaco-diff-nav__btn"
+              [disabled]="diffSummary().hunkCount === 0"
+              title="Next change (Alt+F5)"
+              aria-label="Next change"
+              (click)="navigateDiff('next')"
+            >
+              <lucide-icon name="arrow-down" [size]="13" aria-hidden="true"></lucide-icon>
+            </button>
+          </div>
+
+          <button
+            type="button"
+            class="workspace-monaco-diff-action-btn"
+            [disabled]="diffCompareTarget() === 'disk' && diffDiskDeleted()"
+            [title]="
+              diffCompareTarget() === 'disk' && diffDiskDeleted()
+                ? 'File no longer exists on disk'
+                : 'Open live workspace file at the current line'
+            "
+            (click)="openLiveDiffFile()"
+          >
+            <lucide-icon name="file-pen" [size]="12" aria-hidden="true"></lucide-icon>
+            <span>Open file</span>
+          </button>
+
+          @if (canResetDiffFile()) {
+            <button
+              type="button"
+              class="workspace-monaco-diff-action-btn workspace-monaco-diff-action-btn--reset"
+              [disabled]="diffResetBusy()"
+              title="Reset file to its state before this turn"
+              (click)="onResetDiffFile()"
+            >
+              <lucide-icon name="rotate-ccw" [size]="12" aria-hidden="true"></lucide-icon>
+              <span>Reset</span>
+            </button>
+          }
+
+          @if (workspacePath().trim()) {
+            <button
+              type="button"
+              class="workspace-monaco-diff-opt-btn"
+              [class.is-active]="diffCompareTarget() === 'disk'"
+              [attr.aria-pressed]="diffCompareTarget() === 'disk'"
+              [disabled]="diffDiskLoading()"
+              [title]="
+                diffCompareTarget() === 'disk'
+                  ? 'Switch back to before turn → after turn snapshot'
+                  : 'Compare before this turn against current file on disk'
+              "
+              (click)="toggleDiffCompareTarget()"
+            >
+              vs. Disk
+            </button>
+          }
+
+          <button
+            type="button"
+            class="workspace-monaco-diff-opt-btn"
+            [class.is-active]="diffWordWrap()"
+            [attr.aria-pressed]="diffWordWrap()"
+            [title]="diffWordWrap() ? 'Disable word wrap in diff view' : 'Wrap long lines in diff view'"
+            (click)="toggleDiffWordWrap()"
+          >
+            Wrap
+          </button>
+
+          <button
+            type="button"
+            class="workspace-monaco-diff-opt-btn"
+            [class.is-active]="diffHideUnchanged()"
+            [attr.aria-pressed]="diffHideUnchanged()"
+            [title]="diffHideUnchanged() ? 'Show all unchanged lines' : 'Collapse unchanged regions'"
+            (click)="toggleDiffHideUnchanged()"
+          >
+            Collapse
+          </button>
+
+          <button
+            type="button"
+            class="workspace-monaco-diff-opt-btn"
+            [class.is-active]="diffIgnoreWhitespace()"
+            [attr.aria-pressed]="diffIgnoreWhitespace()"
+            [title]="
+              diffIgnoreWhitespace()
+                ? 'Show leading and trailing whitespace changes'
+                : 'Ignore leading and trailing whitespace changes'
+            "
+            (click)="toggleDiffIgnoreWhitespace()"
+          >
+            Ignore WS
+          </button>
+
+          @if (diffViewMode() === 'single') {
+            <button
+              type="button"
+              class="workspace-monaco-diff-opt-btn"
+              [class.is-active]="diffTrueInline()"
+              [attr.aria-pressed]="diffTrueInline()"
+              [title]="
+                diffTrueInline()
+                  ? 'Use stacked removed/added lines in Single view'
+                  : 'Render intra-line changes inline on a single line'
+              "
+              (click)="toggleDiffTrueInline()"
+            >
+              Inline
+            </button>
+          }
+
+          <div class="workspace-monaco-diff-toggle" role="group" aria-label="Diff view mode">
+            <button
+              type="button"
+              class="workspace-monaco-diff-toggle__btn"
+              [class.is-active]="diffViewMode() === 'side-by-side'"
+              [attr.aria-pressed]="diffViewMode() === 'side-by-side'"
+              title="Show original and modified side by side"
+              (click)="setDiffViewMode('side-by-side')"
+            >
+              Side by side
+            </button>
+            <button
+              type="button"
+              class="workspace-monaco-diff-toggle__btn"
+              [class.is-active]="diffViewMode() === 'single'"
+              [attr.aria-pressed]="diffViewMode() === 'single'"
+              title="Show changes in a single inline view"
+              (click)="setDiffViewMode('single')"
+            >
+              Single
+            </button>
+          </div>
+        </div>
       </div>
+
+      @if (diffResetConflict() && canResetDiffFile()) {
+        <div class="workspace-monaco-diff-banner workspace-monaco-diff-banner--conflict" role="alert">
+          <span>This file has changed since this turn — overwrite with the pre-turn version?</span>
+          <button
+            type="button"
+            class="workspace-monaco-diff-banner__btn workspace-monaco-diff-banner__btn--danger"
+            [disabled]="diffResetBusy()"
+            (click)="onConfirmDiffResetOverwrite()"
+          >
+            Overwrite
+          </button>
+          <button
+            type="button"
+            class="workspace-monaco-diff-banner__btn"
+            [disabled]="diffResetBusy()"
+            (click)="onCancelDiffResetOverwrite()"
+          >
+            Cancel
+          </button>
+        </div>
+      }
+
+      @if (diffActionError()) {
+        <div class="workspace-monaco-diff-banner workspace-monaco-diff-banner--error" role="status">
+          <span>{{ diffActionError() }}</span>
+          <button
+            type="button"
+            class="workspace-monaco-diff-banner__close"
+            title="Dismiss"
+            aria-label="Dismiss error"
+            (click)="dismissDiffActionError()"
+          >
+            <lucide-icon name="x" [size]="12" aria-hidden="true"></lucide-icon>
+          </button>
+        </div>
+      }
     }
   }
   <div class="workspace-monaco-body">

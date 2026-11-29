@@ -5,6 +5,7 @@ import {
   attachTurnEditedFiles,
   cancelSubagentApprovals,
   ENDED_TURN_HITL_SUMMARY,
+  findTurnEditedFiles,
   settleInFlightStreamParts,
   settleLiveTurnMessages,
   SUBAGENT_ENDED_HITL_SUMMARY,
@@ -101,6 +102,9 @@ describe('attachTurnEditedFiles', () => {
     const next = attachTurnEditedFiles(messages, 'u1', files);
     expect(next[1]).toMatchObject({ editedFiles: files, endedEarly: 'interrupted' });
     expect(attachTurnEditedFiles(messages, 'u2', files)).toBe(messages);
+    expect(findTurnEditedFiles(next, 'u1')).toEqual(files);
+    expect(findTurnEditedFiles(next, 'u2')).toEqual([]);
+    expect(findTurnEditedFiles(next, 'missing')).toEqual([]);
   });
 });
 

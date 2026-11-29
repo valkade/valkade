@@ -13,6 +13,7 @@ import {
   removeTabEverywhere,
   removeTabFromSlot,
   reorderTabInSlot,
+  replaceTabInSlot,
   resetEditorGridIdSeq,
   resolveFocusedSlotId,
   setActiveTab,
@@ -226,5 +227,18 @@ describe('editor-grid-layout', () => {
     const layout = singleSlotLayout([a]);
     expect(resolveFocusedSlotId(layout, 'missing')).toBe(rootSlotId(layout));
     expect(resolveFocusedSlotId(layout, rootSlotId(layout))).toBe(rootSlotId(layout));
+  });
+
+  it('replaceTabInSlot swaps a tab in place and focuses it without duplicating', () => {
+    const layout = singleSlotLayout([a, b], idB);
+    const slotId = rootSlotId(layout);
+    const swapped = replaceTabInSlot(layout, slotId, idB, c);
+    expect(swapped.columns[0]!.slots[0]!.tabs.map(chatFileTabId)).toEqual([idA, chatFileTabId(c)]);
+    expect(swapped.columns[0]!.slots[0]!.activeTabId).toBe(chatFileTabId(c));
+
+    // When target already exists in the slot, focuses it without duplicating.
+    const focused = replaceTabInSlot(swapped, slotId, chatFileTabId(c), a);
+    expect(focused.columns[0]!.slots[0]!.tabs.map(chatFileTabId)).toEqual([idA, chatFileTabId(c)]);
+    expect(focused.columns[0]!.slots[0]!.activeTabId).toBe(idA);
   });
 });

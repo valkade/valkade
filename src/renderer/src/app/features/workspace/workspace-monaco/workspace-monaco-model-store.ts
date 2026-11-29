@@ -137,6 +137,64 @@ const FILE_RENAME_EDITS_TIMEOUT_MS = 8000;
 /** Scripts and scenes are referenced by path; a name with no extension may be a folder holding them. */
 const FILE_RENAME_LSP_PATH = /\.(gd|tscn)$|(^|\/)[^./]+$/i;
 
+/** Layout mode for Monaco's read-only turn-diff viewer. */
+export type WorkspaceMonacoDiffViewMode = 'side-by-side' | 'single';
+
+/** `localStorage` key persisting the user's preferred diff viewer layout. */
+export const DIFF_VIEW_MODE_STORAGE_KEY = 'valkade.diffViewMode';
+/** `localStorage` key persisting whether unchanged diff regions are collapsed. */
+export const DIFF_HIDE_UNCHANGED_STORAGE_KEY = 'valkade.diffHideUnchanged';
+/** `localStorage` key persisting whether leading/trailing whitespace changes are ignored in diffs. */
+export const DIFF_IGNORE_WHITESPACE_STORAGE_KEY = 'valkade.diffIgnoreWhitespace';
+/** `localStorage` key persisting whether diff panes wrap long lines. */
+export const DIFF_WORD_WRAP_STORAGE_KEY = 'valkade.diffWordWrap';
+/** `localStorage` key persisting whether Single diff view uses Monaco's true intra-line rendering. */
+export const DIFF_TRUE_INLINE_STORAGE_KEY = 'valkade.diffTrueInline';
+
+function readStoredDiffViewMode(): WorkspaceMonacoDiffViewMode {
+  try {
+    const raw = typeof localStorage === 'undefined' ? null : localStorage.getItem(DIFF_VIEW_MODE_STORAGE_KEY);
+    return raw === 'single' ? 'single' : 'side-by-side';
+  } catch {
+    return 'side-by-side';
+  }
+}
+
+function writeStoredDiffViewMode(mode: WorkspaceMonacoDiffViewMode): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(DIFF_VIEW_MODE_STORAGE_KEY, mode);
+    }
+  } catch {
+    // Ignore storage errors (private mode / restricted origin).
+  }
+}
+
+function readStoredBool(key: string, fallback: boolean): boolean {
+  try {
+    const raw = typeof localStorage === 'undefined' ? null : localStorage.getItem(key);
+    if (raw === 'true') {
+      return true;
+    }
+    if (raw === 'false') {
+      return false;
+    }
+    return fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeStoredBool(key: string, value: boolean): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(key, value ? 'true' : 'false');
+    }
+  } catch {
+    // Ignore storage errors (private mode / restricted origin).
+  }
+}
+
 /** Owner id for the shell's grid-wide claim (see {@link WorkspaceMonacoModelStore.syncGridOpenFiles}). */
 export const EDITOR_GRID_MODEL_OWNER_ID = 'editor-grid';
 
@@ -186,6 +244,79 @@ export class WorkspaceMonacoModelStore {
   readonly detachedKeys = signal<ReadonlySet<string>>(new Set());
   /** Model keys for files outside the workspace root. */
   readonly outsideWorkspaceKeys = signal<ReadonlySet<string>>(new Set());
+  /** Shared layout mode for the read-only diff viewer across editor slots. */
+  private readonly _diffViewMode = signal<WorkspaceMonacoDiffViewMode>(readStoredDiffViewMode());
+  readonly diffViewMode = this._diffViewMode.asReadonly();
+  /** Shared collapse-unchanged-regions preference for the diff viewer. */
+  private readonly _diffHideUnchanged = signal<boolean>(readStoredBool(DIFF_HIDE_UNCHANGED_STORAGE_KEY, false));
+  readonly diffHideUnchanged = this._diffHideUnchanged.asReadonly();
+  /** Shared ignore-trim-whitespace preference for the diff viewer. */
+  private readonly _diffIgnoreWhitespace = signal<boolean>(
+    readStoredBool(DIFF_IGNORE_WHITESPACE_STORAGE_KEY, false),
+  );
+  readonly diffIgnoreWhitespace = this._diffIgnoreWhitespace.asReadonly();
+  /** Shared word-wrap preference for the diff viewer. */
+  private readonly _diffWordWrap = signal<boolean>(readStoredBool(DIFF_WORD_WRAP_STORAGE_KEY, false));
+  readonly diffWordWrap = this._diffWordWrap.asReadonly();
+  /** Shared true-inline-diff preference (applies in Single view). */
+  private readonly _diffTrueInline = signal<boolean>(readStoredBool(DIFF_TRUE_INLINE_STORAGE_KEY, false));
+  readonly diffTrueInline = this._diffTrueInline.asReadonly();
+
+  setDiffViewMode(mode: WorkspaceMonacoDiffViewMode): void {
+    if (this._diffViewMode() === mode) {
+      return;
+    }
+    this._diffViewMode.set(mode);
+    writeStoredDiffViewMode(mode);
+  }
+
+  setDiffHideUnchanged(enabled: boolean): void {
+    if (this._diffHideUnchanged() === enabled) {
+      return;
+    }
+    this._diffHideUnchanged.set(enabled);
+    writeStoredBool(DIFF_HIDE_UNCHANGED_STORAGE_KEY, enabled);
+  }
+
+  toggleDiffHideUnchanged(): void {
+    this.setDiffHideUnchanged(!this._diffHideUnchanged());
+  }
+
+  setDiffIgnoreWhitespace(enabled: boolean): void {
+    if (this._diffIgnoreWhitespace() === enabled) {
+      return;
+    }
+    this._diffIgnoreWhitespace.set(enabled);
+    writeStoredBool(DIFF_IGNORE_WHITESPACE_STORAGE_KEY, enabled);
+  }
+
+  toggleDiffIgnoreWhitespace(): void {
+    this.setDiffIgnoreWhitespace(!this._diffIgnoreWhitespace());
+  }
+
+  setDiffWordWrap(enabled: boolean): void {
+    if (this._diffWordWrap() === enabled) {
+      return;
+    }
+    this._diffWordWrap.set(enabled);
+    writeStoredBool(DIFF_WORD_WRAP_STORAGE_KEY, enabled);
+  }
+
+  toggleDiffWordWrap(): void {
+    this.setDiffWordWrap(!this._diffWordWrap());
+  }
+
+  setDiffTrueInline(enabled: boolean): void {
+    if (this._diffTrueInline() === enabled) {
+      return;
+    }
+    this._diffTrueInline.set(enabled);
+    writeStoredBool(DIFF_TRUE_INLINE_STORAGE_KEY, enabled);
+  }
+
+  toggleDiffTrueInline(): void {
+    this.setDiffTrueInline(!this._diffTrueInline());
+  }
 
   /** Model lifecycle notifications consumed by editor instances (banners, diagnostics). */
   readonly events$ = new Subject<WorkspaceMonacoModelEvent>();
