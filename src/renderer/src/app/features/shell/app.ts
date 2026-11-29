@@ -20,6 +20,7 @@ import type {
   LlmReasoningSettingChange,
   MenuFileCommand,
   ThemeProposalFinishedEvent,
+  TurnEditedFile,
 } from '@shared/index';
 import {
   fallbackJournalFromMessages,
@@ -656,6 +657,51 @@ export class App implements OnInit, OnDestroy {
 
   /** Loaded before/after text per open turn-diff tab, keyed by its `turn-diff:` model key. */
   protected readonly turnDiffContents = signal<ReadonlyMap<string, WorkspaceMonacoReadOnlyDiff>>(new Map());
+  /** Monotonic per-slot token to ignore superseded async turn-diff file-step requests. */
+  private readonly turnDiffStepTokenBySlot = new Map<string, number>();
+
+  /**
+   * Live `editedFiles` arrays for turns that currently have open diff tabs.
+   * Uses reference equality per turn so streaming chunks in other turns short-circuit
+   * and keep `[readOnlyDiff]` object references completely stable.
+   */
+  private readonly turnEditedFilesByMessageId = computed<ReadonlyMap<string, readonly TurnEditedFile[]>>(
+    () => {
+      const raw = this.turnDiffContents();
+      if (raw.size === 0) {
+        return new Map();
+      }
+      const activeConvId = this.activeConversationId();
+      const msgs = this.messages();
+      const byTurn = new Map<string, readonly TurnEditedFile[]>();
+      for (const diff of raw.values()) {
+        if (!diff.userMessageId || byTurn.has(diff.userMessageId)) {
+          continue;
+        }
+        if (diff.conversationId && activeConvId && diff.conversationId !== activeConvId) {
+          continue;
+        }
+        const edited = findTurnEditedFiles(msgs, diff.userMessageId);
+        if (edited.length > 0) {
+          byTurn.set(diff.userMessageId, edited);
+        }
+      }
+      return byTurn;
+    },
+    {
+      equal: (a, b) => {
+        if (a.size !== b.size) {
+          return false;
+        }
+        for (const [k, v] of a) {
+          if (b.get(k) !== v) {
+            return false;
+          }
+        }
+        return true;
+      },
+    },
+  );
 
   /**
    * Enriches loaded turn-diff payloads with live turn file lists and kept/reset statuses from
@@ -666,14 +712,18 @@ export class App implements OnInit, OnDestroy {
     if (raw.size === 0) {
       return raw;
     }
-    const msgs = this.messages();
+    const byTurn = this.turnEditedFilesByMessageId();
     const out = new Map<string, WorkspaceMonacoReadOnlyDiff>();
     for (const [key, diff] of raw) {
       if (!diff.userMessageId) {
         out.set(key, diff);
         continue;
       }
-      const edited = findTurnEditedFiles(msgs, diff.userMessageId);
+      const edited = byTurn.get(diff.userMessageId);
+      if (!edited || edited.length === 0) {
+        out.set(key, diff);
+        continue;
+      }
       const turnFiles = edited.map((f) => normalizePathSlashes(f.relativePath));
       const normRel = normalizePathSlashes(diff.relativePath);
       const match = edited.find((f) => normalizePathSlashes(f.relativePath) === normRel);
@@ -1374,6 +1424,8 @@ export class App implements OnInit, OnDestroy {
     const layout = singleSlotLayout();
     this.editorGrid.set(layout);
     this.focusedSlotId.set(firstSlotId(layout));
+    this.turnDiffContents.set(new Map());
+    this.turnDiffStepTokenBySlot.clear();
   }
 
   private onWorkspaceIdChangedForOpenTabs(workspaceId: string | null): void {
@@ -1466,6 +1518,8 @@ export class App implements OnInit, OnDestroy {
       );
       this.editorGrid.set(restored.layout);
       this.focusedSlotId.set(restored.focusedSlotId);
+      this.turnDiffContents.set(new Map());
+      this.turnDiffStepTokenBySlot.clear();
       this.lastPersistedOpenTabsJson = JSON.stringify(
         serializeEditorGridOpenTabs(restored.layout, restored.focusedSlotId),
       );
@@ -2339,6 +2393,7 @@ export class App implements OnInit, OnDestroy {
    */
   protected async openTurnDiffTab(req: TurnDiffOpenRequest): Promise<void> {
     const convId = this.activeConversationId();
+    const wsId = this.currentWorkspaceId();
     const root = this.currentWorkspacePath().trim();
     const norm = normalizePathSlashes(req.relativePath);
     if (!convId || !root || !norm || !req.userMessageId) {
@@ -2352,6 +2407,14 @@ export class App implements OnInit, OnDestroy {
       console.error('[App] get-turn-file-diff failed:', res.error);
       return;
     }
+    if (this.currentWorkspaceId() !== wsId || this.currentWorkspacePath().trim() !== root) {
+      return;
+    }
+    const edited =
+      this.activeConversationId() === convId ? findTurnEditedFiles(this.messages(), req.userMessageId) : [];
+    const turnFiles = edited.map((f) => normalizePathSlashes(f.relativePath));
+    const fileStatus = edited.find((f) => normalizePathSlashes(f.relativePath) === norm)?.status;
+
     this.turnDiffContents.update((prev) => {
       const next = new Map(prev);
       next.set(id, {
@@ -2363,6 +2426,8 @@ export class App implements OnInit, OnDestroy {
         conversationId: convId,
         userMessageId: req.userMessageId,
         turnNumber: req.turnNumber,
+        ...(turnFiles.length > 0 ? { turnFiles } : {}),
+        ...(fileStatus ? { fileStatus } : {}),
       });
       return next;
     });
@@ -2389,12 +2454,18 @@ export class App implements OnInit, OnDestroy {
     slotId: string,
     req: WorkspaceMonacoDiffFileStepRequest,
   ): Promise<void> {
-    const convId = this.activeConversationId();
+    const prevDiff = this.turnDiffContents().get(req.replaceModelKey);
+    const convId =
+      req.conversationId?.trim() || prevDiff?.conversationId?.trim() || this.activeConversationId();
+    const wsId = this.currentWorkspaceId();
     const root = this.currentWorkspacePath().trim();
     const norm = normalizePathSlashes(req.relativePath);
     if (!convId || !root || !norm || !req.userMessageId) {
       return;
     }
+    const token = (this.turnDiffStepTokenBySlot.get(slotId) ?? 0) + 1;
+    this.turnDiffStepTokenBySlot.set(slotId, token);
+
     const tab = turnDiffChatFileTab({
       userMessageId: req.userMessageId,
       relativePath: norm,
@@ -2407,6 +2478,32 @@ export class App implements OnInit, OnDestroy {
       console.error('[App] get-turn-file-diff failed:', res.error);
       return;
     }
+    if (
+      this.turnDiffStepTokenBySlot.get(slotId) !== token
+      || this.currentWorkspaceId() !== wsId
+      || this.currentWorkspacePath().trim() !== root
+    ) {
+      return;
+    }
+
+    const layout = this.editorGrid();
+    const slot = slotById(layout, slotId);
+    if (!slot) {
+      return;
+    }
+    const alreadyInSlot = slot.tabs.some((t) => chatFileTabId(t) === id);
+    const elsewhere = alreadyInSlot ? undefined : slotIdsContainingModelKey(layout, id)[0];
+    const stillHasOldTab = slot.tabs.some((t) => chatFileTabId(t) === req.replaceModelKey);
+    if (!alreadyInSlot && !elsewhere && !stillHasOldTab) {
+      // Source diff tab was closed while loading; do not resurrect a closed tab.
+      return;
+    }
+
+    const edited =
+      this.activeConversationId() === convId ? findTurnEditedFiles(this.messages(), req.userMessageId) : [];
+    const turnFiles = edited.length > 0 ? edited.map((f) => normalizePathSlashes(f.relativePath)) : prevDiff?.turnFiles;
+    const fileStatus = edited.find((f) => normalizePathSlashes(f.relativePath) === norm)?.status;
+
     this.turnDiffContents.update((prev) => {
       const next = new Map(prev);
       next.set(id, {
@@ -2418,23 +2515,20 @@ export class App implements OnInit, OnDestroy {
         conversationId: convId,
         userMessageId: req.userMessageId,
         turnNumber: req.turnNumber,
+        ...(turnFiles?.length ? { turnFiles } : {}),
+        ...(fileStatus ? { fileStatus } : {}),
       });
       return next;
     });
 
-    const layout = this.editorGrid();
-    const slot = slotById(layout, slotId);
     let nextLayout: EditorGridLayout;
-    if (slot?.tabs.some((t) => chatFileTabId(t) === id)) {
+    if (alreadyInSlot) {
       nextLayout = setActiveTab(layout, slotId, id);
+    } else if (elsewhere) {
+      this.focusedSlotId.set(elsewhere);
+      nextLayout = setActiveTab(layout, elsewhere, id);
     } else {
-      const elsewhere = slotIdsContainingModelKey(layout, id)[0];
-      if (elsewhere) {
-        this.focusedSlotId.set(elsewhere);
-        nextLayout = setActiveTab(layout, elsewhere, id);
-      } else {
-        nextLayout = replaceTabInSlot(layout, slotId, req.replaceModelKey, tab);
-      }
+      nextLayout = replaceTabInSlot(layout, slotId, req.replaceModelKey, tab);
     }
     this.editorGrid.set(nextLayout);
     if (req.replaceModelKey !== id && !slotIdsContainingModelKey(nextLayout, req.replaceModelKey).length) {
@@ -2452,13 +2546,39 @@ export class App implements OnInit, OnDestroy {
 
   /** Sync session state and queue workspace notes after a file is reset directly from the diff toolbar. */
   protected onDiffFileReset(ev: WorkspaceMonacoDiffFileResetEvent): void {
-    this.conversationSession.applyTurnEditedFiles(ev.userMessageId, ev.files);
-    const convId = this.activeConversationId();
+    const convId = ev.conversationId?.trim() || this.activeConversationId();
+    if (convId && convId === this.activeConversationId()) {
+      this.conversationSession.applyTurnEditedFiles(ev.userMessageId, ev.files);
+    }
     if (convId) {
       for (const p of ev.resetPaths) {
         this.conversationSession.queueWorkspaceNote(convId, turnResetWorkspaceNote(p, ev.turnNumber));
       }
     }
+    const statusByPath = new Map(ev.files.map((f) => [normalizePathSlashes(f.relativePath), f.status]));
+    const turnFiles = ev.files.map((f) => normalizePathSlashes(f.relativePath));
+    this.turnDiffContents.update((prev) => {
+      let changed = false;
+      const next = new Map(prev);
+      for (const [key, diff] of prev) {
+        if (diff.userMessageId !== ev.userMessageId) {
+          continue;
+        }
+        if (diff.conversationId && convId && diff.conversationId !== convId) {
+          continue;
+        }
+        const nextStatus = statusByPath.get(normalizePathSlashes(diff.relativePath));
+        if ((nextStatus && nextStatus !== diff.fileStatus) || (!diff.turnFiles && turnFiles.length > 0)) {
+          next.set(key, {
+            ...diff,
+            ...(nextStatus ? { fileStatus: nextStatus } : {}),
+            ...(turnFiles.length > 0 ? { turnFiles } : {}),
+          });
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
   }
 
   protected openOrFocusFileTab(relativePath: string): void {

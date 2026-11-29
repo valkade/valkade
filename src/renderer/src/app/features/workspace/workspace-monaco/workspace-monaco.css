@@ -134,7 +134,9 @@
   align-items: center;
   gap: 0.35rem;
   margin-left: auto;
-  flex-shrink: 0;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .workspace-monaco-diff-nav,
@@ -175,7 +177,8 @@
 .workspace-monaco-diff-nav__btn:focus-visible,
 .workspace-monaco-diff-opt-btn:focus-visible,
 .workspace-monaco-diff-action-btn:focus-visible,
-.workspace-monaco-diff-banner__btn:focus-visible {
+.workspace-monaco-diff-banner__btn:focus-visible,
+.workspace-monaco-diff-banner__close:focus-visible {
   outline: none;
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--t-primary, #4ea1ff) 40%, transparent);
 }
@@ -281,6 +284,11 @@
   font-size: 11px;
   font-weight: 500;
   cursor: pointer;
+  transition: background-color 0.12s, border-color 0.12s;
+}
+
+.workspace-monaco-diff-banner__btn:hover:not(:disabled) {
+  background: var(--t-hover-bg, rgba(255, 255, 255, 0.08));
 }
 
 .workspace-monaco-diff-banner__btn--danger {

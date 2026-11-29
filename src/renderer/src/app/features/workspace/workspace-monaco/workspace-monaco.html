@@ -53,14 +53,15 @@
             >
               Reset
             </span>
-          } @else if (diffCompareTarget() === 'disk') {
+          }
+          @if (diffCompareTarget() === 'disk') {
             <span
               class="workspace-monaco-diff-toolbar__badge workspace-monaco-diff-toolbar__badge--disk"
               title="Comparing pre-turn snapshot against current file on disk"
             >
               {{ diffDiskDeleted() ? 'Deleted on disk' : 'vs. Disk' }}
             </span>
-          } @else {
+          } @else if (!diffFileWasReset()) {
             <span
               class="workspace-monaco-diff-toolbar__badge"
               title="Read-only comparison: before this turn → after this turn"
@@ -100,7 +101,12 @@
           <button
             type="button"
             class="workspace-monaco-diff-action-btn"
-            title="Open live workspace file at the current line"
+            [disabled]="diffCompareTarget() === 'disk' && diffDiskDeleted()"
+            [title]="
+              diffCompareTarget() === 'disk' && diffDiskDeleted()
+                ? 'File no longer exists on disk'
+                : 'Open live workspace file at the current line'
+            "
             (click)="openLiveDiffFile()"
           >
             <lucide-icon name="file-pen" [size]="12" aria-hidden="true"></lucide-icon>
@@ -217,7 +223,7 @@
         </div>
       </div>
 
-      @if (diffResetConflict()) {
+      @if (diffResetConflict() && canResetDiffFile()) {
         <div class="workspace-monaco-diff-banner workspace-monaco-diff-banner--conflict" role="alert">
           <span>This file has changed since this turn — overwrite with the pre-turn version?</span>
           <button

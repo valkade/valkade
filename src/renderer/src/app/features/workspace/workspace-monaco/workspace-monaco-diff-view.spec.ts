@@ -467,8 +467,8 @@ describe('WorkspaceMonaco diff viewer enhancements', () => {
     fileNavBtns[0].click();
     fileNavBtns[1].click();
     expect(stepped).toEqual([
-      { userMessageId: 'u1', relativePath: 'src/a.ts', turnNumber: 2, replaceModelKey: diff.modelKey },
-      { userMessageId: 'u1', relativePath: 'src/c.ts', turnNumber: 2, replaceModelKey: diff.modelKey },
+      { conversationId: 'conv-1', userMessageId: 'u1', relativePath: 'src/a.ts', turnNumber: 2, replaceModelKey: diff.modelKey },
+      { conversationId: 'conv-1', userMessageId: 'u1', relativePath: 'src/c.ts', turnNumber: 2, replaceModelKey: diff.modelKey },
     ]);
 
     // 8. Compare against current disk state + live refresh + toggle back.
@@ -555,7 +555,9 @@ describe('WorkspaceMonaco diff viewer enhancements', () => {
       force: true,
     });
     expect(fixture.nativeElement.querySelector('.workspace-monaco-diff-banner--conflict')).toBeNull();
-    expect(resets).toEqual([{ userMessageId: 'u1', turnNumber: 2, files: resetFiles, resetPaths: ['src/b.ts'] }]);
+    expect(resets).toEqual([
+      { conversationId: 'conv-1', userMessageId: 'u1', turnNumber: 2, files: resetFiles, resetPaths: ['src/b.ts'] },
+    ]);
 
     // Once shell updates fileStatus to 'reset', Reset button disappears and Reset badge displays.
     fixture.componentRef.setInput('readOnlyDiff', { ...diff, fileStatus: 'reset' });
@@ -564,5 +566,368 @@ describe('WorkspaceMonaco diff viewer enhancements', () => {
     expect(fixture.nativeElement.querySelector('.workspace-monaco-diff-toolbar__badge--reset')?.textContent?.trim()).toBe(
       'Reset',
     );
+  });
+
+  it('guards reset against tab switches, concurrent dialogs, IPC rejections, and external resets', async () => {
+    vi.spyOn(
+      WorkspaceMonacoComponent.prototype as unknown as { bootstrapEditor(): Promise<void> },
+      'bootstrapEditor',
+    ).mockResolvedValue();
+
+    const fixture = TestBed.createComponent(WorkspaceMonacoComponent);
+    const diffA: WorkspaceMonacoReadOnlyDiff = {
+      modelKey: 'turn-diff:u1:src/a.ts',
+      relativePath: 'src/a.ts',
+      label: 'Turn 1',
+      original: 'a0\n',
+      modified: 'a1\n',
+      conversationId: 'conv-1',
+      userMessageId: 'u1',
+      turnNumber: 1,
+      turnFiles: ['src/a.ts', 'src/b.ts'],
+      fileStatus: 'kept',
+    };
+    const diffB: WorkspaceMonacoReadOnlyDiff = {
+      ...diffA,
+      modelKey: 'turn-diff:u1:src/b.ts',
+      relativePath: 'src/b.ts',
+    };
+
+    fixture.componentRef.setInput('workspacePath', '/workspace');
+    fixture.componentRef.setInput('conversationId', 'conv-1');
+    fixture.componentRef.setInput('activeModelKey', diffA.modelKey);
+    fixture.componentRef.setInput('readOnlyDiff', diffA);
+    fixture.detectChanges();
+
+    const resetBtn = (): HTMLButtonElement | undefined =>
+      (Array.from(fixture.nativeElement.querySelectorAll('.workspace-monaco-diff-action-btn')) as HTMLButtonElement[]).find(
+        (b) => b.textContent?.trim() === 'Reset',
+      );
+
+    // 1. Re-entry guard while confirm dialog is open + abort when active diff changes before confirm.
+    let resolveConfirm!: (v: 'confirm' | 'cancel' | 'dismiss') => void;
+    confirmOpen.mockImplementationOnce(
+      () => new Promise<'confirm' | 'cancel' | 'dismiss'>((r) => { resolveConfirm = r; }),
+    );
+    resetBtn()!.click();
+    resetBtn()!.click(); // ignored while prompt is open
+    expect(confirmOpen).toHaveBeenCalledTimes(1);
+
+    fixture.componentRef.setInput('activeModelKey', diffB.modelKey);
+    fixture.componentRef.setInput('readOnlyDiff', diffB);
+    fixture.detectChanges();
+    resolveConfirm('confirm');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(electronStub.resetTurnFiles).not.toHaveBeenCalled();
+
+    // 2. Stale conflict response after switching diffs must NOT attach conflict banner to the new diff.
+    let resolveReset!: (v: Awaited<ReturnType<ElectronService['resetTurnFiles']>>) => void;
+    confirmOpen.mockResolvedValueOnce('confirm');
+    electronStub.resetTurnFiles.mockImplementationOnce(
+      () => new Promise((r) => { resolveReset = r; }),
+    );
+    resetBtn()!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(electronStub.resetTurnFiles).toHaveBeenCalledTimes(1);
+
+    fixture.componentRef.setInput('activeModelKey', diffA.modelKey);
+    fixture.componentRef.setInput('readOnlyDiff', diffA);
+    fixture.detectChanges();
+
+    resolveReset({ ok: false, conflicts: ['src/b.ts'], error: 'Changed since turn' });
+    await Promise.resolve();
+    await Promise.resolve();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('.workspace-monaco-diff-banner--conflict')).toBeNull();
+
+    // 3. IPC rejection surfaces an error banner cleanly without throwing.
+    confirmOpen.mockResolvedValueOnce('confirm');
+    electronStub.resetTurnFiles.mockRejectedValueOnce(new Error('IPC disconnected'));
+    resetBtn()!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('.workspace-monaco-diff-banner--error')?.textContent).toContain(
+      'IPC disconnected',
+    );
+
+    // 4. External reset (fileStatus -> 'reset') hides any visible conflict banner.
+    confirmOpen.mockResolvedValueOnce('confirm');
+    electronStub.resetTurnFiles.mockResolvedValueOnce({
+      ok: false,
+      conflicts: ['src/a.ts'],
+      error: 'Changed since turn',
+    });
+    resetBtn()!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('.workspace-monaco-diff-banner--conflict')).not.toBeNull();
+
+    fixture.componentRef.setInput('readOnlyDiff', { ...diffA, fileStatus: 'reset' });
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('.workspace-monaco-diff-banner--conflict')).toBeNull();
+  });
+
+  it('normalizes CRLF/BOM in vs. Disk, handles errors/workspace filters/parent refreshes, and keeps Reset + Deleted badges together', async () => {
+    vi.spyOn(
+      WorkspaceMonacoComponent.prototype as unknown as { bootstrapEditor(): Promise<void> },
+      'bootstrapEditor',
+    ).mockResolvedValue();
+
+    const fixture = TestBed.createComponent(WorkspaceMonacoComponent);
+    const component = fixture.componentInstance;
+    const diff: WorkspaceMonacoReadOnlyDiff = {
+      modelKey: 'turn-diff:u1:src/nested/file.ts',
+      relativePath: 'src/nested/file.ts',
+      label: 'Turn 1',
+      original: 'a\nb\n',
+      modified: 'a\nc\n',
+      conversationId: 'conv-1',
+      userMessageId: 'u1',
+      turnNumber: 1,
+      fileStatus: 'reset',
+    };
+
+    const navigated: unknown[] = [];
+    component.navigateWorkspaceFile.subscribe((p) => navigated.push(p));
+
+    fixture.componentRef.setInput('workspacePath', '/workspace');
+    fixture.componentRef.setInput('activeModelKey', diff.modelKey);
+    fixture.componentRef.setInput('readOnlyDiff', diff);
+    fixture.detectChanges();
+
+    let modifiedText = diff.modified;
+    const modifiedModel = {
+      isDisposed: () => false,
+      getValue: () => modifiedText,
+      setValue: vi.fn((next: string) => {
+        modifiedText = next;
+      }),
+      dispose: vi.fn(),
+    };
+    const originalModel = {
+      isDisposed: () => false,
+      getValue: () => diff.original,
+      setValue: vi.fn(),
+      dispose: vi.fn(),
+    };
+    let modelIdx = 0;
+    const fakeMonaco = {
+      Uri: { parse: (s: string) => ({ toString: () => s }) },
+      languages: { getLanguages: () => [] },
+      editor: {
+        createDiffEditor: vi.fn(() => ({
+          setModel: vi.fn(),
+          updateOptions: vi.fn(),
+          layout: vi.fn(),
+          getLineChanges: () => [],
+          onDidUpdateDiff: () => ({ dispose: vi.fn() }),
+          getModifiedEditor: () => ({
+            getPosition: () => ({ lineNumber: 1, column: 1 }),
+            getModel: () => ({ getLineCount: () => 2 }),
+            onDidChangeCursorPosition: () => ({ dispose: vi.fn() }),
+          }),
+          dispose: vi.fn(),
+        })),
+        createModel: vi.fn(() => (modelIdx++ === 0 ? originalModel : modifiedModel)),
+        setTheme: vi.fn(),
+      },
+    } as unknown as typeof Monaco;
+
+    const internals = component as unknown as {
+      monaco: typeof Monaco | null;
+      mountOrUpdateDiffEditor(d: WorkspaceMonacoReadOnlyDiff): void;
+      disposeDiffSurface(resetCompareTarget?: boolean): void;
+    };
+    internals.monaco = fakeMonaco;
+    internals.mountOrUpdateDiffEditor(diff);
+    fixture.detectChanges();
+
+    const diskBtn = (): HTMLButtonElement =>
+      (Array.from(fixture.nativeElement.querySelectorAll('.workspace-monaco-diff-opt-btn')) as HTMLButtonElement[]).find(
+        (b) => b.textContent?.trim() === 'vs. Disk',
+      )!;
+    const openBtn = (): HTMLButtonElement =>
+      (Array.from(fixture.nativeElement.querySelectorAll('.workspace-monaco-diff-action-btn')) as HTMLButtonElement[]).find(
+        (b) => b.textContent?.trim() === 'Open file',
+      )!;
+
+    // Strips UTF-8 BOM and normalizes CRLF -> LF to match turn-edit snapshots.
+    electronStub.readWorkspaceFile.mockResolvedValueOnce({
+      ok: true,
+      content: '\uFEFFa\r\ndisk\r\n',
+      path: '/workspace/src/nested/file.ts',
+    });
+    diskBtn().click();
+    await Promise.resolve();
+    fixture.detectChanges();
+    expect(modifiedModel.setValue).toHaveBeenLastCalledWith('a\ndisk\n');
+
+    // Both Reset and vs. Disk badges are visible simultaneously.
+    expect(fixture.nativeElement.querySelector('.workspace-monaco-diff-toolbar__badge--reset')?.textContent?.trim()).toBe('Reset');
+    expect(fixture.nativeElement.querySelector('.workspace-monaco-diff-toolbar__badge--disk')?.textContent?.trim()).toBe('vs. Disk');
+
+    // Events from another workspace are ignored.
+    const callsBefore = electronStub.readWorkspaceFile.mock.calls.length;
+    electronStub.workspaceFilesChanged$.next({
+      workspaceId: 'ws-other',
+      workspacePath: '/other-workspace',
+      paths: ['src/nested/file.ts'],
+      kinds: ['updated'],
+    });
+    await Promise.resolve();
+    expect(electronStub.readWorkspaceFile).toHaveBeenCalledTimes(callsBefore);
+
+    // Parent directory deletion / root '.' refresh triggers disk reload; ENOTDIR marks deleted & disables Open file.
+    electronStub.readWorkspaceFile.mockResolvedValueOnce({
+      ok: false,
+      error: 'ENOTDIR: not a directory',
+    });
+    electronStub.workspaceFilesChanged$.next({
+      workspaceId: 'ws-1',
+      workspacePath: '/workspace',
+      paths: ['src/nested'],
+      kinds: ['deleted'],
+    });
+    await Promise.resolve();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('.workspace-monaco-diff-toolbar__badge--disk')?.textContent?.trim()).toBe(
+      'Deleted on disk',
+    );
+    expect(openBtn().disabled).toBe(true);
+    openBtn().click();
+    expect(navigated).toEqual([]);
+
+    // Workspace-wide '.' refresh reloads disk content, and rejected read reverts to turn snapshot cleanly.
+    electronStub.readWorkspaceFile.mockRejectedValueOnce(new Error('Disk I/O error'));
+    electronStub.workspaceFilesChanged$.next({
+      workspaceId: 'ws-1',
+      workspacePath: '/workspace',
+      paths: ['.'],
+      kinds: ['updated'],
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('.workspace-monaco-diff-banner--error')?.textContent).toContain(
+      'Disk I/O error',
+    );
+    expect(diskBtn().classList.contains('is-active')).toBe(false);
+    expect(modifiedModel.setValue).toHaveBeenLastCalledWith('a\nc\n');
+    expect(openBtn().disabled).toBe(false);
+  });
+
+  it('ignores null getLineChanges mid-computation, restores original wrap override on Side by side, and wraps Next past EOF deletions', () => {
+    vi.spyOn(
+      WorkspaceMonacoComponent.prototype as unknown as { bootstrapEditor(): Promise<void> },
+      'bootstrapEditor',
+    ).mockResolvedValue();
+
+    const fixture = TestBed.createComponent(WorkspaceMonacoComponent);
+    const component = fixture.componentInstance;
+    const diff: WorkspaceMonacoReadOnlyDiff = {
+      modelKey: 'turn-diff:u1:src/eof.ts',
+      relativePath: 'src/eof.ts',
+      label: 'Turn 1',
+      original: '1\n2\n3\n4\n5\n',
+      modified: '1\nX\n3\n',
+    };
+
+    fixture.componentRef.setInput('workspacePath', '/workspace');
+    fixture.componentRef.setInput('activeModelKey', diff.modelKey);
+    fixture.componentRef.setInput('readOnlyDiff', diff);
+    fixture.detectChanges();
+
+    let activeChanges: Monaco.editor.ILineChange[] | null = null;
+    let currentLine = 1;
+    const listeners: { diffUpdate: (() => void) | null } = { diffUpdate: null };
+    const revealFirstDiff = vi.fn();
+    const setPosition = vi.fn((pos: { lineNumber: number; column: number }) => {
+      currentLine = pos.lineNumber;
+    });
+    const revealLineInCenter = vi.fn();
+    const originalUpdateOptions = vi.fn();
+    // Simulate Monaco's goToDiff getting stuck on an EOF pure deletion (clamped at line 3).
+    const goToDiff = vi.fn();
+
+    const fakeMonaco = {
+      Uri: { parse: (s: string) => ({ toString: () => s }) },
+      languages: { getLanguages: () => [] },
+      editor: {
+        createDiffEditor: vi.fn(() => ({
+          setModel: vi.fn(),
+          updateOptions: vi.fn(),
+          layout: vi.fn(),
+          revealFirstDiff,
+          goToDiff,
+          getLineChanges: () => activeChanges,
+          onDidUpdateDiff: (cb: () => void) => {
+            listeners.diffUpdate = cb;
+            return { dispose: vi.fn() };
+          },
+          getOriginalEditor: () => ({
+            updateOptions: originalUpdateOptions,
+          }),
+          getModifiedEditor: () => ({
+            getPosition: () => ({ lineNumber: currentLine, column: 1 }),
+            setPosition,
+            revealLineInCenter,
+            getModel: () => ({ getLineCount: () => 3 }),
+            onDidChangeCursorPosition: () => ({ dispose: vi.fn() }),
+          }),
+          dispose: vi.fn(),
+        })),
+        createModel: vi.fn(() => ({ isDisposed: () => false, getValue: () => '', setValue: vi.fn(), dispose: vi.fn() })),
+        setTheme: vi.fn(),
+      },
+    } as unknown as typeof Monaco;
+
+    const internals = component as unknown as {
+      monaco: typeof Monaco | null;
+      mountOrUpdateDiffEditor(d: WorkspaceMonacoReadOnlyDiff): void;
+    };
+    internals.monaco = fakeMonaco;
+    internals.mountOrUpdateDiffEditor(diff);
+
+    // Mid-computation null update must NOT show "No changes" or consume initial reveal.
+    listeners.diffUpdate?.();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('.workspace-monaco-diff-nav__count')).toBeNull();
+    expect(revealFirstDiff).not.toHaveBeenCalled();
+
+    // Real diff lands with hunk 1 at line 2 and pure EOF deletion after line 3.
+    activeChanges = [
+      lineChange(2, 2, 2, 2),
+      lineChange(4, 5, 3, 0),
+    ];
+    currentLine = 3;
+    listeners.diffUpdate?.();
+    fixture.detectChanges();
+    expect(revealFirstDiff).toHaveBeenCalledTimes(1);
+    expect(fixture.nativeElement.querySelector('.workspace-monaco-diff-nav__count')?.textContent?.trim()).toBe('2 / 2');
+
+    // Clicking Next from the EOF pure deletion wraps back to hunk 1 (line 2) even when Monaco's goToDiff sticks.
+    const nextBtn = fixture.nativeElement.querySelectorAll('.workspace-monaco-diff-nav .workspace-monaco-diff-nav__btn')[1] as HTMLButtonElement;
+    nextBtn.click();
+    fixture.detectChanges();
+    expect(goToDiff).toHaveBeenCalledWith('next');
+    expect(setPosition).toHaveBeenCalledWith({ lineNumber: 2, column: 1 });
+    expect(revealLineInCenter).toHaveBeenCalledWith(2);
+    expect(fixture.nativeElement.querySelector('.workspace-monaco-diff-nav__count')?.textContent?.trim()).toBe('1 / 2');
+
+    // Switching Single -> Side by side restores original editor's wordWrapOverride2='inherit'.
+    const modeButtons = Array.from(
+      fixture.nativeElement.querySelectorAll('.workspace-monaco-diff-toggle__btn'),
+    ) as HTMLButtonElement[];
+    modeButtons[1].click(); // Single
+    fixture.detectChanges();
+    originalUpdateOptions.mockClear();
+    modeButtons[0].click(); // Side by side
+    fixture.detectChanges();
+    expect(originalUpdateOptions).toHaveBeenCalledWith({ wordWrapOverride2: 'inherit' });
   });
 });

@@ -310,7 +310,8 @@ app-provider-picker .provider-picker__show-more,
 .workspace-monaco-diff-nav__btn,
 .workspace-monaco-diff-action-btn,
 .workspace-monaco-diff-opt-btn,
-.workspace-monaco-diff-banner__btn {
+.workspace-monaco-diff-banner__btn,
+.workspace-monaco-diff-banner__close {
   border-radius: var(--chat-radius-sm) !important;
 }
 
