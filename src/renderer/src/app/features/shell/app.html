@@ -356,6 +356,8 @@
                     (surfaceFocused)='onEditorGridSlotFocus(slot.id)'
                     (tabStripActions)='editorGridRef.setSlotTabActions(slot.id, $event)'
                     (navigateWorkspaceFile)='onWorkspaceMonacoNavigate($event)'
+                    (selectTurnDiffFile)='onSelectTurnDiffFile(slot.id, $event)'
+                    (diffFileReset)='onDiffFileReset($event)'
                     (pendingEditorRevealHandled)='onMonacoRevealHandled()'
                     (editorSelectionChange)='onEditorSelectionChange($event)'
                     (outlineSymbolsChange)='onMonacoOutlineChange($event)'

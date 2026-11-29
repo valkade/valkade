@@ -117,20 +117,33 @@
   white-space: nowrap;
 }
 
+.workspace-monaco-diff-toolbar__badge--disk {
+  color: var(--t-primary, #4ea1ff);
+  border-color: color-mix(in srgb, var(--t-primary, #4ea1ff) 55%, transparent);
+  background: color-mix(in srgb, var(--t-primary, #4ea1ff) 14%, transparent);
+}
+
+.workspace-monaco-diff-toolbar__badge--reset {
+  color: var(--t-log-level-warning, #e8b931);
+  border-color: color-mix(in srgb, var(--t-log-level-warning, #e8b931) 50%, transparent);
+}
+
 .workspace-monaco-diff-toolbar__controls {
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.4rem;
+  gap: 0.35rem;
   margin-left: auto;
   flex-shrink: 0;
 }
 
-.workspace-monaco-diff-nav {
+.workspace-monaco-diff-nav,
+.workspace-monaco-diff-file-nav {
   display: inline-flex;
   align-items: center;
   gap: 2px;
   padding: 2px;
+  flex-shrink: 0;
   border: 1px solid var(--t-border-subtle, #333);
   background: color-mix(in srgb, var(--t-bg-surface, #252525) 75%, transparent);
 }
@@ -160,7 +173,9 @@
 }
 
 .workspace-monaco-diff-nav__btn:focus-visible,
-.workspace-monaco-diff-opt-btn:focus-visible {
+.workspace-monaco-diff-opt-btn:focus-visible,
+.workspace-monaco-diff-action-btn:focus-visible,
+.workspace-monaco-diff-banner__btn:focus-visible {
   outline: none;
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--t-primary, #4ea1ff) 40%, transparent);
 }
@@ -172,6 +187,41 @@
   font-variant-numeric: tabular-nums;
   color: var(--t-text-muted, #aaa);
   white-space: nowrap;
+}
+
+.workspace-monaco-diff-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+  padding: 3px 8px;
+  border: 1px solid var(--t-border-subtle, #333);
+  background: color-mix(in srgb, var(--t-bg-surface, #252525) 75%, transparent);
+  color: var(--t-fg, var(--t-text, #ddd));
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.45;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.12s, color 0.12s, border-color 0.12s;
+}
+
+.workspace-monaco-diff-action-btn:hover:not(:disabled) {
+  background: var(--t-hover-bg, rgba(255, 255, 255, 0.08));
+  border-color: var(--t-border, #555);
+}
+
+.workspace-monaco-diff-action-btn--reset:hover:not(:disabled) {
+  color: var(--t-log-level-warning, #e8b931);
+  border-color: color-mix(in srgb, var(--t-log-level-warning, #e8b931) 55%, transparent);
+}
+
+.workspace-monaco-diff-action-btn:disabled,
+.workspace-monaco-diff-opt-btn:disabled,
+.workspace-monaco-diff-banner__btn:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .workspace-monaco-diff-opt-btn {
@@ -189,7 +239,7 @@
   transition: background-color 0.12s, color 0.12s, border-color 0.12s;
 }
 
-.workspace-monaco-diff-opt-btn:hover:not(.is-active) {
+.workspace-monaco-diff-opt-btn:hover:not(.is-active):not(:disabled) {
   color: var(--t-fg, var(--t-text, #eee));
   background: var(--t-hover-bg, rgba(255, 255, 255, 0.06));
   border-color: var(--t-border, #555);
@@ -199,6 +249,59 @@
   color: var(--t-primary, #4ea1ff);
   border-color: color-mix(in srgb, var(--t-primary, #4ea1ff) 60%, transparent);
   background: color-mix(in srgb, var(--t-primary, #4ea1ff) 18%, var(--t-bg-surface, #2a2a2a));
+}
+
+.workspace-monaco-diff-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  flex-shrink: 0;
+  padding: 0.35rem 0.65rem;
+  border-bottom: 1px solid var(--t-border-subtle, #333);
+  background: color-mix(in srgb, var(--t-panel-bg, var(--bs-body-bg, #1e1e1e)) 92%, var(--t-log-level-warning, #e8b931));
+  font-size: 0.76rem;
+}
+
+.workspace-monaco-diff-banner--conflict {
+  color: var(--t-log-level-warning, #e8b931);
+}
+
+.workspace-monaco-diff-banner--error {
+  color: var(--t-log-level-error, #f88);
+  background: color-mix(in srgb, var(--t-panel-bg, var(--bs-body-bg, #1e1e1e)) 92%, var(--t-danger, #c4473a));
+}
+
+.workspace-monaco-diff-banner__btn {
+  padding: 2px 8px;
+  border: 1px solid var(--t-border, #555);
+  background: transparent;
+  color: var(--t-fg, var(--t-text, #ddd));
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.workspace-monaco-diff-banner__btn--danger {
+  color: var(--t-danger, #e06c60);
+  border-color: color-mix(in srgb, var(--t-danger, #c4473a) 60%, transparent);
+}
+
+.workspace-monaco-diff-banner__btn--danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--t-danger, #c4473a) 18%, transparent);
+}
+
+.workspace-monaco-diff-banner__close {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
 }
 
 .workspace-monaco-diff {

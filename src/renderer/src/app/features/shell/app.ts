@@ -99,6 +99,7 @@ import {
   firstSlotId,
   removeTabEverywhere,
   removeTabFromSlot,
+  replaceTabInSlot,
   resolveFocusedSlotId,
   setActiveTab,
   singleSlotLayout,
@@ -139,9 +140,15 @@ import { TutorialCoordinator } from '../tutorial/tutorial-coordinator';
 import { WorkspaceComponent } from '../workspace/workspace/workspace';
 import {
   WorkspaceMonacoComponent,
+  type WorkspaceMonacoDiffFileResetEvent,
+  type WorkspaceMonacoDiffFileStepRequest,
   type WorkspaceMonacoReadOnlyDiff,
 } from '../workspace/workspace-monaco/workspace-monaco';
-import type { TurnDiffOpenRequest } from '../chat/chat-box/turn-edits-footer/turn-edits-footer';
+import {
+  turnResetWorkspaceNote,
+  type TurnDiffOpenRequest,
+} from '../chat/chat-box/turn-edits-footer/turn-edits-footer';
+import { findTurnEditedFiles } from './ended-turn';
 import type { EditorOutlineSymbol } from '../workspace/editor-outline/editor-outline';
 import { editorModelKeyForRelativePath } from '../workspace/open-editor-file-ref';
 import { ImageViewerComponent } from '../workspace/image-viewer/image-viewer';
@@ -650,13 +657,42 @@ export class App implements OnInit, OnDestroy {
   /** Loaded before/after text per open turn-diff tab, keyed by its `turn-diff:` model key. */
   protected readonly turnDiffContents = signal<ReadonlyMap<string, WorkspaceMonacoReadOnlyDiff>>(new Map());
 
+  /**
+   * Enriches loaded turn-diff payloads with live turn file lists and kept/reset statuses from
+   * `messages()` (memoized so `[readOnlyDiff]` keeps referential stability across CD cycles).
+   */
+  protected readonly turnDiffByKey = computed<ReadonlyMap<string, WorkspaceMonacoReadOnlyDiff>>(() => {
+    const raw = this.turnDiffContents();
+    if (raw.size === 0) {
+      return raw;
+    }
+    const msgs = this.messages();
+    const out = new Map<string, WorkspaceMonacoReadOnlyDiff>();
+    for (const [key, diff] of raw) {
+      if (!diff.userMessageId) {
+        out.set(key, diff);
+        continue;
+      }
+      const edited = findTurnEditedFiles(msgs, diff.userMessageId);
+      const turnFiles = edited.map((f) => normalizePathSlashes(f.relativePath));
+      const normRel = normalizePathSlashes(diff.relativePath);
+      const match = edited.find((f) => normalizePathSlashes(f.relativePath) === normRel);
+      out.set(key, {
+        ...diff,
+        turnFiles: turnFiles.length > 0 ? turnFiles : diff.turnFiles,
+        fileStatus: match?.status ?? diff.fileStatus,
+      });
+    }
+    return out;
+  });
+
   /** Read-only diff for a slot whose active tab is a turn-diff tab (null until loaded). */
   protected turnDiffForSlot(view: EditorGridSlotView): WorkspaceMonacoReadOnlyDiff | null {
     const key = view.monacoActiveModelKey;
     if (!key?.startsWith(TURN_DIFF_MODEL_KEY_PREFIX)) {
       return null;
     }
-    return this.turnDiffContents().get(key) ?? null;
+    return this.turnDiffByKey().get(key) ?? null;
   }
 
   protected readonly activeLlmConnection = computed(() => {
@@ -2324,6 +2360,9 @@ export class App implements OnInit, OnDestroy {
         label: `Turn ${req.turnNumber}`,
         original: res.before,
         modified: res.after,
+        conversationId: convId,
+        userMessageId: req.userMessageId,
+        turnNumber: req.turnNumber,
       });
       return next;
     });
@@ -2343,6 +2382,83 @@ export class App implements OnInit, OnDestroy {
       }
     }
     this.chatExpanded.set(false);
+  }
+
+  /** Step to another file edited in the same turn, replacing the current turn-diff tab in place. */
+  protected async onSelectTurnDiffFile(
+    slotId: string,
+    req: WorkspaceMonacoDiffFileStepRequest,
+  ): Promise<void> {
+    const convId = this.activeConversationId();
+    const root = this.currentWorkspacePath().trim();
+    const norm = normalizePathSlashes(req.relativePath);
+    if (!convId || !root || !norm || !req.userMessageId) {
+      return;
+    }
+    const tab = turnDiffChatFileTab({
+      userMessageId: req.userMessageId,
+      relativePath: norm,
+      turnNumber: req.turnNumber,
+    });
+    const id = chatFileTabId(tab);
+
+    const res = await this.electron.getTurnFileDiff(convId, req.userMessageId, norm);
+    if (!res.ok) {
+      console.error('[App] get-turn-file-diff failed:', res.error);
+      return;
+    }
+    this.turnDiffContents.update((prev) => {
+      const next = new Map(prev);
+      next.set(id, {
+        modelKey: id,
+        relativePath: norm,
+        label: `Turn ${req.turnNumber}`,
+        original: res.before,
+        modified: res.after,
+        conversationId: convId,
+        userMessageId: req.userMessageId,
+        turnNumber: req.turnNumber,
+      });
+      return next;
+    });
+
+    const layout = this.editorGrid();
+    const slot = slotById(layout, slotId);
+    let nextLayout: EditorGridLayout;
+    if (slot?.tabs.some((t) => chatFileTabId(t) === id)) {
+      nextLayout = setActiveTab(layout, slotId, id);
+    } else {
+      const elsewhere = slotIdsContainingModelKey(layout, id)[0];
+      if (elsewhere) {
+        this.focusedSlotId.set(elsewhere);
+        nextLayout = setActiveTab(layout, elsewhere, id);
+      } else {
+        nextLayout = replaceTabInSlot(layout, slotId, req.replaceModelKey, tab);
+      }
+    }
+    this.editorGrid.set(nextLayout);
+    if (req.replaceModelKey !== id && !slotIdsContainingModelKey(nextLayout, req.replaceModelKey).length) {
+      this.turnDiffContents.update((prev) => {
+        if (!prev.has(req.replaceModelKey)) {
+          return prev;
+        }
+        const next = new Map(prev);
+        next.delete(req.replaceModelKey);
+        return next;
+      });
+    }
+    this.chatExpanded.set(false);
+  }
+
+  /** Sync session state and queue workspace notes after a file is reset directly from the diff toolbar. */
+  protected onDiffFileReset(ev: WorkspaceMonacoDiffFileResetEvent): void {
+    this.conversationSession.applyTurnEditedFiles(ev.userMessageId, ev.files);
+    const convId = this.activeConversationId();
+    if (convId) {
+      for (const p of ev.resetPaths) {
+        this.conversationSession.queueWorkspaceNote(convId, turnResetWorkspaceNote(p, ev.turnNumber));
+      }
+    }
   }
 
   protected openOrFocusFileTab(relativePath: string): void {

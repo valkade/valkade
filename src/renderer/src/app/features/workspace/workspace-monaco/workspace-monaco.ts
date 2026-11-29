@@ -25,6 +25,7 @@ import type * as Monaco from 'monaco-editor';
 import {
   lspServerKindForWorkspaceRelativePath,
   type MonacoWorkspaceEditorSettings,
+  type TurnEditedFile,
   type WorkspaceMonacoEditorScrollState,
   type LspEditorDiagnostic,
 } from '@shared/index';
@@ -33,6 +34,7 @@ import { ElectronService } from '../../../core/electron.service';
 import { MarkdownDiagramsDirective } from '../../../core/markdown-diagrams.directive';
 import { ThemeEngineService } from '../../../core/theme/theme-engine.service';
 import { defineMonacoAppTheme, resolveMonacoThemeName } from '../../../core/theme/monaco-app-theme';
+import { ThemedConfirmDialogService } from '../../../shared/themed-confirm-dialog/themed-confirm-dialog.service';
 import { normalizePathSlashes } from '../../../utils/workspace-relative-path';
 import {
   displayPathForModelKey,
@@ -71,6 +73,32 @@ export interface WorkspaceMonacoReadOnlyDiff {
   label: string;
   original: string;
   modified: string;
+  /** Conversation id that owns this turn's file journal (defaults to component `conversationId`). */
+  conversationId?: string;
+  /** User message id that started this turn (enables reset & file stepping). */
+  userMessageId?: string;
+  /** 1-based turn number (enables reset confirmation & workspace notes). */
+  turnNumber?: number;
+  /** Ordered relative paths edited in this turn (for Prev/Next file stepping). */
+  turnFiles?: readonly string[];
+  /** Current status of this file in the turn ('kept' | 'reset'). */
+  fileStatus?: 'kept' | 'reset';
+}
+
+/** Request emitted when stepping to another edited file from the diff toolbar. */
+export interface WorkspaceMonacoDiffFileStepRequest {
+  userMessageId: string;
+  relativePath: string;
+  turnNumber: number;
+  replaceModelKey: string;
+}
+
+/** Emitted after resetting the active diff file so the shell updates session state and notes. */
+export interface WorkspaceMonacoDiffFileResetEvent {
+  userMessageId: string;
+  turnNumber: number;
+  files: readonly TurnEditedFile[];
+  resetPaths: readonly string[];
 }
 
 const EDITOR_SELECTION_DEBOUNCE_MS = 50;
@@ -107,6 +135,7 @@ export class WorkspaceMonacoComponent {
   private readonly sanitizer = inject(DomSanitizer);
   private readonly inj = inject(Injector);
   private readonly store = inject(WorkspaceMonacoModelStore);
+  private readonly themedConfirm = inject(ThemedConfirmDialogService);
   private readonly ownerId = `monaco-${++nextOwnerSeq}`;
 
   /** Absolute workspace root (empty when none). */
@@ -168,6 +197,10 @@ export class WorkspaceMonacoComponent {
   readonly surfaceFocused = output<void>();
   /** Controls to show at the right end of this slot's tab strip (null when there are none). */
   readonly tabStripActions = output<TemplateRef<unknown> | null>();
+  /** Step to another file edited in the same turn from the diff toolbar. */
+  readonly selectTurnDiffFile = output<WorkspaceMonacoDiffFileStepRequest>();
+  /** Emitted after resetting the current turn-diff file so the shell updates session state. */
+  readonly diffFileReset = output<WorkspaceMonacoDiffFileResetEvent>();
 
   protected readonly loadError = signal('');
   protected readonly detachedBanner = signal('');
@@ -180,9 +213,46 @@ export class WorkspaceMonacoComponent {
   protected readonly diffViewMode = this.store.diffViewMode;
   protected readonly diffHideUnchanged = this.store.diffHideUnchanged;
   protected readonly diffIgnoreWhitespace = this.store.diffIgnoreWhitespace;
+  protected readonly diffWordWrap = this.store.diffWordWrap;
+  protected readonly diffTrueInline = this.store.diffTrueInline;
+  protected readonly diffCompareTarget = signal<'turn' | 'disk'>('turn');
+  protected readonly diffDiskContent = signal<string | null>(null);
+  protected readonly diffDiskDeleted = signal(false);
+  protected readonly diffDiskLoading = signal(false);
+  protected readonly diffResetBusy = signal(false);
+  protected readonly diffResetConflict = signal(false);
+  protected readonly diffActionError = signal('');
   protected readonly diffSummary = signal<MonacoDiffSummary>({ hunkCount: 0, additions: 0, deletions: 0 });
   protected readonly diffActiveHunk = signal<number | null>(null);
   protected readonly diffComputed = signal(false);
+  protected readonly diffTurnNav = computed(() => {
+    const diff = this.readOnlyDiff();
+    const files = diff?.turnFiles;
+    if (!diff || !files || files.length <= 1 || !diff.userMessageId || diff.turnNumber == null) {
+      return null;
+    }
+    const normCurrent = normalizePathSlashes(diff.relativePath);
+    const index = files.findIndex((p) => normalizePathSlashes(p) === normCurrent);
+    if (index < 0) {
+      return null;
+    }
+    const total = files.length;
+    const prevPath = files[(index - 1 + total) % total]!;
+    const nextPath = files[(index + 1) % total]!;
+    return { index: index + 1, total, prevPath, nextPath };
+  });
+  protected readonly canResetDiffFile = computed(() => {
+    const diff = this.readOnlyDiff();
+    const convId = diff?.conversationId?.trim() || this.conversationId()?.trim();
+    return (
+      !!diff
+      && !!diff.userMessageId
+      && diff.turnNumber != null
+      && diff.fileStatus === 'kept'
+      && !!convId
+    );
+  });
+  protected readonly diffFileWasReset = computed(() => this.readOnlyDiff()?.fileStatus === 'reset');
   protected readonly diffHunkCounterLabel = computed(() => {
     const count = this.diffSummary().hunkCount;
     if (!this.diffComputed()) {
@@ -244,6 +314,7 @@ export class WorkspaceMonacoComponent {
   private diffCursorDisposable: Monaco.IDisposable | null = null;
   private diffLineChanges: readonly Monaco.editor.ILineChange[] = [];
   private diffNeedsInitialReveal = false;
+  private diffDiskLoadToken = 0;
   /** Turn-diff model key of the mounted diff surface. */
   private diffMountedKey = '';
 
@@ -429,6 +500,8 @@ export class WorkspaceMonacoComponent {
       this.diffViewMode();
       this.diffHideUnchanged();
       this.diffIgnoreWhitespace();
+      this.diffWordWrap();
+      this.diffTrueInline();
       untracked(() => {
         if (!this.diffEditor) {
           return;
@@ -487,6 +560,25 @@ export class WorkspaceMonacoComponent {
     });
 
     this.store.events$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe((ev) => this.onStoreEvent(ev));
+    this.electron.workspaceFilesChanged$
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((ev) => {
+        if (!this.monacoDiffActive() || this.diffCompareTarget() !== 'disk') {
+          return;
+        }
+        const diff = this.readOnlyDiff();
+        if (!diff) {
+          return;
+        }
+        const targetNorm = normalizePathSlashes(diff.relativePath);
+        const touched =
+          !ev.paths?.length
+          || ev.paths.some((p) => normalizePathSlashes(p) === targetNorm)
+          || (ev.previousPaths ?? []).some((p) => normalizePathSlashes(p) === targetNorm);
+        if (touched) {
+          void this.loadCurrentDiskContentForDiff();
+        }
+      });
     this.store.navigateWorkspaceFile$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe((p) => {
       if (this.focused()) {
         this.zone.run(() => this.emitOutput(this.navigateWorkspaceFile, p));
@@ -764,6 +856,194 @@ export class WorkspaceMonacoComponent {
     this.store.toggleDiffIgnoreWhitespace();
   }
 
+  protected toggleDiffWordWrap(): void {
+    this.store.toggleDiffWordWrap();
+  }
+
+  protected toggleDiffTrueInline(): void {
+    this.store.toggleDiffTrueInline();
+  }
+
+  protected toggleDiffCompareTarget(): void {
+    if (this.diffCompareTarget() === 'disk') {
+      this.diffDiskLoadToken += 1;
+      this.diffCompareTarget.set('turn');
+      this.diffDiskContent.set(null);
+      this.diffDiskDeleted.set(false);
+      this.diffDiskLoading.set(false);
+      this.diffActionError.set('');
+      this.syncDiffModifiedModelContent();
+      return;
+    }
+    this.diffCompareTarget.set('disk');
+    void this.loadCurrentDiskContentForDiff();
+  }
+
+  protected openLiveDiffFile(): void {
+    const diff = this.readOnlyDiff();
+    if (!diff?.relativePath) {
+      return;
+    }
+    const line = Math.max(1, this.diffEditor?.getModifiedEditor?.()?.getPosition?.()?.lineNumber ?? 1);
+    this.emitOutput(this.navigateWorkspaceFile, {
+      relativePath: diff.relativePath,
+      line,
+      column: 1,
+    });
+  }
+
+  protected stepTurnDiffFile(direction: 'previous' | 'next'): void {
+    const diff = this.readOnlyDiff();
+    const nav = this.diffTurnNav();
+    if (!diff?.userMessageId || diff.turnNumber == null || !nav) {
+      return;
+    }
+    const targetPath = direction === 'previous' ? nav.prevPath : nav.nextPath;
+    if (!targetPath) {
+      return;
+    }
+    this.emitOutput(this.selectTurnDiffFile, {
+      userMessageId: diff.userMessageId,
+      relativePath: targetPath,
+      turnNumber: diff.turnNumber,
+      replaceModelKey: diff.modelKey,
+    });
+  }
+
+  protected async onResetDiffFile(): Promise<void> {
+    const diff = this.readOnlyDiff();
+    if (!diff?.userMessageId || diff.turnNumber == null || this.diffResetBusy()) {
+      return;
+    }
+    const choice = await this.themedConfirm.open({
+      title: 'Reset file?',
+      message: `Restore "${diff.relativePath}" to its state before turn ${diff.turnNumber}? Changes made since then will be lost.`,
+      cancelText: 'Cancel',
+      confirmText: 'Reset',
+      variant: 'warning',
+    });
+    if (choice !== 'confirm') {
+      return;
+    }
+    await this.performDiffFileReset(false);
+  }
+
+  protected async onConfirmDiffResetOverwrite(): Promise<void> {
+    await this.performDiffFileReset(true);
+  }
+
+  protected onCancelDiffResetOverwrite(): void {
+    this.diffResetConflict.set(false);
+  }
+
+  protected dismissDiffActionError(): void {
+    this.diffActionError.set('');
+  }
+
+  private async performDiffFileReset(force: boolean): Promise<void> {
+    const diff = this.readOnlyDiff();
+    const conversationId = diff?.conversationId?.trim() || this.conversationId()?.trim();
+    if (!diff?.userMessageId || diff.turnNumber == null || !conversationId || this.diffResetBusy()) {
+      return;
+    }
+    this.diffResetBusy.set(true);
+    this.diffActionError.set('');
+    try {
+      const res = await this.electron.resetTurnFiles({
+        conversationId,
+        userMessageId: diff.userMessageId,
+        paths: [diff.relativePath],
+        force,
+      });
+      if (this.destroyed) {
+        return;
+      }
+      if (!res.ok) {
+        if (res.conflicts?.length) {
+          this.diffResetConflict.set(true);
+        } else {
+          this.diffActionError.set(res.error || 'Reset failed.');
+        }
+        return;
+      }
+      this.diffResetConflict.set(false);
+      this.emitOutput(this.diffFileReset, {
+        userMessageId: diff.userMessageId,
+        turnNumber: diff.turnNumber,
+        files: res.files,
+        resetPaths: res.resetPaths,
+      });
+      if (res.skippedPaths.length > 0) {
+        this.diffActionError.set(`Could not reset: ${res.skippedPaths.join(', ')}`);
+      }
+      if (this.diffCompareTarget() === 'disk') {
+        void this.loadCurrentDiskContentForDiff();
+      }
+    } finally {
+      this.diffResetBusy.set(false);
+    }
+  }
+
+  private async loadCurrentDiskContentForDiff(): Promise<void> {
+    const diff = this.readOnlyDiff();
+    const root = this.workspacePath().trim();
+    if (!diff || !root) {
+      this.diffCompareTarget.set('turn');
+      this.diffDiskContent.set(null);
+      this.diffDiskDeleted.set(false);
+      this.diffDiskLoading.set(false);
+      this.syncDiffModifiedModelContent();
+      return;
+    }
+    const token = ++this.diffDiskLoadToken;
+    this.diffDiskLoading.set(true);
+    this.diffActionError.set('');
+    try {
+      const res = await this.electron.readWorkspaceFile(root, diff.relativePath);
+      if (
+        this.destroyed
+        || token !== this.diffDiskLoadToken
+        || this.diffCompareTarget() !== 'disk'
+        || this.readOnlyDiff()?.modelKey !== diff.modelKey
+      ) {
+        return;
+      }
+      if (res.ok && typeof res.content === 'string') {
+        this.diffDiskDeleted.set(false);
+        this.diffDiskContent.set(res.content);
+        this.syncDiffModifiedModelContent();
+      } else if (/ENOENT/i.test(res.error ?? '')) {
+        this.diffDiskDeleted.set(true);
+        this.diffDiskContent.set('');
+        this.syncDiffModifiedModelContent();
+      } else {
+        this.diffActionError.set(res.error || 'Could not read current file from disk.');
+        this.diffCompareTarget.set('turn');
+        this.diffDiskContent.set(null);
+        this.diffDiskDeleted.set(false);
+        this.syncDiffModifiedModelContent();
+      }
+    } finally {
+      if (token === this.diffDiskLoadToken) {
+        this.diffDiskLoading.set(false);
+      }
+    }
+  }
+
+  private syncDiffModifiedModelContent(): void {
+    const diff = this.readOnlyDiff();
+    if (!diff || !this.diffModifiedModel || this.diffModifiedModel.isDisposed()) {
+      return;
+    }
+    const targetText =
+      this.diffCompareTarget() === 'disk' && this.diffDiskContent() !== null
+        ? this.diffDiskContent()!
+        : diff.modified;
+    if (this.diffModifiedModel.getValue() !== targetText) {
+      this.diffModifiedModel.setValue(targetText);
+    }
+  }
+
   protected navigateDiff(target: 'next' | 'previous'): void {
     if (!this.diffEditor || this.diffSummary().hunkCount === 0) {
       return;
@@ -778,6 +1058,8 @@ export class WorkspaceMonacoComponent {
       useInlineViewWhenSpaceIsLimited: false,
       hideUnchangedRegions: { enabled: this.diffHideUnchanged() },
       ignoreTrimWhitespace: this.diffIgnoreWhitespace(),
+      diffWordWrap: this.diffWordWrap() ? 'on' : 'off',
+      experimental: { useTrueInlineView: this.diffTrueInline() },
     };
   }
 
@@ -1353,6 +1635,12 @@ export class WorkspaceMonacoComponent {
     this.diffModifiedModel = null;
     this.diffLineChanges = [];
     this.diffNeedsInitialReveal = false;
+    this.diffDiskLoadToken += 1;
+    this.diffDiskContent.set(null);
+    this.diffDiskDeleted.set(false);
+    this.diffDiskLoading.set(false);
+    this.diffResetConflict.set(false);
+    this.diffActionError.set('');
     this.diffComputed.set(false);
     this.diffSummary.set({ hunkCount: 0, additions: 0, deletions: 0 });
     this.diffActiveHunk.set(null);
@@ -1443,13 +1731,14 @@ export class WorkspaceMonacoComponent {
       if (this.diffEditor.getLineChanges?.() != null) {
         this.onDiffUpdated();
       }
+      if (this.diffCompareTarget() === 'disk') {
+        void this.loadCurrentDiskContentForDiff();
+      }
     } else {
       if (this.diffOriginalModel && !this.diffOriginalModel.isDisposed() && this.diffOriginalModel.getValue() !== diff.original) {
         this.diffOriginalModel.setValue(diff.original);
       }
-      if (this.diffModifiedModel && !this.diffModifiedModel.isDisposed() && this.diffModifiedModel.getValue() !== diff.modified) {
-        this.diffModifiedModel.setValue(diff.modified);
-      }
+      this.syncDiffModifiedModelContent();
     }
 
     this.diffEditor.layout();

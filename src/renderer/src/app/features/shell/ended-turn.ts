@@ -78,6 +78,30 @@ function isSubagentCard(m: ConversationMessage): boolean {
 }
 
 /**
+ * Look up `editedFiles` on the assistant message that closes the turn started by `userMessageId`.
+ * Returns an empty array when no matching assistant message or edit list exists.
+ */
+export function findTurnEditedFiles(
+  messages: readonly ConversationMessage[],
+  userMessageId: string,
+): readonly TurnEditedFile[] {
+  const userIdx = messages.findIndex((m) => m.role === 'user' && m.id === userMessageId);
+  if (userIdx < 0) {
+    return [];
+  }
+  for (let i = userIdx + 1; i < messages.length; i++) {
+    const m = messages[i]!;
+    if (m.role === 'user') {
+      break;
+    }
+    if (m.role === 'assistant') {
+      return m.editedFiles ?? [];
+    }
+  }
+  return [];
+}
+
+/**
  * Set `editedFiles` on the assistant message that closes the turn started by `userMessageId`
  * (the next assistant message before another user message). Returns the same array when there is
  * no such message.

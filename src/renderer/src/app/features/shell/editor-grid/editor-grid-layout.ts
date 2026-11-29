@@ -259,6 +259,35 @@ function nextActiveAfterRemoval(slot: EditorGridSlot, removedTabId: string, rema
   return remaining.length > 0 ? chatFileTabId(remaining[remaining.length - 1]!) : null;
 }
 
+/**
+ * Replace one tab in a single slot in-place (preserving tab order) and focus the replacement.
+ * Falls back to adding `nextTab` if `oldTabId` is no longer present in `slotId`.
+ */
+export function replaceTabInSlot(
+  layout: EditorGridLayout,
+  slotId: string,
+  oldTabId: string,
+  nextTab: ChatFileTab,
+): EditorGridLayout {
+  const nextId = chatFileTabId(nextTab);
+  const slot = slotById(layout, slotId);
+  if (!slot) {
+    return layout;
+  }
+  if (slot.tabs.some((t) => chatFileTabId(t) === nextId)) {
+    return setActiveTab(layout, slotId, nextId);
+  }
+  const idx = slot.tabs.findIndex((t) => chatFileTabId(t) === oldTabId);
+  if (idx < 0) {
+    return addTabToSlot(layout, slotId, nextTab);
+  }
+  return replaceSlot(layout, slotId, (s) => {
+    const tabs = [...s.tabs];
+    tabs[idx] = nextTab;
+    return { ...s, tabs, activeTabId: nextId };
+  });
+}
+
 /** Remove a tab (by model key) from one slot; collapses the slot / column if emptied. */
 export function removeTabFromSlot(
   layout: EditorGridLayout,

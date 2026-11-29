@@ -146,6 +146,10 @@ export const DIFF_VIEW_MODE_STORAGE_KEY = 'valkade.diffViewMode';
 export const DIFF_HIDE_UNCHANGED_STORAGE_KEY = 'valkade.diffHideUnchanged';
 /** `localStorage` key persisting whether leading/trailing whitespace changes are ignored in diffs. */
 export const DIFF_IGNORE_WHITESPACE_STORAGE_KEY = 'valkade.diffIgnoreWhitespace';
+/** `localStorage` key persisting whether diff panes wrap long lines. */
+export const DIFF_WORD_WRAP_STORAGE_KEY = 'valkade.diffWordWrap';
+/** `localStorage` key persisting whether Single diff view uses Monaco's true intra-line rendering. */
+export const DIFF_TRUE_INLINE_STORAGE_KEY = 'valkade.diffTrueInline';
 
 function readStoredDiffViewMode(): WorkspaceMonacoDiffViewMode {
   try {
@@ -251,6 +255,12 @@ export class WorkspaceMonacoModelStore {
     readStoredBool(DIFF_IGNORE_WHITESPACE_STORAGE_KEY, false),
   );
   readonly diffIgnoreWhitespace = this._diffIgnoreWhitespace.asReadonly();
+  /** Shared word-wrap preference for the diff viewer. */
+  private readonly _diffWordWrap = signal<boolean>(readStoredBool(DIFF_WORD_WRAP_STORAGE_KEY, false));
+  readonly diffWordWrap = this._diffWordWrap.asReadonly();
+  /** Shared true-inline-diff preference (applies in Single view). */
+  private readonly _diffTrueInline = signal<boolean>(readStoredBool(DIFF_TRUE_INLINE_STORAGE_KEY, false));
+  readonly diffTrueInline = this._diffTrueInline.asReadonly();
 
   setDiffViewMode(mode: WorkspaceMonacoDiffViewMode): void {
     if (this._diffViewMode() === mode) {
@@ -282,6 +292,30 @@ export class WorkspaceMonacoModelStore {
 
   toggleDiffIgnoreWhitespace(): void {
     this.setDiffIgnoreWhitespace(!this._diffIgnoreWhitespace());
+  }
+
+  setDiffWordWrap(enabled: boolean): void {
+    if (this._diffWordWrap() === enabled) {
+      return;
+    }
+    this._diffWordWrap.set(enabled);
+    writeStoredBool(DIFF_WORD_WRAP_STORAGE_KEY, enabled);
+  }
+
+  toggleDiffWordWrap(): void {
+    this.setDiffWordWrap(!this._diffWordWrap());
+  }
+
+  setDiffTrueInline(enabled: boolean): void {
+    if (this._diffTrueInline() === enabled) {
+      return;
+    }
+    this._diffTrueInline.set(enabled);
+    writeStoredBool(DIFF_TRUE_INLINE_STORAGE_KEY, enabled);
+  }
+
+  toggleDiffTrueInline(): void {
+    this.setDiffTrueInline(!this._diffTrueInline());
   }
 
   /** Model lifecycle notifications consumed by editor instances (banners, diagnostics). */
