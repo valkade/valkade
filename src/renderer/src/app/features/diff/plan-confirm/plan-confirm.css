@@ -95,6 +95,85 @@
   list-style: none;
 }
 
+.pc__markdown {
+  max-height: min(45vh, 22rem);
+  padding: 0.35rem 0.6rem;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  border-top: 1px solid var(--t-border-subtle, var(--t-border));
+  line-height: 1.45;
+  color: var(--t-fg);
+}
+
+.pc__markdown :first-child {
+  margin-top: 0;
+}
+
+.pc__markdown :last-child {
+  margin-bottom: 0;
+}
+
+.pc__markdown :is(h1, h2, h3, h4) {
+  margin: 0.6em 0 0.3em;
+  font-size: 0.8rem;
+}
+
+.pc__markdown :is(ul, ol) {
+  padding-left: 1.2rem;
+}
+
+.pc__markdown pre {
+  overflow-x: auto;
+}
+
+.pc__full {
+  border-top: 1px solid var(--t-border-subtle, var(--t-border));
+}
+
+.pc__full-summary {
+  padding: 0.3rem 0.6rem;
+  color: var(--t-text-muted);
+  cursor: pointer;
+}
+
+.pc__full > .pc__markdown {
+  border-top: 0;
+}
+
+.pc__feedback {
+  display: block;
+  box-sizing: border-box;
+  width: calc(100% - 1.2rem);
+  margin: 0.4rem 0.6rem 0;
+  padding: 0.3rem 0.45rem;
+  border: 1px solid var(--t-border-subtle, var(--t-border));
+  border-radius: var(--chat-radius-sm) !important;
+  background: var(--t-input-bg, var(--t-bg));
+  color: var(--t-input-fg, var(--t-fg));
+  font: inherit;
+  resize: vertical;
+}
+
+.pc__feedback:focus {
+  outline: none;
+  border-color: var(--t-primary);
+}
+
+.pc__open-file {
+  margin: 0.3rem 0.6rem 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--t-secondary);
+  cursor: pointer;
+}
+
+.pc__open-file:hover,
+.pc__open-file:focus-visible {
+  text-decoration: underline;
+}
+
 .pc__step {
   display: flex;
   align-items: flex-start;

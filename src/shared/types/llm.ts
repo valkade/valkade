@@ -15,6 +15,8 @@ export interface PlannerStep {
 
 export interface PlannerProgress {
   streamTag: string;
+  /** `tasks`: a Claude Code task checklist outside Plan mode (no Discover/Plan/Review/Run stages). */
+  kind?: 'plan' | 'tasks';
   phase: 'discovery' | 'planning' | 'executing' | 'complete' | 'error';
   planReady?: boolean;
   steps: PlannerStep[];

@@ -421,6 +421,7 @@ export {
   findClaudeCliModel,
   normalizeClaudeCliSettings,
 } from './claude-cli-ipc';
+export { claudePlanSteps, planTitleWithoutPrefix } from './claude-plan-steps';
 export { lmStudioOpenAiBaseUrlToRestOrigin } from './lm-studio-url';
 export type {
   LmStudioLoadOptions,

@@ -198,6 +198,7 @@ const TOOL_GLYPHS: Readonly<Record<string, ToolGlyph>> = {
   TaskCreate: 'plan',
   TaskUpdate: 'plan-check',
   TaskList: 'plan',
+  TaskGet: 'plan',
   EnterPlanMode: 'plan',
   ExitPlanMode: 'plan-check',
 };

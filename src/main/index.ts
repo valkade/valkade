@@ -3,6 +3,7 @@
  * Privileged schemes (`nemo-tts`, `nemo-asset`, `valkade-theme`, legacy `clara-theme`) must register before `app.whenReady`.
  */
 import { mkdir } from 'fs/promises';
+import path = require('path');
 import { app, BrowserWindow } from 'electron';
 import { registerPrivilegedSchemes } from './protocol/register-privileged';
 import { ensurePythonServer, isPythonHealthy, stopPythonSidecar } from './python/server';
@@ -25,7 +26,8 @@ import { killAllWorkspacePtySessions } from './ipc/handlers/workspace-pty';
 import { killAllClaudeCliProcesses } from './claude-cli-runner';
 import { setClaudeCliReadinessChangeListener } from './claude-cli-status';
 import { envValkade, setEnvValkade } from './env-valkade';
-import { configureAppDataDir } from './paths';
+import { configureAppDataDir, getAppDataDir } from './paths';
+import { configureClaudeCliTaskStore } from './claude-cli-plan-tracker';
 import { captureIpcForBrowserBridge, startBrowserBridge } from './dev/browser-bridge';
 import { rearmMcpOAuthRefresh } from './mcp-oauth-refresh';
 import { startSubagentEventPump, stopSubagentEventPump } from './ipc/handlers/subagent-events';
@@ -71,6 +73,8 @@ app.setName(process.platform === 'darwin' ? 'ValkAde' : 'valkade');
 // Legacy Clara Coder folders are never migrated automatically; when one is found,
 // `runPreBootMigrationPrompt()` prompts the user before config, SQLite, or the sidecar open.
 configureAppDataDir();
+// Claude Code task lists outlive a restart (its sessions keep them too).
+configureClaudeCliTaskStore(path.join(getAppDataDir(), 'claude-cli-tasks.json'));
 
 function extraUserPathFromDisk(): string {
   try {

@@ -25,14 +25,14 @@ import type {
   PlannerProgress,
   PlannerStep,
 } from '@shared/index';
-import { normalizePlanConfirmFilesToChange } from '@shared/index';
+import { normalizePlanConfirmFilesToChange, planTitleWithoutPrefix } from '@shared/index';
 import { planPanelCompleteCount } from '../chat-box-display';
 import { ElectronService } from '../../../../core/electron.service';
 import { AgentQuestionComponent } from '../../../diff/agent-question/agent-question';
 import { HITL_BTN_SPINNER_TYPE, newHitlBtnSpinnerName, scheduleHitlBtnSpinner } from '../../hitl-btn-spinner';
 import { ToolSpinnerComponent } from '../tool-spinner/tool-spinner';
 import type { SpinnerKind } from '../tool-spinner-kind';
-import { planStages, planStatusText, planStopped, type PlanStatusInput } from './planner-checklist-labels';
+import { planStatusText, planStopped, type PlanStatusInput } from './planner-checklist-labels';
 
 /**
  * `dock`: the live plan, pinned to the top of the composer — stage strip, status, clarifying
@@ -79,6 +79,8 @@ export class PlannerChecklistComponent implements OnDestroy {
   private readonly stepList = viewChild<ElementRef<HTMLElement>>('stepList');
 
   readonly busy = signal(false);
+  /** What to change, sent with "Keep planning" (Claude Code plans set `feedbackPlaceholder`). */
+  readonly feedback = signal('');
   readonly approveSpinnerName = newHitlBtnSpinnerName('plan');
   readonly approveSpinnerType = HITL_BTN_SPINNER_TYPE;
   /** Request id already answered, so a double click cannot send twice. */
@@ -88,6 +90,9 @@ export class PlannerChecklistComponent implements OnDestroy {
   private readonly userCollapsed = signal<boolean | null>(null);
 
   readonly isDock = computed(() => this.variant() === 'dock');
+  /** Claude Code's task checklist outside Plan mode: a "Tasks" panel. */
+  readonly isTasks = computed(() => this.planner().kind === 'tasks');
+  readonly panelLabel = computed(() => (this.isTasks() ? 'Tasks' : 'Plan'));
   readonly completeCount = computed(() => planPanelCompleteCount(this.planner()));
   readonly totalSteps = computed(() => this.planner().steps.length);
 
@@ -114,6 +119,7 @@ export class PlannerChecklistComponent implements OnDestroy {
   private readonly statusInput = computed(
     (): PlanStatusInput => ({
       phase: this.planner().phase,
+      kind: this.planner().kind,
       planReady: this.planner().planReady === true,
       live: this.live(),
       questionPending: this.questionPending(),
@@ -124,7 +130,6 @@ export class PlannerChecklistComponent implements OnDestroy {
     }),
   );
 
-  readonly stages = computed(() => planStages(this.statusInput()));
   readonly statusText = computed(() => planStatusText(this.statusInput()));
   readonly stopped = computed(() => planStopped(this.statusInput()));
 
@@ -139,8 +144,8 @@ export class PlannerChecklistComponent implements OnDestroy {
   });
 
   readonly title = computed(() => {
-    const title = this.planConfirm()?.title?.trim();
-    // The backend's generic confirm title says nothing the "Plan" label does not.
+    // The "Plan" label already says it: drop a title's own "Plan:" prefix, and the generic confirm title.
+    const title = planTitleWithoutPrefix(this.planConfirm()?.title ?? '');
     return title && title !== 'Review plan' ? title : '';
   });
 
@@ -201,6 +206,15 @@ export class PlannerChecklistComponent implements OnDestroy {
   );
 
   readonly buildPlanPath = computed(() => this.planConfirm()?.buildPlanPath?.trim() ?? '');
+  /** Claude Code plan file (`~/.claude/plans/…`), opened as a read-only preview tab. */
+  readonly planFilePath = computed(() => this.planConfirm()?.planFilePath?.trim() ?? '');
+
+  openPlanFile(): void {
+    const planFile = this.planFilePath();
+    if (planFile) {
+      this.electron.openClaudePlanFile(planFile);
+    }
+  }
 
   constructor() {
     effect(() => {
@@ -286,9 +300,10 @@ export class PlannerChecklistComponent implements OnDestroy {
     this.busy.set(true);
     this.sentRequestId = confirm.requestId;
     const req = confirm.requestId;
+    const note = confirm.feedbackPlaceholder ? this.feedback().trim() : '';
     await this.electron.notifyAgentContinue(
       id,
-      '',
+      note,
       undefined,
       undefined,
       undefined,
@@ -297,6 +312,10 @@ export class PlannerChecklistComponent implements OnDestroy {
       req,
     );
     this.busy.set(false);
-    this.planConfirmFinished.emit({ requestId: req, status: 'cancelled', summary: 'Plan cancelled.' });
+    this.planConfirmFinished.emit({
+      requestId: req,
+      status: 'cancelled',
+      summary: confirm.feedbackPlaceholder ? (note ? `Keep planning: ${note}` : 'Keep planning.') : 'Plan cancelled.',
+    });
   }
 }

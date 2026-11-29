@@ -433,6 +433,8 @@ export class ElectronService {
   private readonly buildPlanChunkSubject = new Subject<BuildPlanChunkMessage>();
   private readonly buildPlanStreamEndSubject = new Subject<BuildPlanStreamEndMessage>();
   private readonly planConfirmSubject = new Subject<PlanConfirmMessage>();
+  private readonly claudePlanFileOpenSubject = new Subject<string>();
+  private readonly backgroundWaitSubject = new Subject<{ conversationId: string; waiting: boolean }>();
   private readonly agentQuestionSubject = new Subject<AgentQuestionMessage>();
   private readonly themeProposalSubject = new Subject<ThemeProposalMessage>();
   private readonly subagentStartedSubject = new Subject<SubagentStartedEvent>();
@@ -497,6 +499,10 @@ export class ElectronService {
   readonly buildPlanChunk$ = this.buildPlanChunkSubject.asObservable();
   readonly buildPlanStreamEnd$ = this.buildPlanStreamEndSubject.asObservable();
   readonly planConfirm$ = this.planConfirmSubject.asObservable();
+  /** Absolute Claude Code plan paths to show in a read-only preview tab ("Open full plan"). */
+  readonly claudePlanFileOpen$ = this.claudePlanFileOpenSubject.asObservable();
+  /** A Claude Code turn's reply is done but it stays open for its background agents (or they finished). */
+  readonly backgroundWait$ = this.backgroundWaitSubject.asObservable();
   readonly agentQuestion$ = this.agentQuestionSubject.asObservable();
   /** Agent-authored theme proposals (`propose_theme` tool) for the Preview / Save card. */
   readonly themeProposal$ = this.themeProposalSubject.asObservable();
@@ -775,6 +781,9 @@ export class ElectronService {
         this.planConfirmSubject.next({ conversationId, payload: payload as PlanConfirmPayload }),
       );
     });
+    this.api?.onMessageBackgroundWait?.((_event, conversationId, waiting) => {
+      this.zone.run(() => this.backgroundWaitSubject.next({ conversationId, waiting: waiting === true }));
+    });
     this.api?.onMessageAgentQuestion?.((_event, conversationId, payload) => {
       this.flushPendingStreamBatch();
       this.zone.run(() =>
@@ -1018,7 +1027,7 @@ export class ElectronService {
     conversationId: string,
     action: 'submit' | 'cancel',
     requestId: string,
-    answers: { questionId: string; optionId?: string; otherText?: string }[] = [],
+    answers: { questionId: string; optionId?: string; optionIds?: string[]; otherText?: string }[] = [],
   ): Promise<{ ok: boolean; error?: string }> {
     return (
       this.api?.agentQuestionAnswers(conversationId, action, requestId, answers) ??
@@ -1189,6 +1198,14 @@ export class ElectronService {
       this.api?.writeAbsoluteFile?.(absolutePath, content) ??
       Promise.resolve({ ok: false, error: 'API not available' })
     );
+  }
+
+  /** Ask the shell to show a Claude Code plan file (`~/.claude/plans/…`) in a read-only preview tab. */
+  openClaudePlanFile(absolutePath: string): void {
+    const trimmed = absolutePath.trim();
+    if (trimmed) {
+      this.claudePlanFileOpenSubject.next(trimmed);
+    }
   }
 
   readAbsoluteFile(

@@ -126,6 +126,12 @@ def _parse_bool_header(request: Request, name: str) -> bool:
     return raw in ('1', 'true', 'yes', 'on')
 
 
+#: Main sessions whose live Claude Code Plan-mode turn had its plan approved (``ExitPlanMode``).
+_plan_approved_sessions: set[str] = set()
+#: Main sessions whose live Agent-mode Claude Code turn switched itself into plan mode (``EnterPlanMode``).
+_plan_entered_sessions: set[str] = set()
+
+
 def _parse_allowed_tool_groups(request: Request) -> frozenset[str] | None:
     raw = (request.headers.get('x-valkade-allowed-tool-groups') or '').strip()
     if not raw:
@@ -172,6 +178,8 @@ def _bridge_tools_for_request(
     allow_web: bool,
     is_subagent: bool = False,
     allowed_tool_groups: frozenset[str] | None = None,
+    subagent_tools: bool = True,
+    plan_research: bool = False,
 ) -> list[Any]:
     """Curated ValkAde-only tool list available for this Claude Code turn."""
 
@@ -181,13 +189,14 @@ def _bridge_tools_for_request(
     tools: list[Any] = []
     if _group_allowed('lsp'):
         tools.extend(LSP_READ_TOOLS)
-    if _group_allowed('commands') and (not is_subagent or apply_mode):
+    # Read-only sub-agents get no terminals, except ones researching for a planning main agent.
+    if _group_allowed('commands') and (not is_subagent or apply_mode or plan_research):
         tools.append(check_user_terminals_tool)
     if _group_allowed('search'):
         tools.append(retrieve_workspace_semantic)
     if not is_subagent:
         tools.append(propose_theme_tool)
-        if subagents_enabled():
+        if subagent_tools and subagents_enabled():
             tools.extend([bound_spawn_subagent_tool(), wait_for_subagents_tool, stop_subagent_tool])
     if apply_mode and _group_allowed('edit'):
         tools.append(lsp_rename_symbol)
@@ -449,6 +458,7 @@ async def _run_spawn_subagent_bridge(
     arguments: dict[str, Any],
     *,
     apply_mode: bool,
+    plan_research: bool = False,
     main_model: str = '',
     main_effort: str = '',
 ) -> tuple[str, bool]:
@@ -499,6 +509,7 @@ async def _run_spawn_subagent_bridge(
         background=background,
         parent_turn_id=parent.current_user_message_id,
         apply_mode=bool(apply_mode) and not (role is not None and role.read_only),
+        plan_research=bool(plan_research),
         role=role,
         connection=binding.connection,
         role_note=binding.note,
@@ -564,6 +575,7 @@ async def _invoke_bridge_tool(
     *,
     session_id: str,
     apply_mode: bool,
+    plan_research: bool = False,
     main_model: str = '',
     main_effort: str = '',
 ) -> tuple[str, bool]:
@@ -577,6 +589,7 @@ async def _invoke_bridge_tool(
             session_id,
             arguments,
             apply_mode=apply_mode,
+            plan_research=plan_research,
             main_model=main_model,
             main_effort=main_effort,
         )
@@ -668,6 +681,19 @@ async def claude_bridge_mcp_post(request: Request) -> Response:
     allow_web = _parse_bool_header(request, 'x-valkade-allow-web')
     is_subagent = _parse_bool_header(request, 'x-valkade-subagent')
     allowed_tool_groups = _parse_allowed_tool_groups(request) if is_subagent else None
+    # Main turns that leave delegation to Claude Code's native `Agent` send `X-Valkade-Subagent-Tools: 0`.
+    subagent_tools = request.headers.get('x-valkade-subagent-tools') is None or _parse_bool_header(
+        request, 'x-valkade-subagent-tools'
+    )
+    # A Plan-mode turn (or an Agent turn that entered plan mode) lists its post-approval tools, but
+    # only applies changes once the plan is approved.
+    plan_pending = (
+        not is_subagent
+        and (_parse_bool_header(request, 'x-valkade-plan-mode') or session_id in _plan_entered_sessions)
+        and session_id not in _plan_approved_sessions
+    )
+    plan_research = is_subagent and _parse_bool_header(request, 'x-valkade-plan-research')
+    effective_apply = apply_mode and not plan_pending
 
     if is_subagent_session_id(session_id) and subagent_session(session_id) is None:
         if method == 'tools/list':
@@ -686,6 +712,8 @@ async def claude_bridge_mcp_post(request: Request) -> Response:
         allow_web=allow_web,
         is_subagent=is_subagent,
         allowed_tool_groups=allowed_tool_groups,
+        subagent_tools=subagent_tools,
+        plan_research=plan_research,
     )
 
     if method == 'tools/list':
@@ -695,7 +723,7 @@ async def claude_bridge_mcp_post(request: Request) -> Response:
                 workspace_root,
                 workspace_id,
                 user_message_id=user_message_id,
-                apply_mode=apply_mode,
+                apply_mode=effective_apply,
                 auto_apply_mode=auto_apply_mode,
             )
             if workspace_root and (allowed_tool_groups is None or 'search' in allowed_tool_groups):
@@ -716,12 +744,25 @@ async def claude_bridge_mcp_post(request: Request) -> Response:
                     'isError': True,
                 },
             )
+        if plan_pending and tool_name == LSP_RENAME_SYMBOL_NAME:
+            return _jsonrpc_result(
+                req_id,
+                {
+                    'content': [
+                        {
+                            'type': 'text',
+                            'text': f'Tool error: `{tool_name}` is available once the user approves your plan.',
+                        }
+                    ],
+                    'isError': True,
+                },
+            )
         _ensure_bridge_session_workspace(
             session_id,
             workspace_root,
             workspace_id,
             user_message_id=user_message_id,
-            apply_mode=apply_mode,
+            apply_mode=effective_apply,
             auto_apply_mode=auto_apply_mode,
         )
         text, is_err = await _invoke_bridge_tool(
@@ -729,7 +770,8 @@ async def claude_bridge_mcp_post(request: Request) -> Response:
             tool_name,
             arguments,
             session_id=session_id,
-            apply_mode=apply_mode,
+            apply_mode=effective_apply,
+            plan_research=plan_pending,
             main_model=main_model,
             main_effort=main_effort,
         )
@@ -787,6 +829,50 @@ async def claude_bridge_turn_begin(request: Request) -> JSONResponse:
         if sess.subagent_live_turns == 0:
             sess.subagent_turn_reports.clear()
         sess.subagent_live_turns += 1
+        _plan_approved_sessions.discard(sid)
+        _plan_entered_sessions.discard(sid)
+    return JSONResponse({'ok': True})
+
+
+@router.post('/turn/plan-approved')
+async def claude_bridge_turn_plan_approved(request: Request) -> JSONResponse:
+    """Unlock a Plan-mode Claude Code turn after the user approves its plan (edits and writable sub-agents)."""
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    sid = str(body.get('session_id') or body.get('sessionId') or '').strip()
+    if not sid:
+        return JSONResponse({'ok': False}, status_code=400)
+    sess = state.get_session(sid)
+    if sess.subagent_parent_session_id:
+        return JSONResponse({'ok': False}, status_code=400)
+    _plan_approved_sessions.add(sid)
+    _plan_entered_sessions.discard(sid)
+    sess.worker_apply_mode = True
+    return JSONResponse({'ok': True})
+
+
+@router.post('/turn/plan-entered')
+async def claude_bridge_turn_plan_entered(request: Request) -> JSONResponse:
+    """An Agent-mode Claude Code turn entered plan mode: hold changes back until its plan is approved."""
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    sid = str(body.get('session_id') or body.get('sessionId') or '').strip()
+    if not sid:
+        return JSONResponse({'ok': False}, status_code=400)
+    sess = state.get_session(sid)
+    if sess.subagent_parent_session_id:
+        return JSONResponse({'ok': False}, status_code=400)
+    _plan_entered_sessions.add(sid)
+    _plan_approved_sessions.discard(sid)
+    sess.worker_apply_mode = False
     return JSONResponse({'ok': True})
 
 
@@ -811,6 +897,8 @@ async def claude_bridge_turn_end(request: Request) -> JSONResponse:
             requeue_subagent_reports(sess, sess.subagent_turn_reports)
         if sess.subagent_live_turns == 0:
             sess.subagent_turn_reports.clear()
+            _plan_approved_sessions.discard(sid)
+            _plan_entered_sessions.discard(sid)
         if not requeue and not failed:
             maybe_publish_results_ready(sid, ending_turn=True)
     return JSONResponse({'ok': True})

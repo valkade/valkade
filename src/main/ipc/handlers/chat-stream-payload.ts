@@ -96,6 +96,8 @@ export function dispatchParsedPayload(
     event.reply('message-build-plan-stream-end', conversationId, parsed.buildPlanStreamEnd);
   } else if (parsed.type === 'plan_confirm') {
     event.reply('message-plan-confirm', conversationId, parsed.planConfirm);
+  } else if (parsed.type === 'background_wait') {
+    event.reply('message-background-wait', conversationId, parsed.waiting);
   } else if (parsed.type === 'agent_question') {
     event.reply('message-agent-question', conversationId, parsed.agentQuestion);
   } else if (parsed.type === 'theme_proposal') {

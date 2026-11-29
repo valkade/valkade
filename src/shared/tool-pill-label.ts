@@ -109,6 +109,7 @@ const TOOL_SPECS: Readonly<Record<string, ToolSpec>> = {
   TaskCreate: { verb: 'Create task', category: 'other' },
   TaskUpdate: { verb: 'Update task', category: 'other' },
   TaskList: { verb: 'List tasks', category: 'other' },
+  TaskGet: { verb: 'Read task', category: 'other' },
   EnterPlanMode: { verb: 'Enter plan mode', category: 'other' },
   ExitPlanMode: { verb: 'Exit plan mode', category: 'other' },
   AskUserQuestion: { verb: 'Ask question', category: 'other' },

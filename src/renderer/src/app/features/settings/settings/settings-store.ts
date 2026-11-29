@@ -1464,6 +1464,7 @@ export class SettingsStore {
         captureTurnDiffs: true,
         promptIdleCompaction: false,
         bridgeWorkspaceTools: true,
+        useValkadeSubagents: false,
         ...provider.claudeCli,
         ...patch,
       },

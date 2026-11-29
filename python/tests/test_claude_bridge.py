@@ -425,6 +425,7 @@ def test_claude_cli_subagent_bus_dispatch_complete_and_bridge_turn_lifecycle(mon
                 assert run_ev['parent_turn_id'] == 'turn-msg-7'
                 assert run_ev['model'] == 'claude-haiku-5-5'
                 assert run_ev['apply_mode'] is False
+                assert run_ev['plan_research'] is False
                 assert run_ev['role']['read_only'] is True
                 assert run_ev['role']['tools'] == ['read', 'search']
 
@@ -592,3 +593,160 @@ def test_mcp_plain_clone_inherits_claude_cli_headers_and_readonly_hides_terminal
 
 
 
+
+
+def test_mcp_plan_mode_gates_apply_until_plan_approved(monkeypatch) -> None:
+    monkeypatch.setenv('VALKADE_SIDECAR_AUTH_OPTIONAL', '1')
+    monkeypatch.delenv('VALKADE_SIDECAR_TOKEN', raising=False)
+    monkeypatch.delenv('CLARA_SIDECAR_TOKEN', raising=False)
+    prev_enabled = state.runtime_config.subagents.enabled
+    sid = 'claude-plan-main-1'
+    spawn_calls: list[dict[str, Any]] = []
+
+    async def _fake_spawn(session_id: str, arguments: dict[str, Any], **kwargs: Any) -> tuple[str, bool]:
+        spawn_calls.append({'session_id': session_id, **kwargs})
+        return 'Started.', False
+
+    monkeypatch.setattr(claude_bridge, '_run_spawn_subagent_bridge', _fake_spawn)
+    plan_headers = {
+        'X-Valkade-Session-Id': sid,
+        'X-Valkade-Apply-Mode': '1',
+        'X-Valkade-Plan-Mode': '1',
+    }
+
+    def _rename(client: TestClient) -> str:
+        r = client.post(
+            '/claude-bridge/mcp',
+            headers=plan_headers,
+            json=_rpc('tools/call', {'name': 'lsp_rename_symbol', 'arguments': {}}),
+        )
+        return r.json()['result']['content'][0]['text']
+
+    def _spawn(client: TestClient) -> None:
+        client.post(
+            '/claude-bridge/mcp',
+            headers=plan_headers,
+            json=_rpc('tools/call', {'name': 'spawn_subagent', 'arguments': {'task': 'Look around'}}),
+        )
+
+    try:
+        state.runtime_config.subagents.enabled = True
+        with TestClient(app) as client:
+            assert client.post('/claude-bridge/turn/begin', json={'session_id': sid, 'apply_mode': False}).status_code == 200
+
+            # The plan turn lists its post-approval tools so the CLI knows them from the start.
+            r_list = client.post('/claude-bridge/mcp', headers=plan_headers, json=_rpc('tools/list'))
+            names = {t['name'] for t in r_list.json()['result']['tools']}
+            assert 'lsp_rename_symbol' in names
+            assert 'spawn_subagent' in names
+            assert state.get_session(sid).worker_apply_mode is False
+
+            # Before approval: rename refused, sub-agents spawn read-only as plan research.
+            assert 'approves your plan' in _rename(client)
+            _spawn(client)
+            assert spawn_calls[-1]['apply_mode'] is False
+            assert spawn_calls[-1]['plan_research'] is True
+
+            r_ok = client.post('/claude-bridge/turn/plan-approved', json={'session_id': sid})
+            assert r_ok.json() == {'ok': True}
+            assert state.get_session(sid).worker_apply_mode is True
+
+            # After approval: rename passes the plan gate, sub-agents may change files.
+            assert 'approves your plan' not in _rename(client)
+            _spawn(client)
+            assert spawn_calls[-1]['apply_mode'] is True
+            assert spawn_calls[-1]['plan_research'] is False
+
+            # The next turn starts unapproved again.
+            client.post('/claude-bridge/turn/end', json={'session_id': sid, 'failed': True})
+            client.post('/claude-bridge/turn/begin', json={'session_id': sid, 'apply_mode': False})
+            assert 'approves your plan' in _rename(client)
+
+            assert client.post('/claude-bridge/turn/plan-approved', json={}).status_code == 400
+    finally:
+        state.runtime_config.subagents.enabled = prev_enabled
+        claude_bridge._plan_approved_sessions.discard(sid)
+        state.sessions.pop(sid, None)
+
+
+def test_mcp_subagent_tools_header_hides_spawn_tools_for_native_agent(monkeypatch) -> None:
+    monkeypatch.setenv('VALKADE_SIDECAR_AUTH_OPTIONAL', '1')
+    monkeypatch.delenv('VALKADE_SIDECAR_TOKEN', raising=False)
+    monkeypatch.delenv('CLARA_SIDECAR_TOKEN', raising=False)
+    prev_enabled = state.runtime_config.subagents.enabled
+
+    try:
+        state.runtime_config.subagents.enabled = True
+        with TestClient(app) as client:
+            r_native = client.post(
+                '/claude-bridge/mcp',
+                headers={'X-Valkade-Apply-Mode': '1', 'X-Valkade-Subagent-Tools': '0'},
+                json=_rpc('tools/list'),
+            )
+            native_names = {t['name'] for t in r_native.json()['result']['tools']}
+            assert 'spawn_subagent' not in native_names
+            assert 'wait_for_subagents' not in native_names
+            assert 'propose_theme' in native_names
+
+            r_valkade = client.post(
+                '/claude-bridge/mcp',
+                headers={'X-Valkade-Apply-Mode': '1', 'X-Valkade-Subagent-Tools': '1'},
+                json=_rpc('tools/list'),
+            )
+            assert 'spawn_subagent' in {t['name'] for t in r_valkade.json()['result']['tools']}
+    finally:
+        state.runtime_config.subagents.enabled = prev_enabled
+
+
+def test_mcp_agent_turn_entering_plan_mode_holds_changes_until_approved(monkeypatch) -> None:
+    monkeypatch.setenv('VALKADE_SIDECAR_AUTH_OPTIONAL', '1')
+    monkeypatch.delenv('VALKADE_SIDECAR_TOKEN', raising=False)
+    monkeypatch.delenv('CLARA_SIDECAR_TOKEN', raising=False)
+    sid = 'claude-agent-enters-plan-1'
+    headers = {'X-Valkade-Session-Id': sid, 'X-Valkade-Apply-Mode': '1'}
+
+    def _rename_text(client: TestClient) -> str:
+        r = client.post(
+            '/claude-bridge/mcp',
+            headers=headers,
+            json=_rpc('tools/call', {'name': 'lsp_rename_symbol', 'arguments': {}}),
+        )
+        return r.json()['result']['content'][0]['text']
+
+    try:
+        with TestClient(app) as client:
+            client.post('/claude-bridge/turn/begin', json={'session_id': sid, 'apply_mode': True})
+            assert 'approves your plan' not in _rename_text(client)
+
+            assert client.post('/claude-bridge/turn/plan-entered', json={'session_id': sid}).json() == {'ok': True}
+            assert state.get_session(sid).worker_apply_mode is False
+            assert 'approves your plan' in _rename_text(client)
+
+            client.post('/claude-bridge/turn/plan-approved', json={'session_id': sid})
+            assert 'approves your plan' not in _rename_text(client)
+
+            # The next turn starts outside plan mode again.
+            client.post('/claude-bridge/turn/plan-entered', json={'session_id': sid})
+            client.post('/claude-bridge/turn/end', json={'session_id': sid, 'failed': True})
+            client.post('/claude-bridge/turn/begin', json={'session_id': sid, 'apply_mode': True})
+            assert 'approves your plan' not in _rename_text(client)
+    finally:
+        claude_bridge._plan_approved_sessions.discard(sid)
+        claude_bridge._plan_entered_sessions.discard(sid)
+        state.sessions.pop(sid, None)
+
+
+def test_mcp_plan_research_sub_agents_may_read_terminals(monkeypatch) -> None:
+    monkeypatch.setenv('VALKADE_SIDECAR_AUTH_OPTIONAL', '1')
+    monkeypatch.delenv('VALKADE_SIDECAR_TOKEN', raising=False)
+    monkeypatch.delenv('CLARA_SIDECAR_TOKEN', raising=False)
+    base = {'X-Valkade-Apply-Mode': '0', 'X-Valkade-Subagent': '1', 'X-Valkade-Allowed-Tool-Groups': 'read,commands'}
+    with TestClient(app) as client:
+        plain = client.post('/claude-bridge/mcp', headers=base, json=_rpc('tools/list'))
+        assert 'check_user_terminals' not in {t['name'] for t in plain.json()['result']['tools']}
+        research = client.post(
+            '/claude-bridge/mcp',
+            headers={**base, 'X-Valkade-Plan-Research': '1'},
+            json=_rpc('tools/list'),
+        )
+        assert 'check_user_terminals' in {t['name'] for t in research.json()['result']['tools']}

@@ -1,4 +1,4 @@
-import { parseAgentStreamPayload } from '../../../shared';
+import { parseAgentStreamPayload, type ParsedAgentStreamPayload } from '../../../shared';
 import {
   abortAllClaudeCliSubagents,
   abortClaudeCliSubagent,
@@ -122,6 +122,14 @@ export function startSubagentEventPump(): void {
   // they go to the renderer that runs its parent's turns.
   relay = createSubagentRelay(conversationRenderer);
   void pumpLoop(pumpAbort.signal, relay);
+}
+
+/**
+ * Route sub-agent events that do not come from Python (Claude Code's own `Agent` sub-agents) through
+ * the same relay, so they get a sub-agent conversation like ValkAde's. False when the pump is off.
+ */
+export function relaySubagentPayload(parsed: ParsedAgentStreamPayload): boolean {
+  return relay?.handle(parsed) ?? false;
 }
 
 /** Sub-agents still running; they outlive the chat turn that started them. */

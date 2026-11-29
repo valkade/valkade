@@ -16,6 +16,53 @@
   margin-bottom: 0.35rem;
 }
 
+.composer-queued {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-width: 0;
+  padding: 0.15rem 0.35rem;
+  margin-bottom: 0.2rem;
+  border-left: 2px solid var(--t-primary);
+  background: color-mix(in srgb, var(--t-primary) 8%, transparent);
+  font-size: 0.72rem;
+}
+
+.composer-queued__label {
+  flex-shrink: 0;
+  font-weight: 600;
+  color: var(--t-primary);
+}
+
+.composer-queued__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--t-fg);
+}
+
+.composer-queued__note {
+  flex-shrink: 0;
+  color: var(--t-text-muted);
+}
+
+.composer-queued__cancel {
+  flex-shrink: 0;
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--t-secondary);
+  cursor: pointer;
+}
+
+.composer-queued__cancel:hover,
+.composer-queued__cancel:focus-visible {
+  text-decoration: underline;
+}
+
 .talk-status {
   display: flex;
   align-items: center;

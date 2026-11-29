@@ -1,24 +1,9 @@
 import type { PlannerProgress } from '@shared/index';
 
-/** The plan-mode pipeline as the panel's stage strip shows it. */
-export type PlanStageKey = 'discover' | 'plan' | 'review' | 'run';
-export type PlanStageState = 'done' | 'current' | 'todo' | 'failed' | 'stopped';
-
-export interface PlanStage {
-  key: PlanStageKey;
-  label: string;
-  state: PlanStageState;
-}
-
-const STAGES: ReadonlyArray<{ key: PlanStageKey; label: string }> = [
-  { key: 'discover', label: 'Discover' },
-  { key: 'plan', label: 'Plan' },
-  { key: 'review', label: 'Review' },
-  { key: 'run', label: 'Run' },
-];
-
 export interface PlanStatusInput {
   phase: PlannerProgress['phase'];
+  /** `tasks`: a Claude Code task checklist (a finished turn is not "stopped"). */
+  kind?: PlannerProgress['kind'];
   planReady: boolean;
   /** The turn is still streaming (a finished turn left in a non-terminal phase was stopped). */
   live: boolean;
@@ -29,41 +14,16 @@ export interface PlanStatusInput {
   totalSteps: number;
 }
 
-/** Stage the run is in: questions belong to Plan (the draft exists but is not final yet). */
-export function planStageIndex(input: Pick<PlanStatusInput, 'phase' | 'planReady' | 'questionPending'>): number {
-  switch (input.phase) {
-    case 'discovery':
-      return 0;
-    case 'planning':
-      return input.planReady && !input.questionPending ? 2 : 1;
-    case 'executing':
-    case 'error':
-      return 3;
-    case 'complete':
-      return STAGES.length;
-    default:
-      return 0;
-  }
-}
-
 /** True when a finished turn never reached a terminal phase (stopped, cancelled, or paused to clarify). */
-export function planStopped(input: Pick<PlanStatusInput, 'phase' | 'live'>): boolean {
-  return !input.live && input.phase !== 'complete' && input.phase !== 'error';
-}
-
-export function planStages(input: PlanStatusInput): PlanStage[] {
-  const at = planStageIndex(input);
-  const stopped = planStopped(input);
-  return STAGES.map((s, i) => {
-    let state: PlanStageState = i < at ? 'done' : i === at ? 'current' : 'todo';
-    if (i === at && input.phase === 'error') state = 'failed';
-    if (i === at && stopped) state = 'stopped';
-    return { ...s, state };
-  });
+export function planStopped(input: Pick<PlanStatusInput, 'phase' | 'live' | 'kind'>): boolean {
+  return input.kind !== 'tasks' && !input.live && input.phase !== 'complete' && input.phase !== 'error';
 }
 
 /** One-line "what is happening now" for the panel header. */
 export function planStatusText(input: PlanStatusInput): string {
+  if (input.kind === 'tasks') {
+    return taskChecklistStatusText(input);
+  }
   if (planStopped(input)) {
     return 'Stopped';
   }
@@ -88,4 +48,19 @@ export function planStatusText(input: PlanStatusInput): string {
     default:
       return '';
   }
+}
+
+/** Header for a Claude Code task checklist: how far along the list is, live or after the turn. */
+function taskChecklistStatusText(input: PlanStatusInput): string {
+  const { completeCount: done, totalSteps: total } = input;
+  if (input.phase === 'error') {
+    return total > 0 ? `Failed · ${done} of ${total} done` : 'Failed';
+  }
+  if (total > 0 && done === total) {
+    return total === 1 ? 'Done · 1 task' : `Done · ${total} tasks`;
+  }
+  if (input.live) {
+    return total > 0 ? `Working · ${done} of ${total} done` : 'Working';
+  }
+  return total > 0 ? `${done} of ${total} done` : '';
 }

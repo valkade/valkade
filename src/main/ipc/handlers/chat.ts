@@ -2,11 +2,13 @@ import { ipcMain } from 'electron';
 import { findLlmModelLocation, normalizeConversationComposer, type LlmStatusPayload, type TurnEditedFile } from '../../../shared';
 import { loadConfig } from '../../config/load-save';
 import {
+  claudeCliApprovalConversation,
   hasPendingClaudeCliApproval,
   hasPendingClaudeCliQuestion,
   resolveClaudeCliApproval,
   resolveClaudeCliQuestion,
   runClaudeCliChatTurn,
+  setClaudeCliLiveAutoApply,
 } from '../../claude-cli-runner';
 import { pythonControlFetch, pythonLongFetch, pythonSsePost } from '../../python/http-client';
 import { ensurePythonReady } from '../../python/server';
@@ -24,6 +26,7 @@ import { finalizeTurnEdits } from '../../turn-edits';
 import type { ParsedAgentStreamPayload } from '../../../shared';
 import { dispatchParsedPayload, parseStreamPayload, type RendererSend } from './chat-stream-payload';
 import { rememberConversationRenderer } from './conversation-renderers';
+import { relaySubagentPayload } from './subagent-events';
 import {
   abortChatStream,
   beginChatStream,
@@ -365,6 +368,9 @@ export function registerChatIpc(): void {
             composerMode,
             allowWebAccess: appConfig.workspaceTools?.allowWebAccess === true,
             subagentsEnabled,
+            relaySubagent: (payload) => {
+              relaySubagentPayload(payload);
+            },
             workspaceId: turn.workspaceId,
             workspaceRoot,
             workspaceNotes: notes,
@@ -508,8 +514,23 @@ export function registerChatIpc(): void {
         acceptCommandAction &&
         hasPendingClaudeCliApproval(conversationId, acceptCommandRequestId)
       ) {
+        // A Claude Code sub-agent's card answers under the sub-agent; it waits on the main turn.
+        const owner = claudeCliApprovalConversation(acceptCommandRequestId);
         const ok = resolveClaudeCliApproval(conversationId, acceptCommandRequestId, acceptCommandAction, note ?? '');
         forgetWaitingCard(conversationId, acceptCommandRequestId);
+        if (owner && owner !== conversationId) {
+          forgetWaitingCard(owner, acceptCommandRequestId);
+        }
+        return { ok, batchComplete: true };
+      }
+      // Claude Code `ExitPlanMode` approvals wait in the CLI runner, not in Python.
+      if (
+        planConfirmRequestId &&
+        planConfirmAction &&
+        hasPendingClaudeCliApproval(conversationId, planConfirmRequestId)
+      ) {
+        const ok = resolveClaudeCliApproval(conversationId, planConfirmRequestId, planConfirmAction, note ?? '');
+        forgetWaitingCard(conversationId, planConfirmRequestId);
         return { ok, batchComplete: true };
       }
       try {
@@ -593,7 +614,7 @@ export function registerChatIpc(): void {
       conversationId: string,
       action: 'submit' | 'cancel',
       requestId: string,
-      answers: { questionId: string; optionId?: string; otherText?: string }[] = [],
+      answers: { questionId: string; optionId?: string; optionIds?: string[]; otherText?: string }[] = [],
     ) => {
       try {
         assertTrustedMainRendererOrThrow(event);
@@ -699,6 +720,8 @@ export function registerChatIpc(): void {
     } catch {
       return { ok: false, error: 'Untrusted IPC sender' };
     }
+    // A Claude Code plan approved mid-turn runs with Auto Run as it is now.
+    setClaudeCliLiveAutoApply(conversationId, !!autoApplyMode);
     try {
       await ensurePythonReady();
       const res = await pythonControlFetch('/session/auto-apply', {

@@ -67,6 +67,14 @@ export type ParsedAgentStreamPayload =
   | { type: 'build_plan_chunk'; buildPlanChunk: BuildPlanChunkPayload }
   | { type: 'build_plan_stream_end'; buildPlanStreamEnd: BuildPlanStreamEndPayload }
   | { type: 'plan_confirm'; planConfirm: PlanConfirmPayload }
+  | {
+      /**
+       * Claude Code turns: the reply is done but the turn stays open for Claude Code's own background
+       * agents (`waiting`), or they finished (`!waiting`). A message sent meanwhile waits for the turn.
+       */
+      type: 'background_wait';
+      waiting: boolean;
+    }
   | { type: 'agent_question'; agentQuestion: AgentQuestionPayload }
   | { type: 'theme_proposal'; themeProposal: ThemeProposalPayload }
   | {
@@ -124,6 +132,8 @@ export type ParsedAgentStreamPayload =
       thinkingMode?: string;
       applyMode: boolean;
       autoApplyMode: boolean;
+      /** Spawned while the main agent was in Plan mode, before its plan was approved (research only). */
+      planResearch?: boolean;
       workspaceRoot?: string;
       workspaceId?: string;
       role?: {
@@ -203,6 +213,7 @@ type RawAgentStreamPayload = {
   thinking_mode?: unknown;
   apply_mode?: unknown;
   auto_apply_mode?: unknown;
+  plan_research?: unknown;
   workspace_root?: unknown;
   workspace_id?: unknown;
   role?: unknown;
@@ -398,6 +409,7 @@ export function parseAgentStreamValue(value: unknown): ParsedAgentStreamPayload 
           ...(thinkingMode ? { thinkingMode } : {}),
           applyMode: parsed.apply_mode === true,
           autoApplyMode: parsed.auto_apply_mode === true,
+          ...(parsed.plan_research === true ? { planResearch: true } : {}),
           ...(workspaceRoot ? { workspaceRoot } : {}),
           ...(workspaceId ? { workspaceId } : {}),
           role,

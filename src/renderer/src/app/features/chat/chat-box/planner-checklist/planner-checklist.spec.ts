@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { planStageIndex, planStages, planStatusText, type PlanStatusInput } from './planner-checklist-labels';
+import { planStatusText, type PlanStatusInput } from './planner-checklist-labels';
 
 const base: PlanStatusInput = {
   phase: 'discovery',
@@ -10,39 +10,6 @@ const base: PlanStatusInput = {
   completeCount: 0,
   totalSteps: 0,
 };
-
-describe('planStageIndex', () => {
-  it('walks discover → plan → review → run', () => {
-    expect(planStageIndex({ ...base, phase: 'discovery' })).toBe(0);
-    expect(planStageIndex({ ...base, phase: 'planning', planReady: false })).toBe(1);
-    expect(planStageIndex({ ...base, phase: 'planning', planReady: true })).toBe(2);
-    expect(planStageIndex({ ...base, phase: 'executing' })).toBe(3);
-    expect(planStageIndex({ ...base, phase: 'complete' })).toBe(4);
-  });
-
-  it('keeps clarifying questions in the Plan stage', () => {
-    expect(planStageIndex({ ...base, phase: 'planning', planReady: true, questionPending: true })).toBe(1);
-  });
-});
-
-describe('planStages', () => {
-  it('marks earlier stages done and the active one current', () => {
-    const states = planStages({ ...base, phase: 'planning', planReady: true }).map((s) => s.state);
-    expect(states).toEqual(['done', 'done', 'current', 'todo']);
-  });
-
-  it('marks every stage done once complete', () => {
-    expect(planStages({ ...base, phase: 'complete' }).every((s) => s.state === 'done')).toBe(true);
-  });
-
-  it('marks the run stage failed on error', () => {
-    expect(planStages({ ...base, phase: 'error' })[3].state).toBe('failed');
-  });
-
-  it('marks the active stage stopped when a finished turn never reached a terminal phase', () => {
-    expect(planStages({ ...base, phase: 'planning', planReady: true, live: false })[2].state).toBe('stopped');
-  });
-});
 
 describe('planStatusText', () => {
   it('describes each phase', () => {
@@ -63,5 +30,18 @@ describe('planStatusText', () => {
 
   it('reports a stopped plan on a finished turn', () => {
     expect(planStatusText({ ...base, phase: 'planning', live: false })).toBe('Stopped');
+  });
+});
+
+describe('Claude Code task checklists', () => {
+  const tasks: PlanStatusInput = { ...base, kind: 'tasks', phase: 'executing', totalSteps: 3 };
+
+  it('report progress live and after the turn, never "Stopped"', () => {
+    expect(planStatusText({ ...tasks, completeCount: 1 })).toBe('Working · 1 of 3 done');
+    expect(planStatusText({ ...tasks, completeCount: 1, live: false })).toBe('1 of 3 done');
+    expect(planStatusText({ ...tasks, completeCount: 3, live: false })).toBe('Done · 3 tasks');
+    expect(planStatusText({ ...tasks, phase: 'complete', completeCount: 1, totalSteps: 1 })).toBe('Done · 1 task');
+    expect(planStatusText({ ...tasks, phase: 'error', completeCount: 2 })).toBe('Failed · 2 of 3 done');
+    expect(planStatusText({ ...tasks, totalSteps: 0, completeCount: 0 })).toBe('Working');
   });
 });

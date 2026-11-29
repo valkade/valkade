@@ -34,6 +34,12 @@ export interface PlanConfirmPayload {
   buildPlanPath?: string;
   /** Build plan id linked to the preview tab and cancel API. */
   planId?: string;
+  /** Whole plan as markdown (Claude Code `ExitPlanMode`), shown instead of the structured sections. */
+  markdown?: string;
+  /** Absolute path of a Claude Code plan file (`~/.claude/plans/…`), opened as a read-only preview tab. */
+  planFilePath?: string;
+  /** When set, the card has a box for what to change; its text goes back with "keep planning". */
+  feedbackPlaceholder?: string;
 }
 
 const PLAN_FILE_OPS = new Set<PlanFileOperation>(['create', 'modify', 'delete']);

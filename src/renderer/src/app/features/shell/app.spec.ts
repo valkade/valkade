@@ -5,6 +5,7 @@ import { NgxSpinnerModule } from 'ngx-spinner';
 import { afterAll, beforeAll, describe, it, expect, beforeEach, vi, type Mock, type MockInstance } from 'vitest';
 import { lucideAppProviders } from '../../lucide-setup';
 import { App } from './app';
+import { ConversationSessionService } from './conversation-session.service';
 import { WorkspaceMonacoComponent } from '../workspace/workspace-monaco/workspace-monaco';
 import { WorkspaceMonacoModelStore } from '../workspace/workspace-monaco/workspace-monaco-model-store';
 import {
@@ -38,6 +39,10 @@ interface StubRefs {
   statusHandler: ((_event: unknown, conversationId: string, status: unknown) => void) | null;
   /** Captured `onConfigUpdated` callback so tests can simulate a main-process broadcast. */
   configUpdatedHandler: ((event: unknown, config: unknown) => void) | null;
+  /** Captured `onMessageDone` callback so tests can end a turn. */
+  messageDoneHandler: ((event: unknown, conversationId: string, outcome: string, editedFiles: unknown[], userMessageId: string) => void) | null;
+  sendMessage: Mock;
+  abortMessage: Mock;
   saveConversation: Mock;
   saveConfig: Mock;
   setConfirmMove: Mock;
@@ -57,6 +62,9 @@ function stubElectronApi(
     contextCompressedHandler: null,
     statusHandler: null,
     configUpdatedHandler: null,
+    messageDoneHandler: null,
+    sendMessage: vi.fn(),
+    abortMessage: vi.fn(async () => ({ ok: true })),
     saveConversation: vi.fn(async () => noop()),
     saveConfig: vi.fn(async (c: unknown) => c),
     setConfirmMove: vi.fn(async (enabled: boolean) => ({ ...defaultConfig, confirmMove: enabled !== false })),
@@ -165,7 +173,11 @@ function stubElectronApi(
     onMessageToolReadChunk: noop,
     onMessageClearPrimaryStream: noop,
     onMessagePromotePrimaryToNudge: noop,
-    onMessageDone: noop,
+    onMessageDone: (cb: NonNullable<StubRefs['messageDoneHandler']>) => {
+      refs.messageDoneHandler = cb;
+    },
+    sendMessage: (...args: unknown[]) => refs.sendMessage(...args),
+    abortMessage: (conversationId: string) => refs.abortMessage(conversationId),
     onMessageTokenUsage: (cb: (_event: unknown, conversationId: string, usage: unknown) => void) => {
       refs.tokenUsageHandler = cb;
     },
@@ -467,6 +479,47 @@ describe('App', () => {
       expect(host.querySelector('.chat-hub__body-wrap--loading')).toBeNull();
       expect(host.querySelector('.chat-hub__loading-overlay')).toBeNull();
       expect(host.querySelector('.chat-hub__body')?.hasAttribute('inert')).toBe(false);
+    });
+  });
+
+  describe('sending while Claude Code background agents hold the turn open', () => {
+    it('queues the message instead of interrupting, and sends it when the turn ends', async () => {
+      const fixture = TestBed.createComponent(App);
+      await fixture.whenStable();
+      const app = fixture.componentInstance;
+      const session = TestBed.inject(ConversationSessionService);
+      session.activeConversationId.set('bg-conv');
+      session.addPending('bg-conv');
+      session.backgroundWaitingIds.set(new Set(['bg-conv']));
+
+      await app.onComposerMessageSent('Also add tests');
+      expect(session.queuedMessages().get('bg-conv')?.text).toBe('Also add tests');
+      expect(refs.abortMessage).not.toHaveBeenCalled();
+      expect(refs.sendMessage).not.toHaveBeenCalled();
+      expect(session.drainingConversationIds().has('bg-conv')).toBe(false);
+
+      const send = vi.spyOn(app, 'onMessageSent').mockResolvedValue();
+      refs.messageDoneHandler!({}, 'bg-conv', 'completed', [], '');
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(send).toHaveBeenCalledWith('Also add tests', { attachments: [] });
+      expect(session.queuedMessages().has('bg-conv')).toBe(false);
+    });
+
+    it('puts the queued message back in the composer when the user stops the turn', async () => {
+      const fixture = TestBed.createComponent(App);
+      await fixture.whenStable();
+      const app = fixture.componentInstance as unknown as { composerDraft: () => string; onComposerMessageSent(t: string): Promise<void> };
+      const session = TestBed.inject(ConversationSessionService);
+      session.activeConversationId.set('bg-conv');
+      session.addPending('bg-conv');
+      session.backgroundWaitingIds.set(new Set(['bg-conv']));
+      await app.onComposerMessageSent('Also add tests');
+
+      refs.messageDoneHandler!({}, 'bg-conv', 'aborted', [], '');
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(app.composerDraft()).toBe('Also add tests');
+      expect(session.queuedMessages().has('bg-conv')).toBe(false);
+      expect(refs.sendMessage).not.toHaveBeenCalled();
     });
   });
 
