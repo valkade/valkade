@@ -81,13 +81,14 @@
   top: 0;
   left: 0;
   height: 100%;
-  background: color-mix(in srgb, var(--t-fg, #fff) 14%, transparent);
+  background: var(--t-scrollbar-thumb);
+  border-radius: var(--t-scrollbar-radius);
   cursor: pointer;
   touch-action: none;
 }
 
 .chat-area__tab-strip-overlay-thumb:hover {
-  background: color-mix(in srgb, var(--t-fg, #fff) 26%, transparent);
+  background: var(--t-scrollbar-thumb-hover);
 }
 
 .chat-main-tab {

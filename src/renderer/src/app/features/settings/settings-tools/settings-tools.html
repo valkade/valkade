@@ -281,6 +281,20 @@
         @if (s.activeSubTabId('tools') === 'limits') {
           <div class='form-section'>
             <div class='form-grid'>
+              <div class='field field--hint'>
+                <label class='toggle-row'>
+                  <input
+                    type='checkbox'
+                    [ngModel]='s.enforceToolLimits()'
+                    (ngModelChange)='s.onEnforceToolLimitsChange($event)'
+                  />
+                  <span>Limit reads and searches</span>
+                </label>
+                <p class='settings-field-hint'>
+                  Off by default: each read returns up to 2000 lines and each search up to 200 matches. Applies to
+                  ValkAde's built-in agent tools, not CLI providers.
+                </p>
+              </div>
               <label class='field'>
                 <span>Max lines per read</span>
                 <input
@@ -288,6 +302,7 @@
                   min='50'
                   max='2000'
                   step='50'
+                  [disabled]='!s.enforceToolLimits()'
                   [ngModel]='s.maxFileReadLines()'
                   (ngModelChange)='s.onMaxFileReadLinesChange($event)'
                 />
@@ -299,6 +314,7 @@
                   min='1'
                   max='200'
                   step='1'
+                  [disabled]='!s.enforceToolLimits()'
                   [ngModel]='s.maxSearchResults()'
                   (ngModelChange)='s.onMaxSearchResultsChange($event)'
                 />

@@ -11,6 +11,7 @@ import {
   THEME_TOKENS_STYLE_ID,
   applyBuiltInThemeSync,
   createDomColorResolver,
+  parsePxLength,
   readCachedThemeMode,
   rendererThemeAssetUrl,
   writeCachedThemeMode,
@@ -94,6 +95,17 @@ describe('theme-dom', () => {
     writeCachedThemeMode(storage, 'dark');
     expect(store.get(THEME_MODE_STORAGE_KEY)).toBe('dark');
     expect(readCachedThemeMode(storage)).toBe('dark');
+  });
+
+  it('parsePxLength rounds and clamps computed px lengths and falls back on anything else', () => {
+    expect(parsePxLength('10px', 8)).toBe(10);
+    expect(parsePxLength(' 9.6px ', 8)).toBe(10);
+    expect(parsePxLength('1px', 8)).toBe(4);
+    expect(parsePxLength('200px', 8)).toBe(32);
+    expect(parsePxLength('0px', 8)).toBe(8);
+    expect(parsePxLength('-3px', 8)).toBe(8);
+    expect(parsePxLength('auto', 8)).toBe(8);
+    expect(parsePxLength('', 8)).toBe(8);
   });
 });
 

@@ -18,9 +18,13 @@ import {
   browserModeStorage,
   createDomColorResolver,
   readCachedThemeMode,
+  readCssLengthPx,
   rendererThemeAssetUrl,
   writeCachedThemeMode,
 } from './theme-dom';
+
+/** Matches the built-in `--t-scrollbar-size`; used until the first apply and when it cannot be read. */
+const DEFAULT_SCROLLBAR_SIZE_PX = 10;
 
 /**
  * Applies the active (or previewed) theme document to this window's `document`.
@@ -74,6 +78,8 @@ export class ThemeEngineService {
   readonly revision = signal(0);
   /** Monaco palette for the applied theme (derived after tokens hit the DOM). */
   readonly monacoTheme = signal<ThemeMonacoDefinition | null>(null);
+  /** `--t-scrollbar-size` in pixels, for surfaces that size scrollbars in JS (Monaco). */
+  readonly scrollbarSizePx = signal(DEFAULT_SCROLLBAR_SIZE_PX);
 
   private readonly colorResolver = createDomColorResolver(document);
 
@@ -91,6 +97,7 @@ export class ThemeEngineService {
             transparentBackground: monacoHasBackground,
           }),
         );
+        this.scrollbarSizePx.set(readCssLengthPx(document, 'var(--t-scrollbar-size)', DEFAULT_SCROLLBAR_SIZE_PX));
         // Only a real (non-preview) apply moves the fallback so a cancelled preview cannot
         // leave the next start in the wrong mode.
         if (!this.preview()) {

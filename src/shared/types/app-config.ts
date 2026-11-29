@@ -671,6 +671,11 @@ export interface WorkspaceToolsConfig {
   maxFileReadLines: number;
   /** Cap on matches returned from `search_workspace`. */
   maxSearchResults: number;
+  /**
+   * When true, `maxFileReadLines` / `maxSearchResults` apply; when false the tools use their hard ceilings
+   * (2000 lines, 200 matches). Default false. Optional on disk until migrated.
+   */
+  enforceToolLimits?: boolean;
   /** Default Python codec when tools omit `encoding` (e.g. utf-8, cp1252). */
   defaultWorkspaceEncoding: string;
   /** Default newline mode for edit writes when tools omit `newline`. */

@@ -59,6 +59,14 @@ export const VALKADE_DARK_CADMIUM_ORANGE_THEME: ValkAdeThemeDocument = {
     '--t-glow-soft': 'transparent',
     '--t-elev-shadow': '0 10px 28px color-mix(in srgb, var(--t-edge-darkest) 55%, transparent)',
 
+    // Scrollbars
+    '--t-scrollbar-track': 'transparent',
+    '--t-scrollbar-thumb': 'color-mix(in srgb, var(--t-fg) 20%, transparent)',
+    '--t-scrollbar-thumb-hover': 'color-mix(in srgb, var(--t-fg) 34%, transparent)',
+    '--t-scrollbar-thumb-active': 'color-mix(in srgb, var(--t-secondary) 70%, transparent)',
+    '--t-scrollbar-size': '10px',
+    '--t-scrollbar-radius': '999px',
+
     // Chat bubbles — your words in cool teal, ValkAde's in warm charcoal
     '--t-user-bg': '#16232a',
     '--t-user-fg': '#eef6f7',

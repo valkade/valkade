@@ -49,7 +49,7 @@ import {
   summarizeMonacoLineChanges,
   type MonacoDiffSummary,
 } from './workspace-monaco-diff-utils';
-import { monacoWorkspaceSettingsToEditorOptions } from './workspace-monaco-editor-options';
+import { monacoScrollbarOptions, monacoWorkspaceSettingsToEditorOptions } from './workspace-monaco-editor-options';
 import { registerGodotLanguages } from './workspace-monaco-godot-languages';
 import type { WorkspaceMonacoLspNavigatePayload } from './workspace-monaco-lsp';
 import { renderMarkdownDoc } from './markdown-doc-renderer';
@@ -363,6 +363,18 @@ export class WorkspaceMonacoComponent {
         defineMonacoAppTheme(monacoApi, def);
         const { settings } = normalizeMonacoWorkspaceEditorSettings(cfg == null ? undefined : cfg);
         monacoApi.editor.setTheme(this.monacoThemeName(settings));
+      });
+    });
+
+    // Theme `--t-scrollbar-size` → Monaco scrollbar sizes (Monaco sizes its scrollbars in JS).
+    effect(() => {
+      const scrollbar = monacoScrollbarOptions(this.themeEngine.scrollbarSizePx());
+      if (!this.editorReady()) {
+        return;
+      }
+      untracked(() => {
+        this.editor?.updateOptions(scrollbar);
+        this.diffEditor?.updateOptions(scrollbar);
       });
     });
 
@@ -1366,6 +1378,7 @@ export class WorkspaceMonacoComponent {
     }
     const editorOptions = {
       ...mapped,
+      ...monacoScrollbarOptions(this.themeEngine.scrollbarSizePx()),
       theme: this.monacoThemeName(settings),
       automaticLayout: true,
       'semanticHighlighting.enabled': true,
@@ -1825,6 +1838,7 @@ export class WorkspaceMonacoComponent {
       this.diffNeedsInitialReveal = true;
       this.diffEditor = monacoApi.editor.createDiffEditor(host, {
         ...mapped,
+        ...monacoScrollbarOptions(this.themeEngine.scrollbarSizePx()),
         theme: this.monacoThemeName(settings),
         automaticLayout: true,
         readOnly: true,

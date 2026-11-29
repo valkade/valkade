@@ -154,3 +154,43 @@ export function createDomColorResolver(doc: Document): ThemeColorResolver {
     }
   };
 }
+
+const PX_LENGTH_MIN = 4;
+const PX_LENGTH_MAX = 32;
+
+/** Whole pixels from a computed `NNpx` length, clamped to 4–32; anything else gives `fallback`. */
+export function parsePxLength(value: string, fallback: number): number {
+  const match = /^\s*(-?\d*\.?\d+)px\s*$/.exec(value);
+  const px = match ? Number(match[1]) : NaN;
+  if (!Number.isFinite(px) || px <= 0) {
+    return fallback;
+  }
+  return Math.min(PX_LENGTH_MAX, Math.max(PX_LENGTH_MIN, Math.round(px)));
+}
+
+/**
+ * Pixel value of a CSS length expression (e.g. `var(--t-scrollbar-size)`) through the live
+ * cascade, so `calc()` / `em` / token references resolve the way the stylesheet sees them.
+ */
+export function readCssLengthPx(doc: Document, expr: string, fallback: number): number {
+  const body = doc.body;
+  if (!body) {
+    return fallback;
+  }
+  const probe = doc.createElement('span');
+  probe.setAttribute('aria-hidden', 'true');
+  probe.style.position = 'absolute';
+  probe.style.visibility = 'hidden';
+  probe.style.pointerEvents = 'none';
+  probe.style.display = 'block';
+  probe.style.height = '0';
+  probe.style.width = expr;
+  body.appendChild(probe);
+  try {
+    return parsePxLength(doc.defaultView?.getComputedStyle(probe).width ?? '', fallback);
+  } catch {
+    return fallback;
+  } finally {
+    probe.remove();
+  }
+}

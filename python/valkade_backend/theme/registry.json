@@ -3385,6 +3385,9 @@
         "--t-hljs-string",
         "--t-hover-bg",
         "--t-primary",
+        "--t-scrollbar-radius",
+        "--t-scrollbar-thumb",
+        "--t-scrollbar-thumb-hover",
         "--t-text-muted",
         "--t-warn"
       ],
@@ -4195,6 +4198,9 @@
         "--t-hljs-string",
         "--t-hover-bg",
         "--t-primary",
+        "--t-scrollbar-radius",
+        "--t-scrollbar-thumb",
+        "--t-scrollbar-thumb-hover",
         "--t-text-muted",
         "--t-warn"
       ],
@@ -4921,6 +4927,42 @@
       "label": "Elevation shadow",
       "category": "interaction",
       "kind": "shadow"
+    },
+    {
+      "name": "--t-scrollbar-track",
+      "label": "Track",
+      "category": "scrollbars",
+      "kind": "color"
+    },
+    {
+      "name": "--t-scrollbar-thumb",
+      "label": "Thumb",
+      "category": "scrollbars",
+      "kind": "color"
+    },
+    {
+      "name": "--t-scrollbar-thumb-hover",
+      "label": "Thumb (hover)",
+      "category": "scrollbars",
+      "kind": "color"
+    },
+    {
+      "name": "--t-scrollbar-thumb-active",
+      "label": "Thumb (dragging)",
+      "category": "scrollbars",
+      "kind": "color"
+    },
+    {
+      "name": "--t-scrollbar-size",
+      "label": "Size",
+      "category": "scrollbars",
+      "kind": "length"
+    },
+    {
+      "name": "--t-scrollbar-radius",
+      "label": "Thumb radius",
+      "category": "scrollbars",
+      "kind": "length"
     },
     {
       "name": "--t-user-bg",

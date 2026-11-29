@@ -384,20 +384,38 @@ app-shell > router-outlet + * {
   color: var(--t-primary);
 }
 
+/* Scrollbars: rounded thumb inset from the track, styled by the `--t-scrollbar-*` tokens. */
 ::-webkit-scrollbar {
-  width: 6px;
+  width: var(--t-scrollbar-size);
+  height: var(--t-scrollbar-size);
 }
 
-::-webkit-scrollbar-track {
-  background: var(--t-bg);
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background: var(--t-scrollbar-track);
 }
 
 ::-webkit-scrollbar-thumb {
-  background: var(--t-border);
+  background-color: var(--t-scrollbar-thumb);
+  background-clip: padding-box;
+  border: 2px solid transparent;
+  border-radius: var(--t-scrollbar-radius);
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--t-secondary);
+  background-color: var(--t-scrollbar-thumb-hover);
+}
+
+::-webkit-scrollbar-thumb:active {
+  background-color: var(--t-scrollbar-thumb-active);
+}
+
+/* Monaco draws its own sliders (colors come from the derived Monaco theme); match the shape. */
+.monaco-scrollable-element > .scrollbar > .slider {
+  box-sizing: border-box;
+  background-clip: padding-box;
+  border: 2px solid transparent;
+  border-radius: var(--t-scrollbar-radius);
 }
 
 .code-block-wrapper {

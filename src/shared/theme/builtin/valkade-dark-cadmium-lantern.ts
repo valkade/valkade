@@ -63,6 +63,14 @@ export const VALKADE_DARK_CADMIUM_LANTERN_THEME: ValkAdeThemeDocument = {
     '--t-glow-soft': 'rgba(43, 255, 136, 0.22)',
     '--t-elev-shadow': '0 10px 30px rgba(0, 0, 0, 0.6), 0 0 22px rgba(43, 255, 136, 0.08)',
 
+    // Scrollbars
+    '--t-scrollbar-track': 'transparent',
+    '--t-scrollbar-thumb': 'color-mix(in srgb, var(--t-fg) 20%, transparent)',
+    '--t-scrollbar-thumb-hover': 'color-mix(in srgb, var(--t-fg) 34%, transparent)',
+    '--t-scrollbar-thumb-active': 'color-mix(in srgb, var(--t-secondary) 70%, transparent)',
+    '--t-scrollbar-size': '10px',
+    '--t-scrollbar-radius': '999px',
+
     // Chat bubbles — your words in cadmium, ValkAde's in emerald
     '--t-user-bg': '#161a0c',
     '--t-user-fg': '#fbf6dc',

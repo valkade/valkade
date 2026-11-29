@@ -72,6 +72,7 @@ def test_runtime_config_updates_imported_runtime_config_references() -> None:
 
             assert state.runtime_config.tools.allow_staging_overlay_commands is True
             assert state.runtime_config.tools.expose_all_workspace_files is True
+            assert state.runtime_config.tools.enforce_tool_limits is False
             assert messages.runtime_config.tools.allow_staging_overlay_commands is True
             assert model_tuning.runtime_config.tools.allow_staging_overlay_commands is True
 

@@ -372,14 +372,6 @@ app-chat-box .assistant-md .capture-image-placeholder__caption {
   tab-size: 4;
 }
 
-.assistant-bubble pre code::-webkit-scrollbar {
-  height: 4px;
-}
-
-.assistant-bubble pre code::-webkit-scrollbar-thumb {
-  background: var(--t-border);
-}
-
 .assistant-bubble .hljs-keyword,
 .assistant-bubble .hljs-selector-tag,
 .assistant-bubble .hljs-built_in,

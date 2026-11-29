@@ -424,6 +424,7 @@ export class SettingsStore {
   readonly mcpEnabledCount = computed(() => this.mcpServers().filter((server) => server.enabled).length);
   readonly maxFileReadLines = signal(400);
   readonly maxSearchResults = signal(40);
+  readonly enforceToolLimits = signal(false);
   readonly defaultWorkspaceEncoding = signal('utf-8');
   readonly defaultWorkspaceNewline = signal<'lf' | 'crlf' | 'preserve'>('lf');
   readonly allowStagingOverlayCommands = signal(false);
@@ -1046,7 +1047,7 @@ export class SettingsStore {
           return this.editToolsMode() === 'strict' ? 'Strict' : 'Standard';
         }
         if (id === 'limits') {
-          return `${this.maxFileReadLines()} · ${this.maxSearchResults()}`;
+          return this.enforceToolLimits() ? `${this.maxFileReadLines()} · ${this.maxSearchResults()}` : 'Off';
         }
         if (id === 'compression') {
           return this.contextCompressionEnabled() ? 'On' : 'Off';
@@ -3270,6 +3271,9 @@ export class SettingsStore {
     if (changes.maxSearchResults !== undefined) {
       this.maxSearchResults.set(changes.maxSearchResults);
     }
+    if (changes.enforceToolLimits !== undefined) {
+      this.enforceToolLimits.set(!!changes.enforceToolLimits);
+    }
     if (changes.defaultWorkspaceEncoding !== undefined) {
       this.defaultWorkspaceEncoding.set(changes.defaultWorkspaceEncoding || 'utf-8');
     }
@@ -3346,6 +3350,11 @@ export class SettingsStore {
     }
     const clamped = Math.min(200, Math.max(1, n));
     this.maxSearchResults.set(clamped);
+    this.markSettingsDirty();
+  }
+
+  onEnforceToolLimitsChange(enabled: boolean): void {
+    this.enforceToolLimits.set(!!enabled);
     this.markSettingsDirty();
   }
 
@@ -3955,6 +3964,7 @@ export class SettingsStore {
         editToolsMode: this.editToolsMode(),
         maxFileReadLines: this.maxFileReadLines(),
         maxSearchResults: this.maxSearchResults(),
+        enforceToolLimits: this.enforceToolLimits(),
         defaultWorkspaceEncoding: this.defaultWorkspaceEncoding(),
         defaultWorkspaceNewline: this.defaultWorkspaceNewline(),
         allowStagingOverlayCommands: this.allowStagingOverlayCommands(),
@@ -4154,6 +4164,7 @@ export class SettingsStore {
     this.editToolsMode.set(wt.editToolsMode === 'strict' ? 'strict' : 'standard');
     this.maxFileReadLines.set(wt.maxFileReadLines);
     this.maxSearchResults.set(wt.maxSearchResults);
+    this.enforceToolLimits.set(!!(wt.enforceToolLimits ?? false));
     this.defaultWorkspaceEncoding.set(wt.defaultWorkspaceEncoding || 'utf-8');
     const nl = wt.defaultWorkspaceNewline;
     this.defaultWorkspaceNewline.set(

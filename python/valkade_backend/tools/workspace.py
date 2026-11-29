@@ -59,14 +59,22 @@ from valkade_backend.workspace.workspace_ignore import (
 )
 
 
+_MAX_FILE_READ_LINES_CEILING = 2000
+_MAX_SEARCH_RESULTS_CEILING = 200
+
+
 def _effective_max_file_read_lines() -> int:
+    if not runtime_config.tools.enforce_tool_limits:
+        return _MAX_FILE_READ_LINES_CEILING
     v = runtime_config.tools.max_file_read_lines
-    return max(50, min(int(v), 2000))
+    return max(50, min(int(v), _MAX_FILE_READ_LINES_CEILING))
 
 
 def _effective_max_search_results() -> int:
+    if not runtime_config.tools.enforce_tool_limits:
+        return _MAX_SEARCH_RESULTS_CEILING
     v = runtime_config.tools.max_search_results
-    return max(1, min(int(v), 200))
+    return max(1, min(int(v), _MAX_SEARCH_RESULTS_CEILING))
 
 
 # U+2502: separates line numbers from file text; distinct from ASCII "|" often used in code.
