@@ -47,12 +47,22 @@ export async function resolveClaudeCliPlanFile(absolutePath: string): Promise<st
   if (!isClaudeCliPlanFile(absolutePath)) {
     return null;
   }
+  let real: string;
   try {
-    const real = await fs.realpath(path.resolve(absolutePath.trim()));
-    return isClaudeCliPlanFile(real) ? real : null;
+    real = await fs.realpath(path.resolve(absolutePath.trim()));
   } catch {
     return null;
   }
+  // Compare real paths on both sides: a plans folder may be named through a symlink or a Windows
+  // short (8.3) name, and the file must still sit directly inside it once both are resolved.
+  const realParent = path.dirname(real);
+  for (const dir of [...defaultPlansDirs(), ...plansDirs]) {
+    const realDir = await fs.realpath(path.resolve(dir)).catch(() => null);
+    if (realDir && samePath(realDir, realParent)) {
+      return real;
+    }
+  }
+  return null;
 }
 
 /** Test hook: forget remembered plans folders. */

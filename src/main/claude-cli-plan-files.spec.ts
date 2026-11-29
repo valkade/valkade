@@ -36,4 +36,25 @@ describe('claude-cli-plan-files', () => {
     expect(await resolveClaudeCliPlanFile(plan)).toBe(await fs.realpath(plan));
     expect(await resolveClaudeCliPlanFile(path.join(dir, 'missing.md'))).toBeNull();
   });
+
+  it('accepts a plan reported through an aliased folder (junction, symlink, or Windows short name)', async () => {
+    const real = await fs.mkdtemp(path.join(tmpdir(), 'valkade-plans-real-'));
+    const alias = `${real}-alias`;
+    await fs.symlink(real, alias, 'junction');
+    try {
+      const plan = path.join(alias, 'aliased.md');
+      await fs.writeFile(plan, '# Plan\n', 'utf-8');
+      rememberClaudeCliPlanFile(plan);
+      expect(await resolveClaudeCliPlanFile(plan)).toBe(await fs.realpath(plan));
+
+      // Another folder's file is still refused, even next to the alias.
+      const outside = path.join(path.dirname(real), 'outside.md');
+      await fs.writeFile(outside, 'secret', 'utf-8');
+      expect(await resolveClaudeCliPlanFile(outside)).toBeNull();
+      await fs.rm(outside, { force: true });
+    } finally {
+      await fs.rm(alias, { recursive: true, force: true });
+      await fs.rm(real, { recursive: true, force: true });
+    }
+  });
 });
