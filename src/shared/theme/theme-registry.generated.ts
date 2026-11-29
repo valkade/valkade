@@ -179,7 +179,7 @@ export const THEME_GROUPS: readonly ThemeGroupDef[] = [
     description: "Monaco editor surface and markdown preview.",
     selector: "[data-theme-group=\"editor.monaco\"]",
     component: "app/features/workspace/workspace-monaco",
-    tokens: ["--t-bg-surface", "--t-border", "--t-border-subtle", "--t-code-bg", "--t-code-text", "--t-font-mono", "--t-heading", "--t-hover-bg", "--t-log-level-error", "--t-mono-font", "--t-panel-bg", "--t-primary", "--t-text", "--t-text-muted"],
+    tokens: ["--t-bg-surface", "--t-border", "--t-border-subtle", "--t-code-bg", "--t-code-text", "--t-danger", "--t-fg", "--t-font-mono", "--t-heading", "--t-hover-bg", "--t-log-level-error", "--t-mono-font", "--t-panel-bg", "--t-primary", "--t-success", "--t-text", "--t-text-muted"],
     supportsBackground: true,
     backgroundClear: [".monaco-editor", ".monaco-editor .margin", ".monaco-editor-background", ".monaco-editor .lines-content", ".monaco-editor .minimap", ".workspace-monaco-diff-toolbar"],
   },

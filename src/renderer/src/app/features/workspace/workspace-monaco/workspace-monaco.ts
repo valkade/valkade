@@ -20,6 +20,7 @@ import {
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { DomSanitizer, type SafeHtml } from '@angular/platform-browser';
+import { LucideAngularModule } from 'lucide-angular';
 import type * as Monaco from 'monaco-editor';
 import {
   lspServerKindForWorkspaceRelativePath,
@@ -41,6 +42,11 @@ import {
   type OpenEditorFileRef,
   relativePathFromModelKey,
 } from '../open-editor-file-ref';
+import {
+  activeDiffHunkIndex,
+  summarizeMonacoLineChanges,
+  type MonacoDiffSummary,
+} from './workspace-monaco-diff-utils';
 import { monacoWorkspaceSettingsToEditorOptions } from './workspace-monaco-editor-options';
 import { registerGodotLanguages } from './workspace-monaco-godot-languages';
 import type { WorkspaceMonacoLspNavigatePayload } from './workspace-monaco-lsp';
@@ -52,6 +58,7 @@ import type { EditorOutlineSymbol } from '../editor-outline/editor-outline';
 import {
   monacoLanguageIdForPath,
   WorkspaceMonacoModelStore,
+  type WorkspaceMonacoDiffViewMode,
   type WorkspaceMonacoModelEvent,
 } from './workspace-monaco-model-store';
 
@@ -86,7 +93,7 @@ const MAX_REVEAL_WAIT_FRAMES = 60;
 @Component({
   selector: 'app-workspace-monaco',
   standalone: true,
-  imports: [CommonModule, MarkdownDiagramsDirective],
+  imports: [CommonModule, LucideAngularModule, MarkdownDiagramsDirective],
   templateUrl: './workspace-monaco.html',
   styleUrl: './workspace-monaco.css',
   // Markdown preview HTML is injected via [innerHTML]; emulated encapsulation cannot
@@ -170,6 +177,26 @@ export class WorkspaceMonacoComponent {
     const key = this.activeModelKey()?.trim();
     return !!diff && !!key && diff.modelKey === key;
   });
+  protected readonly diffViewMode = this.store.diffViewMode;
+  protected readonly diffHideUnchanged = this.store.diffHideUnchanged;
+  protected readonly diffIgnoreWhitespace = this.store.diffIgnoreWhitespace;
+  protected readonly diffSummary = signal<MonacoDiffSummary>({ hunkCount: 0, additions: 0, deletions: 0 });
+  protected readonly diffActiveHunk = signal<number | null>(null);
+  protected readonly diffComputed = signal(false);
+  protected readonly diffHunkCounterLabel = computed(() => {
+    const count = this.diffSummary().hunkCount;
+    if (!this.diffComputed()) {
+      return '';
+    }
+    if (count === 0) {
+      return 'No changes';
+    }
+    const active = this.diffActiveHunk();
+    if (active != null) {
+      return `${active} / ${count}`;
+    }
+    return count === 1 ? '1 change' : `${count} changes`;
+  });
 
   private readonly editorHost = viewChild.required<ElementRef<HTMLElement>>('editorHost');
   private readonly diffHost = viewChild.required<ElementRef<HTMLElement>>('diffHost');
@@ -213,6 +240,10 @@ export class WorkspaceMonacoComponent {
   private diffEditor: Monaco.editor.IStandaloneDiffEditor | null = null;
   private diffOriginalModel: Monaco.editor.ITextModel | null = null;
   private diffModifiedModel: Monaco.editor.ITextModel | null = null;
+  private diffUpdateDisposable: Monaco.IDisposable | null = null;
+  private diffCursorDisposable: Monaco.IDisposable | null = null;
+  private diffLineChanges: readonly Monaco.editor.ILineChange[] = [];
+  private diffNeedsInitialReveal = false;
   /** Turn-diff model key of the mounted diff surface. */
   private diffMountedKey = '';
 
@@ -384,9 +415,26 @@ export class WorkspaceMonacoComponent {
         ed.updateOptions(mapped);
         if (this.diffEditor) {
           const { theme: _t, ...diffOpts } = mapped as Record<string, unknown>;
-          this.diffEditor.updateOptions(diffOpts as Monaco.editor.IDiffEditorConstructionOptions);
+          this.diffEditor.updateOptions({
+            ...(diffOpts as Monaco.editor.IDiffEditorConstructionOptions),
+            ...this.buildDiffEditorViewOptions(),
+          });
         }
         monacoApi.editor.setTheme(this.monacoThemeName(settings));
+      });
+    });
+
+    effect(() => {
+      // Track all shared diff viewer preferences so toggling any option updates the live diff surface.
+      this.diffViewMode();
+      this.diffHideUnchanged();
+      this.diffIgnoreWhitespace();
+      untracked(() => {
+        if (!this.diffEditor) {
+          return;
+        }
+        this.diffEditor.updateOptions(this.buildDiffEditorViewOptions());
+        this.diffEditor.layout();
       });
     });
 
@@ -642,6 +690,12 @@ export class WorkspaceMonacoComponent {
       this.openFindWidget();
       return;
     }
+    if (this.monacoDiffActive() && ev.altKey && !ev.ctrlKey && !ev.metaKey && ev.key === 'F5') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      this.navigateDiff(ev.shiftKey ? 'previous' : 'next');
+      return;
+    }
   }
 
   /**
@@ -696,6 +750,35 @@ export class WorkspaceMonacoComponent {
       return false;
     }
     return ev.ctrlKey || ev.metaKey;
+  }
+
+  protected setDiffViewMode(mode: WorkspaceMonacoDiffViewMode): void {
+    this.store.setDiffViewMode(mode);
+  }
+
+  protected toggleDiffHideUnchanged(): void {
+    this.store.toggleDiffHideUnchanged();
+  }
+
+  protected toggleDiffIgnoreWhitespace(): void {
+    this.store.toggleDiffIgnoreWhitespace();
+  }
+
+  protected navigateDiff(target: 'next' | 'previous'): void {
+    if (!this.diffEditor || this.diffSummary().hunkCount === 0) {
+      return;
+    }
+    this.diffEditor.goToDiff(target);
+    this.refreshDiffActiveHunk();
+  }
+
+  private buildDiffEditorViewOptions(): Monaco.editor.IDiffEditorOptions {
+    return {
+      renderSideBySide: this.diffViewMode() === 'side-by-side',
+      useInlineViewWhenSpaceIsLimited: false,
+      hideUnchangedRegions: { enabled: this.diffHideUnchanged() },
+      ignoreTrimWhitespace: this.diffIgnoreWhitespace(),
+    };
   }
 
   protected setMdViewMode(mode: 'edit' | 'preview'): void {
@@ -1253,6 +1336,10 @@ export class WorkspaceMonacoComponent {
   }
 
   private disposeDiffSurface(): void {
+    this.diffUpdateDisposable?.dispose();
+    this.diffUpdateDisposable = null;
+    this.diffCursorDisposable?.dispose();
+    this.diffCursorDisposable = null;
     this.diffEditor?.dispose();
     void import('../../../../monaco-hover-delegate-safety').then((m) => m.ensureMonacoHoverDelegateSafe());
     this.diffEditor = null;
@@ -1264,7 +1351,42 @@ export class WorkspaceMonacoComponent {
       this.diffModifiedModel.dispose();
     }
     this.diffModifiedModel = null;
+    this.diffLineChanges = [];
+    this.diffNeedsInitialReveal = false;
+    this.diffComputed.set(false);
+    this.diffSummary.set({ hunkCount: 0, additions: 0, deletions: 0 });
+    this.diffActiveHunk.set(null);
     this.diffMountedKey = '';
+  }
+
+  private onDiffUpdated(): void {
+    const diffEd = this.diffEditor;
+    if (!diffEd || this.destroyed) {
+      return;
+    }
+    const changes = diffEd.getLineChanges?.() ?? [];
+    this.diffLineChanges = changes;
+    const summary = summarizeMonacoLineChanges(changes);
+    this.diffSummary.set(summary);
+    this.diffComputed.set(true);
+    if (this.diffNeedsInitialReveal) {
+      this.diffNeedsInitialReveal = false;
+      if (summary.hunkCount > 0) {
+        diffEd.revealFirstDiff?.();
+      }
+    }
+    this.refreshDiffActiveHunk();
+  }
+
+  private refreshDiffActiveHunk(): void {
+    const diffEd = this.diffEditor;
+    if (!diffEd || this.destroyed) {
+      return;
+    }
+    const modified = diffEd.getModifiedEditor?.();
+    const line = modified?.getPosition?.()?.lineNumber ?? null;
+    const lineCount = modified?.getModel?.()?.getLineCount?.();
+    this.diffActiveHunk.set(activeDiffHunkIndex(this.diffLineChanges, line, lineCount));
   }
 
   private mountOrUpdateDiffEditor(diff: WorkspaceMonacoReadOnlyDiff): void {
@@ -1282,16 +1404,24 @@ export class WorkspaceMonacoComponent {
     if (!this.diffEditor || this.diffMountedKey !== diff.modelKey) {
       this.disposeDiffSurface();
       this.diffMountedKey = diff.modelKey;
+      this.diffNeedsInitialReveal = true;
       this.diffEditor = monacoApi.editor.createDiffEditor(host, {
         ...mapped,
         theme: this.monacoThemeName(settings),
         automaticLayout: true,
         readOnly: true,
         originalEditable: false,
-        renderSideBySide: true,
+        ...this.buildDiffEditorViewOptions(),
       });
       void import('../../../../monaco-hover-delegate-safety').then((m) => m.ensureMonacoHoverDelegateSafe());
       monacoApi.editor.setTheme(this.monacoThemeName(settings));
+
+      this.diffUpdateDisposable =
+        this.diffEditor.onDidUpdateDiff?.(() => this.zone.run(() => this.onDiffUpdated())) ?? null;
+      this.diffCursorDisposable =
+        this.diffEditor
+          .getModifiedEditor?.()
+          ?.onDidChangeCursorPosition?.(() => this.zone.run(() => this.refreshDiffActiveHunk())) ?? null;
 
       // Diff models are per-instance: suffix the URI with the owner id so two slots showing
       // the same turn diff never collide on `createModel`.
@@ -1310,6 +1440,9 @@ export class WorkspaceMonacoComponent {
         original: this.diffOriginalModel,
         modified: this.diffModifiedModel,
       });
+      if (this.diffEditor.getLineChanges?.() != null) {
+        this.onDiffUpdated();
+      }
     } else {
       if (this.diffOriginalModel && !this.diffOriginalModel.isDisposed() && this.diffOriginalModel.getValue() !== diff.original) {
         this.diffOriginalModel.setValue(diff.original);

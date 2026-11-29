@@ -9,11 +9,104 @@
   }
   @if (readOnlyDiff(); as diff) {
     @if (monacoDiffActive()) {
-      <div class="workspace-monaco-diff-toolbar border-bottom px-2 py-2 d-flex flex-wrap align-items-center gap-2">
-        <span class="small text-secondary me-1">{{ diff.label }}</span>
-        <code class="small">{{ diff.relativePath }}</code>
-        <span class="badge text-bg-secondary">Read-only</span>
-        <span class="small text-secondary">Before this turn → after this turn</span>
+      <div class="workspace-monaco-diff-toolbar">
+        <div class="workspace-monaco-diff-toolbar__meta">
+          <span class="workspace-monaco-diff-toolbar__turn">{{ diff.label }}</span>
+          <code class="workspace-monaco-diff-toolbar__path" [title]="diff.relativePath">{{ diff.relativePath }}</code>
+          @if (diffComputed() && (diffSummary().additions > 0 || diffSummary().deletions > 0)) {
+            <span class="workspace-monaco-diff-toolbar__stats" aria-label="Diff line statistics">
+              @if (diffSummary().additions > 0) {
+                <span class="workspace-monaco-diff-toolbar__add">+{{ diffSummary().additions }}</span>
+              }
+              @if (diffSummary().deletions > 0) {
+                <span class="workspace-monaco-diff-toolbar__del">−{{ diffSummary().deletions }}</span>
+              }
+            </span>
+          }
+          <span
+            class="workspace-monaco-diff-toolbar__badge"
+            title="Read-only comparison: before this turn → after this turn"
+          >
+            Read-only
+          </span>
+        </div>
+
+        <div class="workspace-monaco-diff-toolbar__controls">
+          <div class="workspace-monaco-diff-nav" role="group" aria-label="Navigate diff changes">
+            <button
+              type="button"
+              class="workspace-monaco-diff-nav__btn"
+              [disabled]="diffSummary().hunkCount === 0"
+              title="Previous change (Shift+Alt+F5)"
+              aria-label="Previous change"
+              (click)="navigateDiff('previous')"
+            >
+              <lucide-icon name="arrow-up" [size]="13" aria-hidden="true"></lucide-icon>
+            </button>
+            @if (diffHunkCounterLabel(); as counterLabel) {
+              <span class="workspace-monaco-diff-nav__count" aria-live="polite">{{ counterLabel }}</span>
+            }
+            <button
+              type="button"
+              class="workspace-monaco-diff-nav__btn"
+              [disabled]="diffSummary().hunkCount === 0"
+              title="Next change (Alt+F5)"
+              aria-label="Next change"
+              (click)="navigateDiff('next')"
+            >
+              <lucide-icon name="arrow-down" [size]="13" aria-hidden="true"></lucide-icon>
+            </button>
+          </div>
+
+          <button
+            type="button"
+            class="workspace-monaco-diff-opt-btn"
+            [class.is-active]="diffHideUnchanged()"
+            [attr.aria-pressed]="diffHideUnchanged()"
+            [title]="diffHideUnchanged() ? 'Show all unchanged lines' : 'Collapse unchanged regions'"
+            (click)="toggleDiffHideUnchanged()"
+          >
+            Collapse unchanged
+          </button>
+
+          <button
+            type="button"
+            class="workspace-monaco-diff-opt-btn"
+            [class.is-active]="diffIgnoreWhitespace()"
+            [attr.aria-pressed]="diffIgnoreWhitespace()"
+            [title]="
+              diffIgnoreWhitespace()
+                ? 'Show leading and trailing whitespace changes'
+                : 'Ignore leading and trailing whitespace changes'
+            "
+            (click)="toggleDiffIgnoreWhitespace()"
+          >
+            Ignore whitespace
+          </button>
+
+          <div class="workspace-monaco-diff-toggle" role="group" aria-label="Diff view mode">
+            <button
+              type="button"
+              class="workspace-monaco-diff-toggle__btn"
+              [class.is-active]="diffViewMode() === 'side-by-side'"
+              [attr.aria-pressed]="diffViewMode() === 'side-by-side'"
+              title="Show original and modified side by side"
+              (click)="setDiffViewMode('side-by-side')"
+            >
+              Side by side
+            </button>
+            <button
+              type="button"
+              class="workspace-monaco-diff-toggle__btn"
+              [class.is-active]="diffViewMode() === 'single'"
+              [attr.aria-pressed]="diffViewMode() === 'single'"
+              title="Show changes in a single inline view"
+              (click)="setDiffViewMode('single')"
+            >
+              Single
+            </button>
+          </div>
+        </div>
       </div>
     }
   }

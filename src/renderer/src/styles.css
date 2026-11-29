@@ -295,10 +295,20 @@ app-provider-picker .provider-picker__show-more,
   border-radius: var(--chat-radius-sm) !important;
 }
 
-/* Markdown Edit | Preview pill on the editor tab strip. */
+/* Markdown Edit | Preview and diff Side by side | Single view-mode pills. */
 .workspace-monaco-md-toggle,
-.workspace-monaco-md-toggle__btn {
+.workspace-monaco-md-toggle__btn,
+.workspace-monaco-diff-toggle,
+.workspace-monaco-diff-toggle__btn {
   border-radius: 999px !important;
+}
+
+.workspace-monaco-diff-toolbar__turn,
+.workspace-monaco-diff-toolbar__badge,
+.workspace-monaco-diff-nav,
+.workspace-monaco-diff-nav__btn,
+.workspace-monaco-diff-opt-btn {
+  border-radius: var(--chat-radius-sm) !important;
 }
 
 /* Editor file tabs are flat; only the close button and the drag clone keep small corners. */
