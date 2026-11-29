@@ -334,7 +334,7 @@ export const THEME_GROUPS: readonly ThemeGroupDef[] = [
     description: "Split-pane container for open editor tabs.",
     selector: "[data-theme-group=\"shell.editor-grid\"]",
     component: "app/features/shell/editor-grid",
-    tokens: ["--t-bg", "--t-bg-deep", "--t-bg-surface", "--t-border", "--t-border-subtle", "--t-code-bg", "--t-elev-shadow", "--t-fg", "--t-font-mono", "--t-hljs-attr", "--t-hljs-function", "--t-hljs-keyword", "--t-hljs-name", "--t-hljs-string", "--t-hover-bg", "--t-primary", "--t-scrollbar-radius", "--t-scrollbar-thumb", "--t-scrollbar-thumb-hover", "--t-text-muted", "--t-warn"],
+    tokens: ["--t-bg", "--t-bg-deep", "--t-bg-surface", "--t-border", "--t-border-subtle", "--t-code-bg", "--t-elev-shadow", "--t-fg", "--t-font-mono", "--t-hljs-attr", "--t-hljs-function", "--t-hljs-keyword", "--t-hljs-name", "--t-hljs-string", "--t-hover-bg", "--t-primary", "--t-scrollbar-radius", "--t-scrollbar-thumb", "--t-scrollbar-thumb-active", "--t-scrollbar-thumb-hover", "--t-text-muted", "--t-warn"],
     supportsBackground: false,
   },
   {
@@ -389,7 +389,7 @@ export const THEME_GROUPS: readonly ThemeGroupDef[] = [
     description: "File tabs above each editor slot.",
     selector: "[data-theme-group=\"shell.tab-strip\"]",
     component: "app/features/shell/editor-grid",
-    tokens: ["--t-bg", "--t-bg-deep", "--t-bg-surface", "--t-border", "--t-border-subtle", "--t-code-bg", "--t-elev-shadow", "--t-fg", "--t-font-mono", "--t-hljs-attr", "--t-hljs-function", "--t-hljs-keyword", "--t-hljs-name", "--t-hljs-string", "--t-hover-bg", "--t-primary", "--t-scrollbar-radius", "--t-scrollbar-thumb", "--t-scrollbar-thumb-hover", "--t-text-muted", "--t-warn"],
+    tokens: ["--t-bg", "--t-bg-deep", "--t-bg-surface", "--t-border", "--t-border-subtle", "--t-code-bg", "--t-elev-shadow", "--t-fg", "--t-font-mono", "--t-hljs-attr", "--t-hljs-function", "--t-hljs-keyword", "--t-hljs-name", "--t-hljs-string", "--t-hover-bg", "--t-primary", "--t-scrollbar-radius", "--t-scrollbar-thumb", "--t-scrollbar-thumb-active", "--t-scrollbar-thumb-hover", "--t-text-muted", "--t-warn"],
     supportsBackground: false,
   },
   {

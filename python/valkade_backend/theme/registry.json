@@ -3387,6 +3387,7 @@
         "--t-primary",
         "--t-scrollbar-radius",
         "--t-scrollbar-thumb",
+        "--t-scrollbar-thumb-active",
         "--t-scrollbar-thumb-hover",
         "--t-text-muted",
         "--t-warn"
@@ -4200,6 +4201,7 @@
         "--t-primary",
         "--t-scrollbar-radius",
         "--t-scrollbar-thumb",
+        "--t-scrollbar-thumb-active",
         "--t-scrollbar-thumb-hover",
         "--t-text-muted",
         "--t-warn"

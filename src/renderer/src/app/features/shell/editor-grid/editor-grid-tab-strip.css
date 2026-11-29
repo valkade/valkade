@@ -91,6 +91,10 @@
   background: var(--t-scrollbar-thumb-hover);
 }
 
+.chat-area__tab-strip.is-overlay-dragging .chat-area__tab-strip-overlay-thumb {
+  background: var(--t-scrollbar-thumb-active);
+}
+
 .chat-main-tab {
   display: inline-flex;
   align-items: center;
