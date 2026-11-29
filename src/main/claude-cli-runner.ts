@@ -2368,6 +2368,13 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
         return;
       }
 
+      // Claude started answering the finished background agents: that reply's `result` closes input, not the
+      // grace timer, which a reply can outlast (e.g. while a question or plan card waits on the user).
+      if (idleCloseTimer && type !== 'rate_limit_event') {
+        clearTimeout(idleCloseTimer);
+        idleCloseTimer = null;
+      }
+
       if (type === 'control_request') {
         await handleControlRequest(msg);
         return;

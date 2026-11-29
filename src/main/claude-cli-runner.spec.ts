@@ -4,7 +4,7 @@ import { tmpdir } from 'os';
 import path = require('path');
 import { PassThrough } from 'stream';
 import type { ChildProcess } from 'child_process';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   CLAUDE_CLI_BRIDGE_READ_TOOLS,
   DEFAULT_CLAUDE_CLI_SETTINGS,
@@ -1748,6 +1748,72 @@ function attachFakeSpawn(fake: ReturnType<typeof createFakeChildProcess>): Promi
       name: 'Explore: Find banana',
     });
     expect(controlDecision(fake.stdinLines, 'req-sub-grep')['behavior']).toBe('allow');
+  });
+
+  it('keeps input open while the reply to finished background agents waits on a question card', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const fake = createFakeChildProcess();
+      configureClaudeCliStatusForTests({ resolveExe: async () => '/usr/local/bin/claude' });
+      const spawned = attachFakeSpawn(fake);
+      const provider = createPinnedClaudeCliProvider();
+      provider.claudeCli = { ...DEFAULT_CLAUDE_CLI_SETTINGS, captureTurnDiffs: false, bridgeWorkspaceTools: false };
+      let questionRequestId = '';
+
+      const turn = runClaudeCliChatTurn({
+        conversationId: 'conv-bg-question',
+        message: 'Explore, then ask me',
+        provider,
+        applyMode: true,
+        autoApplyMode: true,
+        composerMode: 'agent',
+        allowWebAccess: false,
+        workspaceRoot: null,
+        workspaceNotes: [],
+        signal: new AbortController().signal,
+        emit: (p) => {
+          if (p.type === 'agent_question') {
+            questionRequestId = p.agentQuestion.requestId;
+          }
+        },
+      });
+      await spawned;
+      const write = (line: Record<string, unknown>): void => void fake.stdout.write(`${JSON.stringify(line)}\n`);
+      const tick = () => vi.advanceTimersByTimeAsync(10);
+      write({ type: 'system', subtype: 'background_tasks_changed', tasks: [{ task_id: 't1', task_type: 'local_agent' }] });
+      write({ type: 'result', result: 'Exploring.', is_error: false });
+      await tick();
+      write({ type: 'system', subtype: 'background_tasks_changed', tasks: [] });
+      await tick();
+      // Claude answers the finished agent with a question the user takes a while to answer.
+      write({ type: 'assistant', message: { content: [{ type: 'text', text: 'One question first.' }] } });
+      write({
+        type: 'control_request',
+        request_id: 'req-bg-q',
+        request: {
+          subtype: 'can_use_tool',
+          tool_name: 'AskUserQuestion',
+          input: { questions: [{ question: 'Which size?', options: [{ label: '8px' }, { label: '6px' }] }] },
+        },
+      });
+      await tick();
+      expect(questionRequestId).toBe('req-bg-q');
+      await vi.advanceTimersByTimeAsync(60_000);
+      // Past the background-reply grace period: input must stay open for the card's answer.
+      expect(fake.child.stdin!.writableEnded).toBe(false);
+
+      expect(hasPendingClaudeCliQuestion('conv-bg-question', 'req-bg-q')).toBe(true);
+      resolveClaudeCliQuestion('conv-bg-question', 'req-bg-q', 'submit', [{ questionId: 'cc-q-1', optionId: 'cc-q-1-opt-1' }]);
+      await tick();
+      expect(controlDecision(fake.stdinLines, 'req-bg-q')['behavior']).toBe('allow');
+      write({ type: 'result', result: 'Thanks.', is_error: false });
+      await tick();
+      expect(fake.child.stdin!.writableEnded).toBe(true);
+      fake.finish(0);
+      expect(await turn).toBe('completed');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('denies ExitPlanMode with the user note when they keep planning, and in read-only Ask turns', async () => {
