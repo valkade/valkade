@@ -330,7 +330,7 @@ def _read_workspace_pdf(path: Path, rel_display: str, start_page: int, end_page:
         f'File: {rel_display}\n'
         f'Pages: {safe_start}-{safe_end} (of {n_pages}); parameters are page numbers for PDFs\n\n'
     )
-    return header + '\n\n'.join(parts)
+    return tool_output_cap(header + '\n\n'.join(parts), _READ_OUTPUT_MAX_CHARS)
 
 
 def _search_workspace_python(

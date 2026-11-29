@@ -17,7 +17,7 @@ register_pack(
             PDF workflow:
             - Use `read_workspace_file` on `.pdf` paths. `start_line` / `end_line` are **1-based inclusive page numbers**, not text lines.
             - `include_line_numbers` and `encoding` are ignored for PDFs.
-            - Output is capped by Settings → Tools `maxFileReadLines` (page window). Widen the page range or call again for more pages; the header reports total page count.
+            - Each call reads at most the Settings → Tools → Limits read cap in pages (2000 while limits are off), and long output is shortened. Call again for more pages; the header reports total page count.
             - Prefer small page windows over dumping an entire document.
             - PDFs may also appear in the semantic index (`retrieve_workspace_semantic`); verify hits by reading the cited pages.
             """
