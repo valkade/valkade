@@ -30,7 +30,9 @@
       <span class="aq__count" aria-live="polite">
         <span class="aq__count-now">{{ index() + 1 }}</span><span class="aq__count-sep">/</span>{{ total() }}
       </span>
-      <span class="aq__answered">{{ answeredCount() }} answered</span>
+      <span class="aq__answered"
+        >{{ answeredCount() }} answered{{ skippedCount() > 0 ? ' · ' + skippedCount() + ' skipped' : '' }}</span
+      >
       <span class="aq__nav">
         <button
           type="button"
@@ -64,6 +66,7 @@
             class="aq__dot"
             [class.aq__dot--current]="i === index()"
             [class.aq__dot--answered]="isAnswered(q.id)"
+            [class.aq__dot--skipped]="isSkipped(q.id)"
             [attr.aria-selected]="i === index()"
             [attr.aria-label]="'Question ' + (i + 1) + (isAnswered(q.id) ? ', answered' : '')"
             [title]="q.prompt"
@@ -88,59 +91,95 @@
             [attr.aria-hidden]="i !== index() ? 'true' : null"
             [attr.inert]="i !== index() ? '' : null"
           >
+            @if (q.header) {
+              <span class="aq__chip">{{ q.header }}</span>
+            }
             <div class="aq__prompt">{{ q.prompt }}</div>
-            <div class="aq__options" role="radiogroup" [attr.aria-label]="q.prompt">
-              @for (opt of q.options; track opt.id; let n = $index) {
-                <button
-                  type="button"
-                  role="radio"
-                  class="aq__option"
-                  [class.aq__option--selected]="isOptionSelected(q.id, opt.id)"
-                  [attr.aria-checked]="isOptionSelected(q.id, opt.id)"
-                  (click)="selectOption(q.id, opt.id)"
-                >
-                  <span class="aq__key" aria-hidden="true">{{ n + 1 }}</span>
-                  <span class="aq__option-text">
-                    <span class="aq__option-label">{{ opt.label }}</span>
-                    @if (opt.description) {
-                      <span class="aq__option-desc">{{ opt.description }}</span>
+            @if (q.hint) {
+              <p class="aq__q-hint">{{ q.hint }}</p>
+            }
+            @if (q.multiSelect) {
+              <p class="aq__q-hint">Pick all that apply.</p>
+            }
+            @if (q.inputKind) {
+              <!-- Open question: a text box or number field instead of choices. -->
+              <input
+                class="aq__other-input aq__answer-input"
+                [type]="q.inputKind === 'number' ? 'number' : 'text'"
+                [attr.data-other-for]="q.id"
+                [attr.min]="q.min ?? null"
+                [attr.max]="q.max ?? null"
+                [attr.step]="q.step ?? null"
+                [value]="selections()[q.id]?.otherText ?? ''"
+                (input)="setOtherText(q.id, $any($event.target).value)"
+                [placeholder]="q.placeholder || (q.inputKind === 'number' ? 'Enter a number' : 'Type your answer')"
+                [attr.aria-label]="q.prompt"
+              />
+            } @else {
+              <div class="aq__options" [attr.role]="q.multiSelect ? 'group' : 'radiogroup'" [attr.aria-label]="q.prompt">
+                @for (opt of q.options; track opt.id; let n = $index) {
+                  <button
+                    type="button"
+                    [attr.role]="q.multiSelect ? 'checkbox' : 'radio'"
+                    class="aq__option"
+                    [class.aq__option--selected]="isOptionSelected(q.id, opt.id)"
+                    [attr.aria-checked]="isOptionSelected(q.id, opt.id)"
+                    (click)="selectOption(q.id, opt.id)"
+                  >
+                    <span class="aq__key" aria-hidden="true">{{ n + 1 }}</span>
+                    <span class="aq__option-text">
+                      <span class="aq__option-label">{{ opt.label }}</span>
+                      @if (opt.description) {
+                        <span class="aq__option-desc">{{ opt.description }}</span>
+                      }
+                    </span>
+                    @if (isOptionSelected(q.id, opt.id)) {
+                      <lucide-icon class="aq__check" name="check" [size]="13" aria-hidden="true" />
                     }
-                  </span>
-                  @if (isOptionSelected(q.id, opt.id)) {
-                    <lucide-icon class="aq__check" name="check" [size]="13" aria-hidden="true" />
-                  }
-                </button>
-              }
-              @if (q.allowOther) {
-                <div
-                  class="aq__option aq__option--other"
-                  [class.aq__option--selected]="isOtherSelected(q.id)"
-                  role="radio"
-                  [attr.aria-checked]="isOtherSelected(q.id)"
-                  tabindex="0"
-                  (click)="selectOther(q.id)"
-                  (keydown.space)="$event.preventDefault(); selectOther(q.id)"
-                >
-                  <span class="aq__key" aria-hidden="true">{{ q.options.length + 1 }}</span>
-                  <span class="aq__option-text">
-                    <span class="aq__option-label">Other</span>
-                    <input
-                      type="text"
-                      class="aq__other-input"
-                      [attr.data-other-for]="q.id"
-                      [value]="selections()[q.id]?.otherText ?? ''"
-                      (focus)="!isOtherSelected(q.id) && selectOther(q.id)"
-                      (input)="setOtherText(q.id, $any($event.target).value)"
-                      placeholder="Type your own answer"
-                      aria-label="Your own answer"
-                    />
-                  </span>
-                  @if (isAnswered(q.id) && isOtherSelected(q.id)) {
-                    <lucide-icon class="aq__check" name="check" [size]="13" aria-hidden="true" />
-                  }
-                </div>
-              }
-            </div>
+                  </button>
+                }
+                @if (q.allowOther) {
+                  <div
+                    class="aq__option aq__option--other"
+                    [class.aq__option--selected]="isOtherSelected(q.id)"
+                    [attr.role]="q.multiSelect ? 'checkbox' : 'radio'"
+                    [attr.aria-checked]="isOtherSelected(q.id)"
+                    tabindex="0"
+                    (click)="selectOther(q.id)"
+                    (keydown.space)="$event.preventDefault(); selectOther(q.id)"
+                  >
+                    <span class="aq__key" aria-hidden="true">{{ q.options.length + 1 }}</span>
+                    <span class="aq__option-text">
+                      <span class="aq__option-label">Other</span>
+                      <input
+                        type="text"
+                        class="aq__other-input"
+                        [attr.data-other-for]="q.id"
+                        [value]="selections()[q.id]?.otherText ?? ''"
+                        (focus)="!isOtherSelected(q.id) && selectOther(q.id)"
+                        (input)="setOtherText(q.id, $any($event.target).value)"
+                        placeholder="Type your own answer"
+                        aria-label="Your own answer"
+                      />
+                    </span>
+                    @if (isAnswered(q.id) && isOtherSelected(q.id)) {
+                      <lucide-icon class="aq__check" name="check" [size]="13" aria-hidden="true" />
+                    }
+                  </div>
+                }
+              </div>
+            }
+            @if (payload().allowSkip) {
+              <button
+                type="button"
+                class="aq__skip"
+                [class.aq__skip--active]="isSkipped(q.id)"
+                [attr.aria-pressed]="isSkipped(q.id)"
+                (click)="toggleSkip(q.id)"
+              >
+                {{ isSkipped(q.id) ? 'Skipped · answer instead' : 'Skip this question' }}
+              </button>
+            }
           </section>
         }
       </div>
@@ -151,7 +190,9 @@
         @if (total() > 1) {
           <kbd>←</kbd><kbd>→</kbd> cycle ·
         }
-        <kbd>1</kbd>–<kbd>{{ choiceCount() }}</kbd> pick
+        @if (choiceCount() > 0) {
+          <kbd>1</kbd>–<kbd>{{ choiceCount() }}</kbd> pick
+        }
       </span>
       <button type="button" class="hitl-btn hitl-btn--secondary" [disabled]="busy()" (click)="onCancel()">
         {{ payload().cancelLabel || 'Cancel' }}

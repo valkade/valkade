@@ -23,8 +23,12 @@ import { HITL_BTN_SPINNER_TYPE, newHitlBtnSpinnerName, scheduleHitlBtnSpinner } 
 
 interface QuestionSelection {
   optionId?: string;
+  /** Multi-select questions: every picked option. */
+  optionIds?: string[];
   otherText?: string;
   otherActive: boolean;
+  /** Left unanswered on purpose (cards that allow skipping). */
+  skipped?: boolean;
 }
 
 /** Pause after a choice so the selection reads before the next card slides in. */
@@ -84,14 +88,16 @@ export class AgentQuestionComponent implements OnDestroy {
   /** Choices on the card in view, "Other" included (number-key range). */
   readonly choiceCount = computed(() => {
     const q = this.current();
-    return q ? q.options.length + (q.allowOther ? 1 : 0) : 0;
+    return q && !q.inputKind ? q.options.length + (q.allowOther ? 1 : 0) : 0;
   });
 
   readonly answeredCount = computed(() => this.questions().filter((q) => this.isAnswered(q.id)).length);
+  readonly skippedCount = computed(() => this.questions().filter((q) => this.isSkipped(q.id)).length);
 
+  /** Every question has an answer, or was skipped on a card that allows it. */
   readonly canSubmit = computed(() => {
     const questions = this.questions();
-    return questions.length > 0 && questions.every((q) => this.isAnswered(q.id));
+    return questions.length > 0 && questions.every((q) => this.isResolved(q.id));
   });
 
   constructor() {
@@ -104,7 +110,14 @@ export class AgentQuestionComponent implements OnDestroy {
       this.payload().requestId;
       untracked(() => {
         this.index.set(0);
-        this.selections.set({});
+        // Number questions start at their default value.
+        const initial: Record<string, QuestionSelection> = {};
+        for (const q of this.questions()) {
+          if (q.inputKind === 'number' && q.defaultValue !== undefined) {
+            initial[q.id] = { otherText: String(q.defaultValue), otherActive: true };
+          }
+        }
+        this.selections.set(initial);
       });
     });
   }
@@ -116,7 +129,24 @@ export class AgentQuestionComponent implements OnDestroy {
 
   isAnswered(questionId: string): boolean {
     const sel = this.selections()[questionId];
-    return Boolean(sel && (sel.optionId || (sel.otherActive && sel.otherText?.trim())));
+    return Boolean(
+      sel &&
+        !sel.skipped &&
+        (sel.optionId || (sel.optionIds?.length ?? 0) > 0 || (sel.otherActive && sel.otherText?.trim())),
+    );
+  }
+
+  isSkipped(questionId: string): boolean {
+    return this.selections()[questionId]?.skipped === true;
+  }
+
+  /** Answered, or skipped: nothing more is needed for this question. */
+  isResolved(questionId: string): boolean {
+    return this.isAnswered(questionId) || this.isSkipped(questionId);
+  }
+
+  private question(questionId: string) {
+    return this.questions().find((q) => q.id === questionId);
   }
 
   // --- Navigation ---
@@ -142,7 +172,7 @@ export class AgentQuestionComponent implements OnDestroy {
     const qs = this.questions();
     for (let step = 1; step <= qs.length; step++) {
       const i = (this.index() + step) % qs.length;
-      if (!this.isAnswered(qs[i].id)) return i;
+      if (!this.isResolved(qs[i].id)) return i;
     }
     return -1;
   }
@@ -167,6 +197,20 @@ export class AgentQuestionComponent implements OnDestroy {
   // --- Selection ---
 
   selectOption(questionId: string, optionId: string): void {
+    if (this.question(questionId)?.multiSelect) {
+      // Multi-select: toggle the option; the user moves on when they are done picking.
+      this.selections.update((prev) => {
+        const cur = prev[questionId];
+        const picked = new Set(cur?.optionIds ?? []);
+        if (picked.has(optionId)) picked.delete(optionId);
+        else picked.add(optionId);
+        return {
+          ...prev,
+          [questionId]: { ...cur, optionIds: [...picked], otherActive: cur?.otherActive ?? false, skipped: false },
+        };
+      });
+      return;
+    }
     this.selections.update((prev) => ({
       ...prev,
       [questionId]: { optionId, otherText: prev[questionId]?.otherText, otherActive: false },
@@ -174,11 +218,24 @@ export class AgentQuestionComponent implements OnDestroy {
     this.scheduleAdvance();
   }
 
-  selectOther(questionId: string): void {
-    this.clearAdvance();
+  /** Leave a question unanswered (or take the skip back). */
+  toggleSkip(questionId: string): void {
+    const skipping = !this.isSkipped(questionId);
     this.selections.update((prev) => ({
       ...prev,
-      [questionId]: { optionId: undefined, otherText: prev[questionId]?.otherText ?? '', otherActive: true },
+      [questionId]: skipping ? { otherActive: false, skipped: true } : { otherActive: false },
+    }));
+    if (skipping) this.scheduleAdvance();
+  }
+
+  selectOther(questionId: string): void {
+    this.clearAdvance();
+    const multi = this.question(questionId)?.multiSelect === true;
+    this.selections.update((prev) => ({
+      ...prev,
+      [questionId]: multi
+        ? { ...prev[questionId], otherText: prev[questionId]?.otherText ?? '', otherActive: true, skipped: false }
+        : { optionId: undefined, otherText: prev[questionId]?.otherText ?? '', otherActive: true },
     }));
     afterNextRender(
       () => this.slidesRef()?.nativeElement.querySelector<HTMLInputElement>(`[data-other-for="${questionId}"]`)?.focus(),
@@ -187,14 +244,18 @@ export class AgentQuestionComponent implements OnDestroy {
   }
 
   setOtherText(questionId: string, text: string): void {
+    const multi = this.question(questionId)?.multiSelect === true;
     this.selections.update((prev) => ({
       ...prev,
-      [questionId]: { optionId: undefined, otherText: text, otherActive: true },
+      [questionId]: multi
+        ? { ...prev[questionId], otherText: text, otherActive: true, skipped: false }
+        : { optionId: undefined, otherText: text, otherActive: true },
     }));
   }
 
   isOptionSelected(questionId: string, optionId: string): boolean {
-    return this.selections()[questionId]?.optionId === optionId;
+    const sel = this.selections()[questionId];
+    return sel?.optionId === optionId || (sel?.optionIds?.includes(optionId) ?? false);
   }
 
   isOtherSelected(questionId: string): boolean {
@@ -220,7 +281,7 @@ export class AgentQuestionComponent implements OnDestroy {
       this.next();
     } else if (/^[1-9]$/.test(event.key)) {
       const q = this.current();
-      if (!q) return;
+      if (!q || q.inputKind) return;
       const n = Number(event.key) - 1;
       if (n < q.options.length) {
         event.preventDefault();
@@ -264,8 +325,13 @@ export class AgentQuestionComponent implements OnDestroy {
     const out: QuestionAnswer[] = [];
     for (const q of this.questions()) {
       const sel = this.selections()[q.id];
-      if (!sel) continue;
+      // Skipped questions send no answer.
+      if (!sel || sel.skipped) continue;
       const otherText = sel.otherActive ? sel.otherText?.trim() || undefined : undefined;
+      if (q.multiSelect) {
+        out.push({ questionId: q.id, optionIds: [...(sel.optionIds ?? [])], otherText });
+        continue;
+      }
       out.push({
         questionId: q.id,
         optionId: sel.otherActive ? undefined : sel.optionId,

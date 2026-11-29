@@ -102,6 +102,15 @@ describe('MessageBox', () => {
 
   const sessionMessages = signal<ConversationMessage[]>([]);
   const pendingIds = signal<Set<string>>(new Set());
+  const backgroundWaitingIds = signal<ReadonlySet<string>>(new Set());
+  const queuedMessages = signal<ReadonlyMap<string, { text: string; attachments: never[] }>>(new Map());
+  const takeQueuedMessage = (id: string) => {
+    const queued = queuedMessages().get(id);
+    const next = new Map(queuedMessages());
+    next.delete(id);
+    queuedMessages.set(next);
+    return queued;
+  };
   const liveRates = signal<Record<string, LiveGenerationRate>>({});
   const drainingIds = signal<ReadonlySet<string>>(new Set());
 
@@ -143,6 +152,9 @@ describe('MessageBox', () => {
             messages: sessionMessages,
             drainingConversationIds: drainingIds,
             pendingIds,
+            backgroundWaitingIds,
+            queuedMessages,
+            takeQueuedMessage,
           },
         },
         { provide: GenerationRateService, useValue: { live: liveRates } },
@@ -304,6 +316,29 @@ describe('MessageBox', () => {
     fixture.detectChanges();
     expect(send.disabled).toBe(false);
     expect(send.title).toBe('Send message');
+  });
+
+  it('says a message waits for background agents, shows it queued, and takes it back on Edit', async () => {
+    const fixture = TestBed.createComponent(MessageBox);
+    fixture.componentRef.setInput('appConfig', openaiConfig());
+    backgroundWaitingIds.set(new Set(['conv-1']));
+    fixture.detectChanges();
+    await flush();
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+    expect((root.querySelector('textarea.form-control') as HTMLTextAreaElement).placeholder).toContain(
+      'goes out when they finish',
+    );
+
+    queuedMessages.set(new Map([['conv-1', { text: 'Also add tests', attachments: [] }]]));
+    fixture.componentInstance.composerDraft.set('half typed');
+    fixture.detectChanges();
+    expect(root.querySelector('.composer-queued__text')?.textContent?.trim()).toBe('Also add tests');
+    (root.querySelector('.composer-queued__cancel') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(root.querySelector('.composer-queued')).toBeNull();
+    expect(fixture.componentInstance.composerDraft()).toBe('Also add tests\n\nhalf typed');
+    backgroundWaitingIds.set(new Set());
   });
 
   it('blocks Send and Enter with the ping error when the source is unreachable', async () => {

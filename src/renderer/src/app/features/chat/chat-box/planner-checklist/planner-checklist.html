@@ -5,7 +5,7 @@
   [class.plan--transcript]="!isDock()"
   [class.plan--collapsed]="collapsed()"
   [class]="'plan plan--' + tone()"
-  [attr.aria-label]="'Plan: ' + statusText()"
+  [attr.aria-label]="panelLabel() + ': ' + statusText()"
 >
   <header class="plan__head">
     <button
@@ -13,11 +13,11 @@
       class="plan__toggle"
       [attr.aria-expanded]="!collapsed()"
       [disabled]="needsInput()"
-      [title]="collapsed() ? 'Show plan' : 'Hide plan'"
+      [title]="collapsed() ? 'Show ' + panelLabel().toLowerCase() : 'Hide ' + panelLabel().toLowerCase()"
       (click)="toggle()"
     >
       <lucide-icon class="plan__chevron" [name]="collapsed() ? 'chevron-right' : 'chevron-down'" [size]="13" aria-hidden="true" />
-      <span class="plan__label">Plan</span>
+      <span class="plan__label">{{ panelLabel() }}</span>
       @if (title()) {
         <span class="plan__title">{{ title() }}</span>
       }
@@ -28,27 +28,6 @@
         <span class="plan__status-text" role="status" aria-live="polite">{{ statusText() }}</span>
       </span>
     </button>
-
-    <ol class="plan__stages" aria-label="Plan stages">
-      @for (stage of stages(); track stage.key; let last = $last) {
-        <li class="plan__stage plan__stage--{{ stage.state }}" [attr.aria-current]="stage.state === 'current' ? 'step' : null">
-          <span class="plan__stage-mark" aria-hidden="true">
-            @switch (stage.state) {
-              @case ('done') {
-                <lucide-icon name="check" [size]="10" />
-              }
-              @case ('failed') {
-                <lucide-icon name="x" [size]="10" />
-              }
-              @case ('stopped') {
-                <lucide-icon name="square" [size]="8" />
-              }
-            }
-          </span>
-          <span class="plan__stage-label">{{ stage.label }}</span>
-        </li>
-      }
-    </ol>
 
     @if (totalSteps() > 0) {
       <span class="plan__count" [title]="completeCount() + ' of ' + totalSteps() + ' steps done'">
@@ -92,6 +71,13 @@
             <span class="plan__path" [title]="buildPlanPath()">Full plan open in the preview tab.</span>
           }
         </p>
+      }
+
+      @if (planFilePath()) {
+        <button type="button" class="plan__open-file" [title]="planFilePath()" (click)="openPlanFile()">
+          <lucide-icon name="file-text" [size]="11" aria-hidden="true" />
+          <span>Open full plan</span>
+        </button>
       }
 
       @if (showSteps()) {
@@ -194,6 +180,17 @@
       }
 
       @if (approvalPending()) {
+        @if (planConfirm()!.feedbackPlaceholder; as placeholder) {
+          <textarea
+            class="plan__feedback"
+            rows="2"
+            [placeholder]="placeholder"
+            [value]="feedback()"
+            [disabled]="busy()"
+            (input)="feedback.set($any($event.target).value)"
+            aria-label="What should change in the plan"
+          ></textarea>
+        }
         <div class="plan__actions">
           <button type="button" class="hitl-btn hitl-btn--secondary" [disabled]="busy()" (click)="onCancel()">
             {{ planConfirm()!.cancelLabel || 'Cancel' }}

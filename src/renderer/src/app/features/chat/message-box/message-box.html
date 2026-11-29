@@ -7,6 +7,14 @@
     (pathsDropped)="contextPathsDropped.emit($event)"
   />
 </div>
+@if (queuedMessage(); as queued) {
+  <div class="composer-queued" role="status">
+    <span class="composer-queued__label">Queued</span>
+    <span class="composer-queued__text" [title]="queued.text">{{ queued.text || 'Attachments' }}</span>
+    <span class="composer-queued__note">sends when the background agents finish</span>
+    <button type="button" class="composer-queued__cancel" (click)="cancelQueuedMessage()">Edit</button>
+  </div>
+}
 @if (talkStatus() || talkDetail()) {
   <div class="talk-status">
     <span class="talk-status-dot"></span>

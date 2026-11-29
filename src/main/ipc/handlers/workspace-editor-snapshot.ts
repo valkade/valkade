@@ -4,6 +4,7 @@ import path = require('path');
 import { randomUUID } from 'crypto';
 
 import { assertTrustedMainRenderer } from '../assert-trusted-renderer';
+import { isClaudeCliPlanFile, resolveClaudeCliPlanFile } from '../../claude-cli-plan-files';
 import { loadConfig } from '../../config/load-save';
 import { encodeWorkspaceFileContent } from '../../utils/workspace-file-encoding';
 import {
@@ -248,6 +249,9 @@ export function registerWorkspaceEditorSnapshotIpc(): void {
       if (isGdlsEnginePage(absolutePath)) {
         return { ok: false as const, error: 'Engine API pages are read-only.' };
       }
+      if (isClaudeCliPlanFile(absolutePath)) {
+        return { ok: false as const, error: 'Claude Code plans are read-only.' };
+      }
       abs = await resolveContainedAbsoluteFilePath(absolutePath);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -286,8 +290,12 @@ export function registerWorkspaceEditorSnapshotIpc(): void {
     let abs: string;
     let readOnly = false;
     try {
-      readOnly = isGdlsEnginePage(absolutePath);
-      abs = readOnly ? path.resolve(absolutePath.trim()) : await resolveContainedAbsoluteFilePath(absolutePath);
+      // Claude Code plans (`~/.claude/plans`) open read-only like engine API pages.
+      const planFile = await resolveClaudeCliPlanFile(absolutePath);
+      readOnly = planFile !== null || isGdlsEnginePage(absolutePath);
+      abs =
+        planFile ??
+        (readOnly ? path.resolve(absolutePath.trim()) : await resolveContainedAbsoluteFilePath(absolutePath));
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       return { ok: false as const, error: msg };

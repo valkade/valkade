@@ -57,7 +57,7 @@ export const THEME_GROUPS: readonly ThemeGroupDef[] = [
     description: "Planner checklist shown for plan-mode turns.",
     selector: "[data-theme-group=\"chat.plan-panel\"]",
     component: "app/features/chat/chat-box/planner-checklist",
-    tokens: ["--t-bg", "--t-bg-surface", "--t-border", "--t-border-subtle", "--t-composer-bg", "--t-confirm", "--t-fg", "--t-font-mono", "--t-hover-bg", "--t-log-level-error", "--t-primary", "--t-process-c", "--t-secondary", "--t-text-muted"],
+    tokens: ["--t-bg", "--t-bg-surface", "--t-border", "--t-border-subtle", "--t-composer-bg", "--t-confirm", "--t-fg", "--t-font-mono", "--t-hover-bg", "--t-input-bg", "--t-input-fg", "--t-log-level-error", "--t-primary", "--t-process-c", "--t-secondary", "--t-text-muted"],
     supportsBackground: false,
   },
   {
@@ -101,7 +101,7 @@ export const THEME_GROUPS: readonly ThemeGroupDef[] = [
     description: "Scrollable conversation panel behind the message bubbles.",
     selector: "[data-theme-group=\"chat.transcript\"]",
     component: "app/features/chat/chat-box",
-    tokens: ["--t-active-bg", "--t-assistant-bg", "--t-assistant-border", "--t-assistant-fg", "--t-bg", "--t-bg-surface", "--t-border", "--t-border-subtle", "--t-caution", "--t-chat-bg", "--t-code-bg", "--t-code-inline-bg", "--t-code-text", "--t-composer-bg", "--t-confirm", "--t-danger", "--t-fg", "--t-font-mono", "--t-glow", "--t-glow-soft", "--t-hljs-attr", "--t-hljs-class", "--t-hljs-comment", "--t-hljs-function", "--t-hljs-keyword", "--t-hljs-meta", "--t-hljs-name", "--t-hljs-number", "--t-hljs-operator", "--t-hljs-params", "--t-hljs-property", "--t-hljs-punctuation", "--t-hljs-selector", "--t-hljs-string", "--t-hljs-symbol", "--t-hljs-tag", "--t-hover-bg", "--t-log-level-error", "--t-log-level-warning", "--t-primary", "--t-process-c", "--t-secondary", "--t-success", "--t-surface", "--t-surface-2", "--t-text-muted", "--t-user-fg"],
+    tokens: ["--t-active-bg", "--t-assistant-bg", "--t-assistant-border", "--t-assistant-fg", "--t-bg", "--t-bg-surface", "--t-border", "--t-border-subtle", "--t-caution", "--t-chat-bg", "--t-code-bg", "--t-code-inline-bg", "--t-code-text", "--t-composer-bg", "--t-confirm", "--t-danger", "--t-fg", "--t-font-mono", "--t-glow", "--t-glow-soft", "--t-hljs-attr", "--t-hljs-class", "--t-hljs-comment", "--t-hljs-function", "--t-hljs-keyword", "--t-hljs-meta", "--t-hljs-name", "--t-hljs-number", "--t-hljs-operator", "--t-hljs-params", "--t-hljs-property", "--t-hljs-punctuation", "--t-hljs-selector", "--t-hljs-string", "--t-hljs-symbol", "--t-hljs-tag", "--t-hover-bg", "--t-input-bg", "--t-input-fg", "--t-log-level-error", "--t-log-level-warning", "--t-primary", "--t-process-c", "--t-secondary", "--t-success", "--t-surface", "--t-surface-2", "--t-text-muted", "--t-user-fg"],
     supportsBackground: true,
     backgroundClear: [".chat-box"],
   },

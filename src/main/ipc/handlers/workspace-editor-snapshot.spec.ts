@@ -70,3 +70,51 @@ describe('engine API pages', () => {
     expect(await invoke('write-absolute-file', secret, 'x')).toMatchObject({ ok: false });
   });
 });
+
+describe('Claude Code plan files', () => {
+  let plansDir: string;
+  let plan: string;
+  const invoke = (channel: string, ...args: unknown[]) => mocks.handlers.get(channel)!({}, ...args);
+
+  beforeAll(async () => {
+    plansDir = mkdtempSync(path.join(tmpdir(), 'valkade-claude-plans-'));
+    plan = path.join(plansDir, 'add-retries.md');
+    if (mocks.handlers.size === 0) {
+      registerWorkspaceEditorSnapshotIpc();
+    }
+    const { rememberClaudeCliPlanFile } = await import('../../claude-cli-plan-files');
+    // A Claude Code turn reported a plan here (`ExitPlanMode` `planFilePath`).
+    rememberClaudeCliPlanFile(plan);
+  });
+
+  afterAll(() => {
+    rmSync(plansDir, { recursive: true, force: true });
+  });
+
+  beforeEach(() => {
+    writeFileSync(plan, '# Add retries\n');
+  });
+
+  it('open read-only', async () => {
+    expect(await invoke('read-absolute-file', plan)).toMatchObject({
+      ok: true,
+      content: '# Add retries\n',
+      readOnly: true,
+    });
+  });
+
+  it('cannot be written', async () => {
+    expect(await invoke('write-absolute-file', plan, 'overwritten')).toMatchObject({
+      ok: false,
+      error: 'Claude Code plans are read-only.',
+    });
+    expect(readFileSync(plan, 'utf8')).toBe('# Add retries\n');
+  });
+
+  it('do not open other files beside or above the plans folder', async () => {
+    const notes = path.join(plansDir, 'notes.txt');
+    writeFileSync(notes, 'secret');
+    expect(await invoke('read-absolute-file', notes)).toMatchObject({ ok: false });
+    expect(await invoke('read-absolute-file', path.join(plansDir, '..', 'other.md'))).toMatchObject({ ok: false });
+  });
+});

@@ -1,14 +1,16 @@
 import { CommonModule } from '@angular/common';
-import { Component, effect, inject, Injector, input, OnDestroy, output, signal, untracked } from '@angular/core';
+import { Component, computed, effect, inject, Injector, input, OnDestroy, output, signal, untracked } from '@angular/core';
 import { NgxSpinnerComponent, NgxSpinnerService } from 'ngx-spinner';
 import type { DiffReviewStatus, PlanConfirmPayload } from '@shared/index';
+import { planTitleWithoutPrefix } from '@shared/index';
 import { ElectronService } from '../../../core/electron.service';
+import { MarkdownPipe } from '../../chat/chat-box/markdown.pipe';
 import { HITL_BTN_SPINNER_TYPE, newHitlBtnSpinnerName, scheduleHitlBtnSpinner } from '../../chat/hitl-btn-spinner';
 
 @Component({
   selector: 'app-plan-confirm',
   standalone: true,
-  imports: [CommonModule, NgxSpinnerComponent],
+  imports: [CommonModule, NgxSpinnerComponent, MarkdownPipe],
   templateUrl: './plan-confirm.html',
   styleUrl: './plan-confirm.css',
 })
@@ -29,6 +31,10 @@ export class PlanConfirmComponent implements OnDestroy {
   }>();
 
   readonly busy = signal(false);
+  /** Title without its own "Plan:" prefix (the card's "Plan" label already says it). */
+  readonly title = computed(() => planTitleWithoutPrefix(this.payload().title));
+  /** What to change, sent with "Keep planning" (cards with `feedbackPlaceholder`). */
+  readonly feedback = signal('');
   readonly busySpinnerName = newHitlBtnSpinnerName('plan');
   readonly busySpinnerType = HITL_BTN_SPINNER_TYPE;
   private continueSent = false;
@@ -42,6 +48,13 @@ export class PlanConfirmComponent implements OnDestroy {
 
   ngOnDestroy(): void {
     void this.ngxSpinner.hide(this.busySpinnerName);
+  }
+
+  openPlanFile(): void {
+    const planFile = this.payload().planFilePath?.trim();
+    if (planFile) {
+      this.electron.openClaudePlanFile(planFile);
+    }
   }
 
   async onConfirm(): Promise<void> {
@@ -85,9 +98,10 @@ export class PlanConfirmComponent implements OnDestroy {
     this.busy.set(true);
     this.continueSent = true;
     const req = this.payload().requestId;
+    const note = this.payload().feedbackPlaceholder ? this.feedback().trim() : '';
     await this.electron.notifyAgentContinue(
       id,
-      '',
+      note,
       undefined,
       undefined,
       undefined,
@@ -96,6 +110,10 @@ export class PlanConfirmComponent implements OnDestroy {
       req,
     );
     this.busy.set(false);
-    this.planConfirmFinished.emit({ requestId: req, status: 'cancelled', summary: 'Plan cancelled.' });
+    this.planConfirmFinished.emit({
+      requestId: req,
+      status: 'cancelled',
+      summary: this.payload().feedbackPlaceholder ? (note ? `Keep planning: ${note}` : 'Keep planning.') : 'Plan cancelled.',
+    });
   }
 }

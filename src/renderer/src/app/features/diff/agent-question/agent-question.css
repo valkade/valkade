@@ -143,6 +143,10 @@ app-agent-question .aq__dot {
   transition: background-color 0.18s ease;
 }
 
+app-agent-question .aq__dot--skipped {
+  opacity: 0.45;
+}
+
 app-agent-question .aq__dot--answered {
   background: color-mix(in srgb, var(--aq-accent) 55%, transparent);
 }
@@ -191,6 +195,47 @@ app-agent-question .aq--embedded .aq__slide {
 
 app-agent-question .aq__slide[aria-hidden='true'] {
   opacity: 0.25;
+}
+
+app-agent-question .aq__chip {
+  display: inline-block;
+  margin-bottom: 0.3rem;
+  padding: 0.02rem 0.4rem;
+  border: 1px solid var(--t-border-subtle, var(--t-border));
+  border-radius: var(--chat-radius-sm) !important;
+  font-size: 0.62rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--aq-accent);
+}
+
+app-agent-question .aq__q-hint {
+  margin: -0.25rem 0 0.4rem;
+  font-size: 0.7rem;
+  color: var(--t-text-muted);
+}
+
+app-agent-question .aq__answer-input {
+  margin-top: 0;
+}
+
+app-agent-question .aq__skip {
+  margin-top: 0.4rem;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 0.68rem;
+  color: var(--t-text-muted);
+  cursor: pointer;
+}
+
+app-agent-question .aq__skip:hover,
+app-agent-question .aq__skip:focus-visible,
+app-agent-question .aq__skip--active {
+  color: var(--t-fg);
+  text-decoration: underline;
 }
 
 app-agent-question .aq__prompt {

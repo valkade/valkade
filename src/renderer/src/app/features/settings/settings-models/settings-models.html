@@ -954,6 +954,20 @@
                       <span class='toggle-row'>
                         <input
                           type='checkbox'
+                          [checked]='claudeCliSettings().useValkadeSubagents'
+                          [disabled]='claudeCli.saving() || !claudeCliSettings().bridgeWorkspaceTools'
+                          (change)='toggleClaudeCliSetting("useValkadeSubagents", $any($event.target).checked)'
+                        />
+                        <span>
+                          Use ValkAde sub-agents instead of Claude Code's built-in ones (Explore, Plan, general-purpose)
+                          <span class='openrouter-muted'>— roles from Settings → Subagents; needs the bridge</span>
+                        </span>
+                      </span>
+                    </label>
+                    <label class='field'>
+                      <span class='toggle-row'>
+                        <input
+                          type='checkbox'
                           [checked]='claudeCliSettings().routeApprovals'
                           [disabled]='claudeCli.saving()'
                           (change)='toggleClaudeCliSetting("routeApprovals", $any($event.target).checked)'

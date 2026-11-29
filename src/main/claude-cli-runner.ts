@@ -19,7 +19,9 @@ import type {
   ClaudeCliSettings,
   LlmProviderConfig,
   ParsedAgentStreamPayload,
+  PlanConfirmPayload,
   QuestionPrompt,
+  SubagentOutcome,
   SubagentRef,
   ThemeProposalPayload,
 } from '../shared';
@@ -28,6 +30,7 @@ import {
   CLAUDE_CLI_BRIDGE_READ_TOOLS,
   CLAUDE_CLI_BRIDGE_SUBAGENT_TOOLS,
   DEFAULT_CLAUDE_CLI_MODEL_ID,
+  claudePlanSteps,
   findClaudeCliModel,
   normalizeClaudeCliSettings,
 } from '../shared';
@@ -44,6 +47,8 @@ import {
   recordClaudeCliTurnDiffsToJournal,
   type ClaudeCliTurnSnapshot,
 } from './claude-cli-turn-snapshot';
+import { rememberClaudeCliPlanFile } from './claude-cli-plan-files';
+import { ClaudeCliPlanTracker, clearClaudeCliSessionTasks, describeClaudeTaskCall } from './claude-cli-plan-tracker';
 import { getClaudeCliSessionId, setClaudeCliSessionId } from './conversations-db';
 import { getPythonSidecarToken, pythonControlFetch } from './python/http-client';
 
@@ -62,6 +67,8 @@ export interface ClaudeCliSubagentOptions {
   parentTurnId: string;
   name: string;
   role: ClaudeCliSubagentRoleOptions | null;
+  /** Started while the main agent was in Plan mode (before the user approved its plan): research only. */
+  planResearch?: boolean;
 }
 
 export interface ClaudeCliTurnSummary {
@@ -88,6 +95,11 @@ export interface ClaudeCliTurnOptions {
   subagentsEnabled?: boolean;
   /** Present when running an ephemeral ValkAde sub-agent turn (no session persistence, role policy). */
   subagent?: ClaudeCliSubagentOptions;
+  /**
+   * Main turns: shows Claude Code's own sub-agents (`Agent`) as ValkAde sub-agent conversations
+   * (`subagent_started` / `subagent_event` / `subagent_finished` through the sub-agent relay).
+   */
+  relaySubagent?: (payload: ParsedAgentStreamPayload) => void;
   workspaceId?: string | null;
   workspaceRoot: string | null;
   workspaceNotes: string[];
@@ -98,6 +110,8 @@ export interface ClaudeCliTurnOptions {
 interface PendingApproval {
   conversationId: string;
   parentConversationId?: string;
+  /** Asked by one of Claude Code's own sub-agents: the card answers under that sub-agent's conversation. */
+  subagentConversationId?: string;
   requestId: string;
   toolName: string;
   resolve: (action: AcceptCommandAction, note: string) => void;
@@ -109,7 +123,7 @@ interface PendingQuestion {
   questions: { id: string; prompt: string; optionLabelById: Map<string, string> }[];
   resolve: (
     action: 'submit' | 'cancel',
-    answers: { questionId: string; optionId?: string; otherText?: string }[],
+    answers: { questionId: string; optionId?: string; optionIds?: string[]; otherText?: string }[],
   ) => void;
 }
 
@@ -118,6 +132,16 @@ const pendingApprovals = new Map<string, PendingApproval>();
 const pendingQuestions = new Map<string, PendingQuestion>();
 /** Tool names allowed for the current session per conversation (`confirm_session`). */
 const sessionAllowedTools = new Map<string, Set<string>>();
+/** Auto Run as the user last set it, per conversation (it can change while a turn runs). */
+const liveAutoApply = new Map<string, boolean>();
+
+/** Record the composer's Auto Run toggle so a plan approved mid-turn follows it. */
+export function setClaudeCliLiveAutoApply(conversationId: string, autoApplyMode: boolean): void {
+  const id = conversationId.trim();
+  if (id) {
+    liveAutoApply.set(id, autoApplyMode);
+  }
+}
 
 type SpawnFn = typeof spawn;
 let spawnImpl: SpawnFn = spawn;
@@ -128,6 +152,8 @@ interface ClaudeCliBridgeTestOverrides {
   drainEvents?: (
     sessionId: string,
   ) => Promise<Array<{ type?: string; themeProposal?: ThemeProposalPayload; subagent?: SubagentRef }>>;
+  planApproved?: (sessionId: string) => Promise<void>;
+  planEntered?: (sessionId: string) => Promise<void>;
 }
 
 let bridgeTestOverrides: ClaudeCliBridgeTestOverrides | null = null;
@@ -166,8 +192,14 @@ export function buildValkadeMcpConfig(opts: {
   applyMode: boolean;
   autoApplyMode?: boolean;
   allowWebAccess: boolean;
+  /** Main Plan-mode turn: `applyMode` only takes effect once the user approves the plan. */
+  planMode?: boolean;
+  /** Main turn offers ValkAde's `spawn_subagent` tools (instead of Claude Code's native `Agent`). */
+  subagentTools?: boolean;
   isSubagent?: boolean;
   allowedToolGroups?: readonly string[];
+  /** Sub-agent researching for a planning main agent: may read the user's terminals. */
+  planResearch?: boolean;
 }): { mcpServers: Record<string, { type: 'http'; url: string; headers: Record<string, string> }> } {
   const headers: Record<string, string> = {
     Authorization: `Bearer ${opts.token}`,
@@ -189,11 +221,20 @@ export function buildValkadeMcpConfig(opts: {
   }
   if (opts.isSubagent) {
     headers['X-Valkade-Subagent'] = '1';
+    if (opts.planResearch) {
+      headers['X-Valkade-Plan-Research'] = '1';
+    }
     if (opts.allowedToolGroups !== undefined) {
       headers['X-Valkade-Allowed-Tool-Groups'] =
         opts.allowedToolGroups.length > 0 ? opts.allowedToolGroups.join(',') : '__none__';
     }
   } else {
+    if (opts.planMode) {
+      headers['X-Valkade-Plan-Mode'] = '1';
+    }
+    if (opts.subagentTools !== undefined) {
+      headers['X-Valkade-Subagent-Tools'] = opts.subagentTools ? '1' : '0';
+    }
     if (opts.modelId?.trim()) {
       headers['X-Valkade-Model'] = opts.modelId.trim();
     }
@@ -228,8 +269,11 @@ async function writeTurnMcpConfigFile(opts: {
   applyMode: boolean;
   autoApplyMode?: boolean;
   allowWebAccess: boolean;
+  planMode?: boolean;
+  subagentTools?: boolean;
   isSubagent?: boolean;
   allowedToolGroups?: readonly string[];
+  planResearch?: boolean;
 }): Promise<string | null> {
   const token = (bridgeTestOverrides?.sidecarToken ?? getPythonSidecarToken()).trim();
   if (!token) {
@@ -249,8 +293,11 @@ async function writeTurnMcpConfigFile(opts: {
     applyMode: opts.applyMode,
     autoApplyMode: opts.autoApplyMode,
     allowWebAccess: opts.allowWebAccess,
+    planMode: opts.planMode,
+    subagentTools: opts.subagentTools,
     isSubagent: opts.isSubagent,
     allowedToolGroups: opts.allowedToolGroups,
+    planResearch: opts.planResearch,
   });
   const filePath = path.join(tmpdir(), `valkade-claude-mcp-${randomUUID()}.json`);
   await fs.writeFile(filePath, JSON.stringify(configObj), { encoding: 'utf-8', mode: 0o600 });
@@ -291,6 +338,40 @@ async function drainValkadeBridgeEvents(
     console.warn('[claude-cli] Draining ValkAde bridge events failed:', err);
   }
   return spawnedSubagents;
+}
+
+/** Tell the bridge a Plan-mode turn's plan was approved, so its tools and new sub-agents may now change files. */
+async function notifyBridgePlanApproved(sessionId: string): Promise<void> {
+  try {
+    if (bridgeTestOverrides?.planApproved) {
+      await bridgeTestOverrides.planApproved(sessionId);
+      return;
+    }
+    await pythonControlFetch('/claude-bridge/turn/plan-approved', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session_id: sessionId }),
+    });
+  } catch (err) {
+    console.warn('[claude-cli] Marking the plan approved in the ValkAde bridge failed:', err);
+  }
+}
+
+/** Tell the bridge an Agent-mode turn switched into plan mode, so it stops applying changes until approval. */
+async function notifyBridgePlanEntered(sessionId: string): Promise<void> {
+  try {
+    if (bridgeTestOverrides?.planEntered) {
+      await bridgeTestOverrides.planEntered(sessionId);
+      return;
+    }
+    await pythonControlFetch('/claude-bridge/turn/plan-entered', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session_id: sessionId }),
+    });
+  } catch (err) {
+    console.warn('[claude-cli] Marking plan mode in the ValkAde bridge failed:', err);
+  }
 }
 
 /** Kill a child process and its descendants cleanly on Windows and POSIX. */
@@ -344,6 +425,8 @@ export function clearClaudeCliConversationState(conversationId: string): void {
     return;
   }
   sessionAllowedTools.delete(id);
+  liveAutoApply.delete(id);
+  clearClaudeCliSessionTasks(id);
   cancelConversationPendingCards(id);
 }
 
@@ -363,15 +446,25 @@ export function killAllClaudeCliProcesses(): void {
   pendingQuestions.clear();
 }
 
+/** Conversation whose turn is waiting on a Claude Code approval card (where the card was shown). */
+export function claudeCliApprovalConversation(requestId: string): string | undefined {
+  return pendingApprovals.get(requestId)?.conversationId;
+}
+
+function approvalBelongsTo(entry: PendingApproval, conversationId: string): boolean {
+  return (
+    entry.conversationId === conversationId ||
+    entry.parentConversationId === conversationId ||
+    entry.subagentConversationId === conversationId
+  );
+}
+
 export function hasPendingClaudeCliApproval(conversationId: string, requestId?: string): boolean {
   if (!requestId) {
     return false;
   }
   const entry = pendingApprovals.get(requestId);
-  return (
-    !!entry &&
-    (entry.conversationId === conversationId || entry.parentConversationId === conversationId)
-  );
+  return !!entry && approvalBelongsTo(entry, conversationId);
 }
 
 export function resolveClaudeCliApproval(
@@ -381,10 +474,7 @@ export function resolveClaudeCliApproval(
   note = '',
 ): boolean {
   const entry = pendingApprovals.get(requestId);
-  if (
-    !entry ||
-    (entry.conversationId !== conversationId && entry.parentConversationId !== conversationId)
-  ) {
+  if (!entry || !approvalBelongsTo(entry, conversationId)) {
     return false;
   }
   pendingApprovals.delete(requestId);
@@ -404,7 +494,7 @@ export function resolveClaudeCliQuestion(
   conversationId: string,
   requestId: string,
   action: 'submit' | 'cancel',
-  answers: { questionId: string; optionId?: string; otherText?: string }[],
+  answers: { questionId: string; optionId?: string; optionIds?: string[]; otherText?: string }[],
 ): boolean {
   const entry = pendingQuestions.get(requestId);
   if (!entry || entry.conversationId !== conversationId) {
@@ -413,6 +503,40 @@ export function resolveClaudeCliQuestion(
   pendingQuestions.delete(requestId);
   entry.resolve(action, answers);
   return true;
+}
+
+/** Permission mode for a turn that may change files; also what an approved Plan-mode turn switches to. */
+export function claudeCliApplyPermissionMode(
+  autoApplyMode: boolean,
+  settings: Pick<ClaudeCliSettings, 'routeApprovals'>,
+): 'bypassPermissions' | 'manual' | 'acceptEdits' {
+  if (autoApplyMode) {
+    return 'bypassPermissions';
+  }
+  return settings.routeApprovals ? 'manual' : 'acceptEdits';
+}
+
+/**
+ * Mode an approved plan runs in, following Auto Run: on, nothing asks; off, edits go through
+ * (Turn Review covers them) and commands still ask. `bypassAvailable`: the CLI was launched able to
+ * switch to `bypassPermissions`.
+ */
+export function claudeCliPlanApprovalMode(
+  autoApplyMode: boolean,
+  bypassAvailable: boolean,
+): 'bypassPermissions' | 'acceptEdits' {
+  return autoApplyMode && bypassAvailable ? 'bypassPermissions' : 'acceptEdits';
+}
+
+/** A Plan-mode research sub-agent (not a read-only role) may run shell commands, each approved by the user. */
+function allowsResearchShell(subagent: ClaudeCliSubagentOptions | undefined, readOnly: boolean): boolean {
+  const role = subagent?.role ?? null;
+  return (
+    subagent?.planResearch === true &&
+    readOnly &&
+    role?.readOnly !== true &&
+    (role === null || role.tools.includes('commands'))
+  );
 }
 
 /** Build the CLI arguments enforcing ValkAde's mode, web access, approvals, MCP bridge, sub-agent policy, and session resume. */
@@ -445,6 +569,11 @@ export function buildClaudeCliArgs(opts: {
   ];
 
   const isSubagent = Boolean(opts.subagent);
+  if (!isSubagent) {
+    // In `-p` mode Claude Code only enables `AskUserQuestion` and `ExitPlanMode` when a prompt tool is named;
+    // `--permission-prompts host` alone leaves both out, so plan mode could never hand its plan over.
+    args.push('--permission-prompt-tool', 'stdio');
+  }
   const role = opts.subagent?.role ?? null;
   const allowedGroups = role ? new Set(role.tools) : null;
   const groupAllowed = (group: string): boolean => allowedGroups === null || allowedGroups.has(group);
@@ -490,12 +619,18 @@ export function buildClaudeCliArgs(opts: {
   }
 
   const readOnly = !opts.applyMode || opts.composerMode === 'ask' || role?.readOnly === true;
+  // A main Plan-mode turn starts read-only and may change files once the user approves its plan.
+  const planTurn = !isSubagent && !readOnly && opts.composerMode === 'plan';
+  const researchShell = isSubagent && allowsResearchShell(opts.subagent, readOnly);
   const strictMcp = isSubagent && (readOnly || !groupAllowed('mcp'));
 
   // Attach ValkAde's local MCP bridge alongside Claude Code's own `~/.claude` MCP servers
   // (or exclusively via `--strict-mcp-config` when a sub-agent role disallows user MCP servers).
   const hasMcpConfigPath = Boolean(opts.mcpConfigPath?.trim());
   const bridgeActive = hasMcpConfigPath && opts.mcpBridgeAttached !== false;
+  // Claude Code's native `Agent` (Explore, Plan, general-purpose) unless Settings swaps in ValkAde sub-agents.
+  const valkadeSubagents =
+    !isSubagent && bridgeActive && opts.subagentsEnabled === true && opts.settings.useValkadeSubagents === true;
   if (hasMcpConfigPath && opts.mcpConfigPath) {
     args.push('--mcp-config', opts.mcpConfigPath.trim());
     if (strictMcp) {
@@ -508,13 +643,13 @@ export function buildClaudeCliArgs(opts: {
     if (groupAllowed('lsp')) {
       allowedBridge.push(...CLAUDE_CLI_BRIDGE_LSP_READ_TOOLS);
     }
-    if (groupAllowed('commands') && (!isSubagent || !readOnly)) {
+    if (groupAllowed('commands') && (!isSubagent || !readOnly || researchShell)) {
       allowedBridge.push('mcp__valkade__check_user_terminals');
     }
     if (groupAllowed('search')) {
       allowedBridge.push('mcp__valkade__retrieve_workspace_semantic');
     }
-    if (!isSubagent && opts.subagentsEnabled) {
+    if (valkadeSubagents) {
       allowedBridge.push(...CLAUDE_CLI_BRIDGE_SUBAGENT_TOOLS);
     }
     if (allowedBridge.length > 0) {
@@ -578,36 +713,48 @@ export function buildClaudeCliArgs(opts: {
         disallowed.add('mcp__valkade__lsp_rename_symbol');
       }
     }
-  } else if (opts.subagentsEnabled === false || (bridgeActive && opts.subagentsEnabled)) {
-    // Either sub-agents are turned off in Settings, or ValkAde's bridged `spawn_subagent` replaces native `Agent`.
+  } else if (valkadeSubagents) {
+    // Settings → Claude Code: ValkAde's bridged `spawn_subagent` replaces native `Agent`.
     disallowed.add('Agent');
+  } else if (bridgeActive) {
+    // Claude Code's own sub-agents handle delegation, so the bridge's spawn tools stay hidden.
+    for (const tool of CLAUDE_CLI_BRIDGE_SUBAGENT_TOOLS) {
+      disallowed.add(tool);
+    }
   }
 
+  const applyPermissionMode = claudeCliApplyPermissionMode(opts.autoApplyMode, opts.settings);
   if (readOnly) {
-    args.push('--permission-mode', 'plan');
+    // Not the CLI's `plan` mode: its prompt has the model write a plan file and finish with
+    // `ExitPlanMode`, neither of which a read-only turn (Ask mode, Editor off, read-only sub-agent) may do.
+    // The edit and shell tools are taken away below instead.
+    args.push('--permission-mode', 'manual', '--permission-prompts', 'host');
+    disallowed.add('ExitPlanMode');
     disallowed.add('Edit');
     disallowed.add('MultiEdit');
     disallowed.add('Write');
     disallowed.add('NotebookEdit');
-    disallowed.add('Bash');
-    disallowed.add('PowerShell');
+    if (!researchShell) {
+      disallowed.add('Bash');
+      disallowed.add('PowerShell');
+    }
+    // Already read-only (Ask mode or a read-only sub-agent): there is no plan to enter or exit.
+    disallowed.add('EnterPlanMode');
     if (bridgeActive) {
       disallowed.add('mcp__valkade__lsp_rename_symbol');
-      if (isSubagent) {
+      if (isSubagent && !researchShell) {
         disallowed.add('mcp__valkade__check_user_terminals');
       }
     }
-  } else if (opts.composerMode === 'plan') {
-    args.push('--permission-mode', 'plan');
-    if (bridgeActive) {
-      disallowed.add('mcp__valkade__lsp_rename_symbol');
-    }
-  } else if (opts.autoApplyMode) {
-    args.push('--permission-mode', 'bypassPermissions');
-  } else if (opts.settings.routeApprovals) {
+  } else if (planTurn) {
+    // `lsp_rename_symbol` stays available: the control handler denies it until the plan is approved.
+    // An approved plan follows Auto Run, which may be turned on while Claude plans: allow switching
+    // to `bypassPermissions` from the start (the mode itself only changes when the user approves).
+    args.push('--permission-mode', 'plan', '--allow-dangerously-skip-permissions');
+  } else if (applyPermissionMode === 'manual') {
     args.push('--permission-mode', 'manual', '--permission-prompts', 'host');
   } else {
-    args.push('--permission-mode', 'acceptEdits');
+    args.push('--permission-mode', applyPermissionMode);
   }
 
   if (disallowed.size > 0) {
@@ -624,17 +771,31 @@ export function buildClaudeCliArgs(opts: {
       const heading = role.name.trim() ? `Role instructions (${role.name.trim()}):` : 'Role instructions:';
       promptSections.push(`${heading}\n${role.instructions.trim()}`);
     }
+    if (opts.subagent?.planResearch && readOnly) {
+      promptSections.push(
+        'The main agent is in Plan mode: it is researching before it proposes a plan for the user to approve. ' +
+          'Investigate only and do not change any files. ' +
+          (researchShell
+            ? 'The user approves each shell command; run only read-only ones (inspecting files, git history, running tests). '
+            : '') +
+          'Your report feeds that plan, so cover the relevant files, how things work today, constraints, and risks.',
+      );
+    }
   }
   if (bridgeActive) {
     const bridgeLines: string[] = [];
     if (groupAllowed('lsp')) {
       bridgeLines.push(
         '- Use `lsp_get_diagnostics`, `lsp_find_definition`, `lsp_find_references`, `lsp_hover`, `lsp_get_document_symbols`, `lsp_workspace_symbols`, `lsp_find_implementations`, `lsp_call_hierarchy`, `lsp_type_hierarchy`' +
-          (!readOnly && opts.composerMode !== 'plan' && groupAllowed('edit') ? ', and `lsp_rename_symbol`' : '') +
+          (!readOnly && groupAllowed('edit')
+            ? planTurn
+              ? ', and `lsp_rename_symbol` (once the user approves your plan)'
+              : ', and `lsp_rename_symbol`'
+            : '') +
           ' for live language-server intelligence.',
       );
     }
-    if (groupAllowed('commands') && (!isSubagent || !readOnly)) {
+    if (groupAllowed('commands') && (!isSubagent || !readOnly || researchShell)) {
       bridgeLines.push('- Use `check_user_terminals` to inspect output from the user\'s open ValkAde terminal tabs.');
     }
     if (groupAllowed('search')) {
@@ -642,7 +803,7 @@ export function buildClaudeCliArgs(opts: {
     }
     if (!isSubagent) {
       bridgeLines.push('- Use `propose_theme` when the user asks to design or restyle a ValkAde UI theme.');
-      if (opts.subagentsEnabled) {
+      if (valkadeSubagents) {
         bridgeLines.push(
           '- Use `spawn_subagent`, `wait_for_subagents`, and `stop_subagent` to delegate independent work to ValkAde sub-agents (including any configured roles described on `spawn_subagent`). If background sub-agents are still running and you have no other work, end your turn instead of polling `wait_for_subagents` in a loop — ValkAde automatically resumes you when their reports arrive.',
         );
@@ -658,6 +819,12 @@ export function buildClaudeCliArgs(opts: {
         ),
       );
     }
+  }
+  if (!isSubagent && readOnly) {
+    promptSections.push(
+      'This ValkAde conversation is read-only (Ask mode, or Editor is off): answer, explain, and investigate, ' +
+        'but do not try to change files. If the user wants changes, describe them instead.',
+    );
   }
   if (opts.workspaceNotes.length > 0) {
     promptSections.push(['Workspace notes from ValkAde:', ...opts.workspaceNotes.map((n) => `- ${n}`)].join('\n'));
@@ -693,6 +860,7 @@ export function formatClaudeToolLabel(toolName: string): string {
     case 'WebFetch':
       return 'Fetch webpage';
     case 'Agent':
+    case 'Task':
       return 'Sub-agent';
     case 'AskUserQuestion':
       return 'Ask question';
@@ -759,6 +927,13 @@ function summarizeToolInput(toolName: string, input: unknown, workspaceRoot: str
       if (name) {
         return name.slice(0, 140);
       }
+    }
+  }
+  if (toolName === 'Agent' || toolName === 'Task') {
+    const kind = typeof rec['subagent_type'] === 'string' ? rec['subagent_type'].trim() : '';
+    const desc = typeof rec['description'] === 'string' ? rec['description'].trim() : '';
+    if (kind || desc) {
+      return (kind && desc ? `${kind}: ${desc}` : kind || desc).slice(0, 140);
     }
   }
   if (toolName === 'mcp__valkade__spawn_subagent') {
@@ -872,12 +1047,30 @@ function extractToolResultText(content: unknown): string {
   return '';
 }
 
-function buildAcceptCommandFromControl(
+/** Claude Code may put terminal colour codes in its prompt text. */
+function stripAnsi(text: string): string {
+  // eslint-disable-next-line no-control-regex
+  return text.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
+}
+
+/**
+ * Approval card for a `can_use_tool` request. `request` carries the CLI's own wording when it has
+ * some (`title`, `description`, `decision_reason` — why it asks — and `default_to_no` for risky
+ * actions), which the card prefers over ValkAde's generic text.
+ */
+export function buildAcceptCommandFromControl(
   requestId: string,
   toolName: string,
   input: unknown,
+  request: Record<string, unknown> = {},
 ): AcceptCommandPayload {
   const rec = input && typeof input === 'object' && !Array.isArray(input) ? (input as Record<string, unknown>) : {};
+  const field = (key: string): string =>
+    typeof request[key] === 'string' ? stripAnsi(request[key] as string).trim() : '';
+  const reason = field('decision_reason');
+  // The CLI flags actions it would default to "no" on; never offer to allow those for the whole session.
+  const risky = request['default_to_no'] === true;
+  const offerSession = !risky && request['suppress_always_allow_rule'] !== true;
   const commandText =
     (toolName === 'Bash' || toolName === 'PowerShell') && typeof rec['command'] === 'string'
       ? rec['command']
@@ -890,18 +1083,55 @@ function buildAcceptCommandFromControl(
   if (typeof rec['file_path'] === 'string' && rec['file_path'].trim()) {
     details.push(`Path: ${rec['file_path'].trim()}`);
   }
+  if (field('blocked_path')) {
+    details.push(`Outside allowed folders: ${field('blocked_path')}`);
+  }
 
   return {
     version: 1,
     requestId,
     kind: 'claude_cli_tool',
-    title: `Claude Code wants to ${formatClaudeToolLabel(toolName).toLowerCase()}`,
-    message: `Approve this ${toolName} action from Claude Code, or deny it to keep working without running it.`,
+    title: field('title') || `Claude Code wants to ${formatClaudeToolLabel(field('display_name') || toolName).toLowerCase()}`,
+    message:
+      field('description') ||
+      `Approve this ${toolName} action from Claude Code, or deny it to keep working without running it.`,
     confirmLabel: 'Allow',
-    confirmSessionLabel: `Allow ${toolName} this session`,
+    ...(offerSession ? { confirmSessionLabel: `Allow ${toolName} this session` } : {}),
     cancelLabel: 'Deny',
     commandText,
     details,
+    ...(reason || risky
+      ? {
+          riskAssessmentStatus: 'ok' as const,
+          riskLevel: risky ? ('high' as const) : ('medium' as const),
+          ...(reason ? { riskDescription: reason } : {}),
+        }
+      : {}),
+  };
+}
+
+/** Plan approval card for Claude Code's `ExitPlanMode` (the plan arrives as markdown in `input.plan`). */
+export function buildPlanConfirmFromControl(requestId: string, input: unknown): PlanConfirmPayload {
+  const rec = input && typeof input === 'object' && !Array.isArray(input) ? (input as Record<string, unknown>) : {};
+  const plan = typeof rec['plan'] === 'string' ? rec['plan'].trim() : '';
+  const heading = /^#{1,6}\s+(.+?)\s*#*\s*$/m.exec(plan)?.[1]?.trim() ?? '';
+  const planFilePath = typeof rec['planFilePath'] === 'string' ? rec['planFilePath'].trim() : '';
+  return {
+    version: 1,
+    requestId,
+    title: (heading || 'Claude Code plan').slice(0, 120),
+    message: plan ? '' : 'Claude Code finished planning. Approve to let it start making changes.',
+    ...(plan ? { markdown: plan } : {}),
+    ...(planFilePath && path.isAbsolute(planFilePath) ? { planFilePath } : {}),
+    confirmLabel: 'Approve plan',
+    cancelLabel: 'Keep planning',
+    feedbackPlaceholder: 'What should change? (optional, sent with Keep planning)',
+    steps: claudePlanSteps(plan),
+    filesToChange: [],
+    currentImplementation: '',
+    risks: [],
+    definitionOfDone: [],
+    resolvedQuestions: [],
   };
 }
 
@@ -950,11 +1180,28 @@ function buildAgentQuestionFromControl(
       })
       .filter((x): x is NonNullable<typeof x> => x !== null);
 
+    const header = typeof q['header'] === 'string' ? q['header'].trim().slice(0, 40) : '';
+    const hint = typeof q['description'] === 'string' ? q['description'].trim() : '';
+    const kind = typeof q['kind'] === 'string' ? q['kind'] : '';
+    const inputKind = kind === 'number' ? 'number' : kind === 'text' || options.length === 0 ? 'text' : undefined;
+    const placeholder = typeof q['placeholder'] === 'string' ? q['placeholder'].trim() : '';
+    const num = (key: string): number | undefined =>
+      typeof q[key] === 'number' && Number.isFinite(q[key]) ? (q[key] as number) : undefined;
     prompts.push({
       id: qid,
       prompt: promptText,
-      options,
+      options: inputKind ? [] : options,
       allowOther: true,
+      ...(header ? { header } : {}),
+      ...(hint ? { hint } : {}),
+      ...(q['multiSelect'] === true && !inputKind ? { multiSelect: true } : {}),
+      ...(inputKind ? { inputKind } : {}),
+      ...(placeholder ? { placeholder } : {}),
+      ...(inputKind === 'number'
+        ? Object.fromEntries(
+            (['min', 'max', 'step', 'defaultValue'] as const).flatMap((k) => (num(k) !== undefined ? [[k, num(k)]] : [])),
+          )
+        : {}),
     });
     meta.push({ id: qid, prompt: promptText, optionLabelById });
   });
@@ -968,10 +1215,11 @@ function buildAgentQuestionFromControl(
       version: 1,
       requestId,
       title: 'Claude Code has a question',
-      message: 'Select an option or enter your own answer so Claude Code can continue.',
+      message: 'Pick an answer or type your own. You can skip questions you do not want to answer.',
       submitLabel: 'Submit answers',
       cancelLabel: 'Cancel',
       questions: prompts,
+      allowSkip: true,
     },
     meta,
   };
@@ -1279,7 +1527,20 @@ function writeJsonLine(child: ChildProcess, obj: Record<string, unknown>): void 
   }
 }
 
+/**
+ * Answer a Claude Code `control_request`. The CLI matches replies on `response.request_id`; a
+ * `request_id` at the top level is silently dropped and leaves the CLI waiting forever.
+ */
+function writeControlResponse(child: ChildProcess, requestId: string, decision?: Record<string, unknown>): void {
+  writeJsonLine(child, {
+    type: 'control_response',
+    response: { subtype: 'success', request_id: requestId, ...(decision ? { response: decision } : {}) },
+  });
+}
+
 const SUBAGENT_MAX_SNAPSHOT_BYTES = 5 * 1024 * 1024;
+/** After Claude Code's background agents finish, how long to wait for its follow-up reply before closing input. */
+const BACKGROUND_REPLY_GRACE_MS = 20_000;
 const LSP_READ_BRIDGE_TOOL_SET = new Set<string>(CLAUDE_CLI_BRIDGE_LSP_READ_TOOLS);
 
 /** Defense-in-depth check for `can_use_tool` control requests on sub-agent turns. */
@@ -1288,6 +1549,7 @@ function isToolDisallowedForSubagent(
   role: ClaudeCliSubagentRoleOptions | null,
   readOnly: boolean,
   allowWebAccess: boolean,
+  researchShell = false,
 ): boolean {
   const name = toolName.trim();
   if (
@@ -1295,6 +1557,7 @@ function isToolDisallowedForSubagent(
     name === 'EnterPlanMode' ||
     name === 'ExitPlanMode' ||
     name === 'Agent' ||
+    name === 'Task' ||
     name === 'CronCreate' ||
     name === 'mcp__valkade__propose_theme' ||
     isSubagentValkadeBridgeTool(name)
@@ -1316,8 +1579,11 @@ function isToolDisallowedForSubagent(
   if (name === 'WebSearch' || name === 'WebFetch' || name === 'mcp__valkade__screenshot_webpage') {
     return !allowWebAccess || !groupAllowed('web');
   }
-  if (name === 'Bash' || name === 'PowerShell' || name === 'mcp__valkade__check_user_terminals') {
-    return readOnly || !groupAllowed('commands');
+  if (name === 'Bash' || name === 'PowerShell') {
+    return (readOnly && !researchShell) || !groupAllowed('commands');
+  }
+  if (name === 'mcp__valkade__check_user_terminals') {
+    return (readOnly && !researchShell) || !groupAllowed('commands');
   }
   if (
     name === 'Edit' ||
@@ -1570,6 +1836,31 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
   const existingSessionId = isSubagent ? null : getClaudeCliSessionId(opts.conversationId);
 
   const effectiveReadOnly = !opts.applyMode || opts.composerMode === 'ask' || role?.readOnly === true;
+  const planTurn = !isSubagent && !effectiveReadOnly && opts.composerMode === 'plan';
+  const researchShell = isSubagent && allowsResearchShell(opts.subagent, effectiveReadOnly);
+  /** Set once the user approves this Plan-mode turn's `ExitPlanMode`. */
+  let planApproved = false;
+  if (!isSubagent) {
+    // The turn starts with the composer's Auto Run; toggling it mid-turn updates this (plan approval reads it).
+    liveAutoApply.set(opts.conversationId, opts.autoApplyMode);
+  }
+  /** In plan mode right now: a Plan-mode turn, or an Agent turn after Claude called `EnterPlanMode`. */
+  let planActive = planTurn;
+  /** Settle every Claude Code sub-agent still shown as running (the CLI process ended). */
+  let finishNativeAgents: (outcome: SubagentOutcome) => void = () => {};
+  /** Claude Code's own sub-agents (`Agent` calls) shown as ValkAde sub-agent conversations, by tool use id. */
+  const nativeAgents = new Map<string, { childId: string; name: string; background: boolean; finished: boolean }>();
+  /** Tool calls those sub-agents made, mapped to the `Agent` call that started them (approval cards name it). */
+  const nativeAgentByToolUse = new Map<string, string>();
+  /** Claude Code's own background agents still running (input must stay open for their approvals). */
+  let runningBackgroundAgents = 0;
+  /** A turn ended while background agents ran: close input once they finish and Claude replies. */
+  let closeInputWhenIdle = false;
+  let idleCloseTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Drives the plan dock: stages, steps, and progress in Plan mode; Claude Code's task checklist otherwise. */
+  const progressTracker = isSubagent
+    ? null
+    : new ClaudeCliPlanTracker(opts.emit, { mode: planTurn ? 'plan' : 'tasks', conversationId: opts.conversationId });
   const needsStrictMcp = isSubagent && (effectiveReadOnly || (role !== null && !role.tools.includes('mcp')));
 
   let mcpConfigPath: string | null = null;
@@ -1583,11 +1874,16 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
         userMessageId: opts.userMessageId,
         modelId,
         effort,
-        applyMode: opts.applyMode && opts.composerMode !== 'ask' && opts.composerMode !== 'plan' && !role?.readOnly,
+        applyMode: !effectiveReadOnly,
         autoApplyMode: opts.autoApplyMode,
+        planMode: planTurn,
+        ...(isSubagent
+          ? {}
+          : { subagentTools: opts.subagentsEnabled === true && settings.useValkadeSubagents === true }),
         allowWebAccess: opts.allowWebAccess && (!role || role.tools.includes('web')),
         isSubagent,
         ...(isSubagent && role ? { allowedToolGroups: role.tools } : {}),
+        ...(researchShell ? { planResearch: true } : {}),
       });
       mcpBridgeAttached = Boolean(mcpConfigPath);
     } catch (err) {
@@ -1675,6 +1971,7 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
       return { outcome: 'aborted', finalText: '', partialText: '', errorDetail: '', touchedPaths: [] };
     }
 
+    progressTracker?.begin();
     child = spawnImpl(cliPath, args, {
       cwd,
       env,
@@ -1728,6 +2025,78 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
     };
     opts.signal.addEventListener('abort', onAbort, { once: true });
 
+    const closeInput = (): void => {
+      if (idleCloseTimer) {
+        clearTimeout(idleCloseTimer);
+        idleCloseTimer = null;
+      }
+      if (spawnedChild.stdin && !spawnedChild.stdin.destroyed) {
+        spawnedChild.stdin.end();
+      }
+    };
+
+    /** Show one of Claude Code's own sub-agents as a ValkAde sub-agent conversation (main turns with a relay). */
+    const startNativeAgent = (toolUseId: string, input: unknown, detail: string): SubagentRef | undefined => {
+      if (isSubagent || !opts.relaySubagent || nativeAgents.has(toolUseId)) {
+        return nativeAgents.has(toolUseId)
+          ? { conversationId: nativeAgents.get(toolUseId)!.childId, name: nativeAgents.get(toolUseId)!.name }
+          : undefined;
+      }
+      const rec = input && typeof input === 'object' && !Array.isArray(input) ? (input as Record<string, unknown>) : {};
+      const childId = randomUUID().replace(/-/g, '');
+      const name = (detail || 'Claude Code sub-agent').slice(0, 80);
+      const background = rec['run_in_background'] === true;
+      nativeAgents.set(toolUseId, { childId, name, background, finished: false });
+      opts.relaySubagent({
+        type: 'subagent_started',
+        conversationId: childId,
+        parentConversationId: opts.conversationId,
+        ...(opts.userMessageId ? { parentTurnId: opts.userMessageId } : {}),
+        name,
+        task: typeof rec['prompt'] === 'string' ? rec['prompt'] : name,
+        statusId: toolUseId,
+        ...(background ? { background: true } : {}),
+      });
+      return { conversationId: childId, name };
+    };
+
+    /**
+     * The Claude Code sub-agent behind an approval request: its tool call's `tool_use_id`, or (when
+     * that call is not in the stream yet) the only sub-agent running if the request names an `agent_id`.
+     */
+    const nativeAgentAsking = (req: Record<string, unknown>): SubagentRef | undefined => {
+      const toolUseId = typeof req['tool_use_id'] === 'string' ? req['tool_use_id'] : '';
+      let agent = nativeAgents.get(nativeAgentByToolUse.get(toolUseId) ?? '');
+      if (!agent && typeof req['agent_id'] === 'string' && req['agent_id']) {
+        const running = [...nativeAgents.values()].filter((a) => !a.finished);
+        agent = running.length === 1 ? running[0] : undefined;
+      }
+      return agent ? { conversationId: agent.childId, name: agent.name } : undefined;
+    };
+
+    const relayNativeAgentEvent = (toolUseId: string, payload: ParsedAgentStreamPayload): void => {
+      const agent = nativeAgents.get(toolUseId);
+      if (agent && !agent.finished) {
+        opts.relaySubagent?.({ type: 'subagent_event', conversationId: agent.childId, payload });
+      }
+    };
+
+    const finishNativeAgent = (toolUseId: string, outcome: SubagentOutcome): void => {
+      const agent = nativeAgents.get(toolUseId);
+      if (agent && !agent.finished) {
+        agent.finished = true;
+        opts.relaySubagent?.({ type: 'subagent_finished', conversationId: agent.childId, outcome });
+      }
+    };
+    finishNativeAgents = (outcome) => {
+      for (const id of nativeAgents.keys()) {
+        finishNativeAgent(id, outcome);
+      }
+      if (idleCloseTimer) {
+        clearTimeout(idleCloseTimer);
+      }
+    };
+
     const handleControlRequest = async (msg: Record<string, unknown>): Promise<void> => {
       const requestId = typeof msg['request_id'] === 'string' ? msg['request_id'] : '';
       const req =
@@ -1740,11 +2109,7 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
 
       const subtype = typeof req['subtype'] === 'string' ? req['subtype'] : '';
       if (subtype !== 'can_use_tool') {
-        writeJsonLine(spawnedChild, {
-          type: 'control_response',
-          request_id: requestId,
-          response: { subtype: 'success' },
-        });
+        writeControlResponse(spawnedChild, requestId);
         return;
       }
 
@@ -1759,15 +2124,82 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
       }
 
       // Sub-agents obey their role's tool groups and read-only policy as defense-in-depth.
-      if (isSubagent && isToolDisallowedForSubagent(toolName, role, effectiveReadOnly, opts.allowWebAccess)) {
-        writeJsonLine(spawnedChild, {
-          type: 'control_response',
-          request_id: requestId,
-          response: {
-            subtype: 'success',
+      if (
+        isSubagent &&
+        isToolDisallowedForSubagent(toolName, role, effectiveReadOnly, opts.allowWebAccess, researchShell)
+      ) {
+        writeControlResponse(spawnedChild, requestId, {
+          behavior: 'deny',
+          message: `${toolName} is not available to this sub-agent.`,
+        });
+        return;
+      }
+
+      // `ExitPlanMode` maps to ValkAde's plan approval card; approving it unlocks edits for the rest of the turn.
+      if (!isSubagent && toolName === 'ExitPlanMode') {
+        if (effectiveReadOnly) {
+          writeControlResponse(spawnedChild, requestId, {
             behavior: 'deny',
-            message: `${toolName} is not available to this sub-agent.`,
-          },
+            message: 'This ValkAde conversation is read-only (Ask mode). Give your answer or plan in your reply instead.',
+          });
+          return;
+        }
+        const decision = await new Promise<{ action: AcceptCommandAction; note: string }>((resolve) => {
+          if (opts.signal.aborted) {
+            resolve({ action: 'cancel', note: '' });
+            return;
+          }
+          pendingApprovals.set(requestId, {
+            conversationId: opts.conversationId,
+            requestId,
+            toolName,
+            resolve: (action, note) => resolve({ action, note }),
+          });
+          const card = buildPlanConfirmFromControl(requestId, input);
+          if (card.planFilePath) {
+            rememberClaudeCliPlanFile(card.planFilePath);
+          }
+          progressTracker?.planProposed(card.steps);
+          opts.emit({ type: 'plan_confirm', planConfirm: card });
+        });
+        if (opts.signal.aborted) {
+          return;
+        }
+        if (decision.action === 'confirm' || decision.action === 'confirm_session') {
+          planApproved = true;
+          planActive = false;
+          progressTracker?.approved();
+          await notifyBridgePlanApproved(opts.conversationId);
+          writeControlResponse(spawnedChild, requestId, {
+            behavior: 'allow',
+            updatedInput: input ?? {},
+            updatedPermissions: [
+              {
+                type: 'setMode',
+                mode: claudeCliPlanApprovalMode(
+                  liveAutoApply.get(opts.conversationId) ?? opts.autoApplyMode,
+                  planTurn || opts.autoApplyMode,
+                ),
+                destination: 'session',
+              },
+            ],
+          });
+        } else {
+          progressTracker?.revising();
+          writeControlResponse(spawnedChild, requestId, {
+            behavior: 'deny',
+            message:
+              decision.note.trim() ||
+              'The user wants to keep planning. Ask what to change or refine the plan, then call ExitPlanMode again.',
+          });
+        }
+        return;
+      }
+
+      if (planActive && !planApproved && toolName === 'mcp__valkade__lsp_rename_symbol') {
+        writeControlResponse(spawnedChild, requestId, {
+          behavior: 'deny',
+          message: 'lsp_rename_symbol is available once the user approves your plan.',
         });
         return;
       }
@@ -1778,7 +2210,7 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
         if (built) {
           const result = await new Promise<{
             action: 'submit' | 'cancel';
-            answers: { questionId: string; optionId?: string; otherText?: string }[];
+            answers: { questionId: string; optionId?: string; optionIds?: string[]; otherText?: string }[];
           }>((resolve) => {
             if (opts.signal.aborted) {
               resolve({ action: 'cancel', answers: [] });
@@ -1794,10 +2226,9 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
           });
 
           if (result.action === 'cancel' || opts.signal.aborted) {
-            writeJsonLine(spawnedChild, {
-              type: 'control_response',
-              request_id: requestId,
-              response: { subtype: 'success', behavior: 'deny', message: 'User cancelled the question prompt.' },
+            writeControlResponse(spawnedChild, requestId, {
+              behavior: 'deny',
+              message: 'User cancelled the question prompt.',
             });
             return;
           }
@@ -1808,10 +2239,13 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
             if (!ans) {
               continue;
             }
-            const picked =
-              (ans.otherText && ans.otherText.trim()) ||
-              (ans.optionId ? q.optionLabelById.get(ans.optionId) : '') ||
-              '';
+            // Multi-select answers list every picked option (and the user's own text) in one string.
+            const optionIds = ans.optionIds ?? (ans.optionId ? [ans.optionId] : []);
+            const own = ans.otherText?.trim() ?? '';
+            const picked = [
+              ...optionIds.map((id) => q.optionLabelById.get(id) ?? '').filter(Boolean),
+              ...(own ? [own] : []),
+            ].join(', ');
             if (picked) {
               answersMap[q.prompt] = picked;
             }
@@ -1820,37 +2254,30 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
             input && typeof input === 'object' && !Array.isArray(input)
               ? { ...(input as Record<string, unknown>), answers: answersMap }
               : { answers: answersMap };
-          writeJsonLine(spawnedChild, {
-            type: 'control_response',
-            request_id: requestId,
-            response: { subtype: 'success', behavior: 'allow', updatedInput },
-          });
+          writeControlResponse(spawnedChild, requestId, { behavior: 'allow', updatedInput });
           return;
         }
       }
 
       // Read-only ValkAde MCP bridge tools (and main-turn sub-agent orchestration tools) are always auto-allowed.
       if (isReadOnlyValkadeBridgeTool(toolName) || (!isSubagent && isSubagentValkadeBridgeTool(toolName))) {
-        writeJsonLine(spawnedChild, {
-          type: 'control_response',
-          request_id: requestId,
-          response: { subtype: 'success', behavior: 'allow', updatedInput: input ?? {} },
-        });
+        writeControlResponse(spawnedChild, requestId, { behavior: 'allow', updatedInput: input ?? {} });
         return;
       }
 
       // Session-remembered tool approvals pass straight through.
       const allowedSet = sessionAllowedTools.get(opts.conversationId);
       if (allowedSet?.has(toolName)) {
-        writeJsonLine(spawnedChild, {
-          type: 'control_response',
-          request_id: requestId,
-          response: { subtype: 'success', behavior: 'allow', updatedInput: input ?? {} },
-        });
+        writeControlResponse(spawnedChild, requestId, { behavior: 'allow', updatedInput: input ?? {} });
         return;
       }
 
-      const card = buildAcceptCommandFromControl(requestId, toolName, input);
+      const nativeAgent = nativeAgentAsking(req);
+      const card: AcceptCommandPayload = {
+        ...buildAcceptCommandFromControl(requestId, toolName, input, req),
+        // Asked by one of Claude Code's own sub-agents: the card says which one.
+        ...(nativeAgent ? { subagent: nativeAgent } : {}),
+      };
       const decision = await new Promise<{ action: AcceptCommandAction; note: string }>((resolve) => {
         if (opts.signal.aborted) {
           resolve({ action: 'cancel', note: '' });
@@ -1859,6 +2286,7 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
         pendingApprovals.set(requestId, {
           conversationId: opts.conversationId,
           ...(opts.subagent?.parentConversationId ? { parentConversationId: opts.subagent.parentConversationId } : {}),
+          ...(nativeAgent ? { subagentConversationId: nativeAgent.conversationId } : {}),
           requestId,
           toolName,
           resolve: (action, note) => resolve({ action, note }),
@@ -1879,18 +2307,10 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
           }
           set.add(toolName);
         }
-        writeJsonLine(spawnedChild, {
-          type: 'control_response',
-          request_id: requestId,
-          response: { subtype: 'success', behavior: 'allow', updatedInput: input ?? {} },
-        });
+        writeControlResponse(spawnedChild, requestId, { behavior: 'allow', updatedInput: input ?? {} });
       } else {
         const reason = decision.note.trim() || `User denied ${toolName} in ValkAde.`;
-        writeJsonLine(spawnedChild, {
-          type: 'control_response',
-          request_id: requestId,
-          response: { subtype: 'success', behavior: 'deny', message: reason },
-        });
+        writeControlResponse(spawnedChild, requestId, { behavior: 'deny', message: reason });
       }
     };
 
@@ -1920,6 +2340,34 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
         return;
       }
 
+      if (type === 'system' && !isSubagent) {
+        const subtype = typeof msg['subtype'] === 'string' ? msg['subtype'] : '';
+        const toolUseId = typeof msg['tool_use_id'] === 'string' ? msg['tool_use_id'] : '';
+        if (subtype === 'task_started' && msg['is_backgrounded'] === true) {
+          const agent = nativeAgents.get(toolUseId);
+          if (agent) {
+            agent.background = true;
+          }
+        } else if (subtype === 'task_notification' && toolUseId) {
+          const status = typeof msg['status'] === 'string' ? msg['status'] : '';
+          finishNativeAgent(toolUseId, status === 'completed' ? 'completed' : status === 'failed' ? 'error' : 'aborted');
+        } else if (subtype === 'background_tasks_changed' && Array.isArray(msg['tasks'])) {
+          runningBackgroundAgents = (msg['tasks'] as unknown[]).filter((t) => {
+            const taskType = t && typeof t === 'object' ? (t as Record<string, unknown>)['task_type'] : '';
+            return typeof taskType === 'string' && taskType.includes('agent');
+          }).length;
+          if (runningBackgroundAgents === 0 && closeInputWhenIdle) {
+            opts.emit({ type: 'background_wait', waiting: false });
+            // Claude answers the finished agents with a new reply; close input after it, or soon if none comes.
+            if (idleCloseTimer) {
+              clearTimeout(idleCloseTimer);
+            }
+            idleCloseTimer = setTimeout(closeInput, BACKGROUND_REPLY_GRACE_MS);
+          }
+        }
+        return;
+      }
+
       if (type === 'control_request') {
         await handleControlRequest(msg);
         return;
@@ -1941,7 +2389,14 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
         return;
       }
 
+      // Claude Code's own sub-agents stream under `parent_tool_use_id`: never part of the main reply.
+      const parentToolUseId =
+        typeof msg['parent_tool_use_id'] === 'string' && !isSubagent ? msg['parent_tool_use_id'] : '';
+
       if (type === 'stream_event') {
+        if (parentToolUseId) {
+          return;
+        }
         const ev =
           msg['event'] && typeof msg['event'] === 'object' && !Array.isArray(msg['event'])
             ? (msg['event'] as Record<string, unknown>)
@@ -2013,6 +2468,37 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
         return;
       }
 
+      if (type === 'assistant' && parentToolUseId) {
+        const message =
+          msg['message'] && typeof msg['message'] === 'object' && !Array.isArray(msg['message'])
+            ? (msg['message'] as Record<string, unknown>)
+            : null;
+        for (const block of Array.isArray(message?.['content']) ? message!['content'] : []) {
+          if (!block || typeof block !== 'object' || Array.isArray(block)) {
+            continue;
+          }
+          const b = block as Record<string, unknown>;
+          if (b['type'] === 'tool_use') {
+            const id = typeof b['id'] === 'string' ? b['id'] : `tool-${Date.now()}`;
+            const name = typeof b['name'] === 'string' ? b['name'] : 'Tool';
+            const detail = summarizeToolInput(name, b['input'], opts.workspaceRoot);
+            const toolDiff = buildClaudeEditToolDiff(name, b['input']);
+            toolInfoById.set(id, { name, detail, startedAt: Date.now(), toolBatch: `cc-sub-${parentToolUseId}`, toolDiff });
+            nativeAgentByToolUse.set(id, parentToolUseId);
+            if (snapshot) {
+              await snapshot.captureBeforeToolEdit(name, b['input']);
+            }
+            relayNativeAgentEvent(parentToolUseId, {
+              type: 'status',
+              status: { id, label: name, detail, state: 'running', source: 'tool' },
+            });
+          } else if (b['type'] === 'text' && typeof b['text'] === 'string' && b['text']) {
+            relayNativeAgentEvent(parentToolUseId, { type: 'chunk', delta: b['text'] });
+          }
+        }
+        return;
+      }
+
       if (type === 'assistant') {
         const message =
           msg['message'] && typeof msg['message'] === 'object' && !Array.isArray(msg['message'])
@@ -2041,12 +2527,16 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
           if (b['type'] === 'tool_use') {
             const id = typeof b['id'] === 'string' ? b['id'] : `tool-${Date.now()}`;
             const name = typeof b['name'] === 'string' ? b['name'] : 'Tool';
-            const detail = summarizeToolInput(name, b['input'], opts.workspaceRoot);
+            const detail =
+              describeClaudeTaskCall(name, b['input'], (taskId) => progressTracker?.subjectOf(taskId)) ??
+              summarizeToolInput(name, b['input'], opts.workspaceRoot);
             const toolDiff = buildClaudeEditToolDiff(name, b['input']);
             const prev = toolInfoById.get(id);
             const startedAt = prev?.startedAt ?? Date.now();
             const toolBatch = prev?.toolBatch || assistantBatch;
             toolInfoById.set(id, { name, detail, startedAt, toolBatch, toolDiff });
+            progressTracker?.onToolUse(id, name, b['input']);
+            const nativeAgent = name === 'Agent' || name === 'Task' ? startNativeAgent(id, b['input'], detail) : undefined;
             if (snapshot) {
               await snapshot.captureBeforeToolEdit(name, b['input']);
             }
@@ -2062,6 +2552,7 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
                 state: 'running',
                 source: 'tool',
                 toolBatch,
+                ...(nativeAgent ? { subagent: nativeAgent } : {}),
               },
             });
           } else if (
@@ -2076,6 +2567,34 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
           }
         }
         streamedTextInCurrentMessage = false;
+        return;
+      }
+
+      if (type === 'user' && parentToolUseId) {
+        const message =
+          msg['message'] && typeof msg['message'] === 'object' && !Array.isArray(msg['message'])
+            ? (msg['message'] as Record<string, unknown>)
+            : null;
+        for (const block of Array.isArray(message?.['content']) ? message!['content'] : []) {
+          const b = block && typeof block === 'object' && !Array.isArray(block) ? (block as Record<string, unknown>) : null;
+          if (b?.['type'] !== 'tool_result' || typeof b['tool_use_id'] !== 'string') {
+            continue;
+          }
+          const info = toolInfoById.get(b['tool_use_id']);
+          const isErr = b['is_error'] === true;
+          relayNativeAgentEvent(parentToolUseId, {
+            type: 'status',
+            status: {
+              id: b['tool_use_id'],
+              label: info?.name ?? 'Tool',
+              detail: info?.detail ?? '',
+              state: isErr ? 'error' : 'complete',
+              source: 'tool',
+              ...(!isErr && info?.toolDiff ? { toolDiff: info.toolDiff } : {}),
+              ...(info ? { durationMs: Math.max(0, Date.now() - info.startedAt) } : {}),
+            },
+          });
+        }
         return;
       }
 
@@ -2095,6 +2614,22 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
             const info = toolInfoById.get(id);
             const isErr = b['is_error'] === true;
             const resultText = extractToolResultText(b['content']).trim();
+            progressTracker?.onToolResult(id, msg['tool_use_result'], resultText, isErr);
+            if (!isSubagent && !isErr && info?.name === 'EnterPlanMode') {
+              // Claude switched itself into plan mode: from here this turn plans and waits for approval.
+              planActive = true;
+              planApproved = false;
+              progressTracker?.enterPlanMode();
+              await notifyBridgePlanEntered(opts.conversationId);
+            }
+            const nativeAgent = nativeAgents.get(id);
+            if (nativeAgent && !nativeAgent.background) {
+              if (/^Async agent launched/i.test(resultText)) {
+                nativeAgent.background = true;
+              } else {
+                finishNativeAgent(id, isErr ? 'error' : 'completed');
+              }
+            }
             const durationMs = info ? Math.max(0, Date.now() - info.startedAt) : undefined;
             const detail =
               isErr && resultText
@@ -2138,6 +2673,7 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
                 ...(!isErr && info?.toolDiff ? { toolDiff: info.toolDiff } : {}),
                 ...(durationMs !== undefined ? { durationMs } : {}),
                 ...(subagentRef ? { subagent: subagentRef } : {}),
+                ...(nativeAgent ? { subagent: { conversationId: nativeAgent.childId, name: nativeAgent.name } } : {}),
               },
             });
           }
@@ -2207,9 +2743,17 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
           }
         }
 
-        // Close stdin so the persistent stream-json process terminates cleanly after this turn.
-        if (spawnedChild.stdin && !spawnedChild.stdin.destroyed) {
-          spawnedChild.stdin.end();
+        // Close stdin so the persistent stream-json process terminates cleanly after this turn, unless
+        // Claude Code's background agents still run: their approvals need input, and Claude replies again
+        // once they finish (a later `result`).
+        if (runningBackgroundAgents > 0) {
+          if (!closeInputWhenIdle) {
+            // The reply is done; the turn stays open for the agents (a message sent now waits for it).
+            opts.emit({ type: 'background_wait', waiting: true });
+          }
+          closeInputWhenIdle = true;
+        } else {
+          closeInput();
         }
       }
     };
@@ -2306,6 +2850,7 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
           opts.emit({ type: 'chunk', delta: `Error: ${msg}` });
         }
       }
+      progressTracker?.finish('error');
       return {
         outcome: 'error',
         finalText: '',
@@ -2315,6 +2860,7 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
       };
     }
 
+    progressTracker?.finish('completed');
     const finalText = (lastResultText || accumulatedText).trim();
     return {
       outcome: 'completed',
@@ -2333,6 +2879,7 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
     if (isSubagent) {
       sessionAllowedTools.delete(opts.conversationId);
     }
+    finishNativeAgents(opts.signal.aborted ? 'aborted' : 'completed');
     cancelConversationPendingCards(opts.conversationId);
     await cleanupMcpConfig();
   }

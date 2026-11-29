@@ -1,8 +1,6 @@
 /* Plan panel (IDE flat). Dock: a tab on the composer's top edge. Transcript: one collapsible row. */
 
 app-planner-checklist {
-  /* Query container for the narrow-width stage strip. */
-  container: plan-panel / inline-size;
   display: block;
   min-width: 0;
 }
@@ -147,81 +145,6 @@ app-planner-checklist .plan__spinner {
   height: 0.95rem;
 }
 
-/* Stage strip: Discover › Plan › Review › Run */
-app-planner-checklist .plan__stages {
-  display: flex;
-  flex-shrink: 0;
-  align-items: center;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  font-size: 0.64rem;
-  letter-spacing: 0.03em;
-}
-
-app-planner-checklist .plan__stage {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.2rem;
-  color: color-mix(in srgb, var(--t-text-muted) 70%, transparent);
-}
-
-app-planner-checklist .plan__stage + .plan__stage::before {
-  content: '';
-  width: 0.7rem;
-  height: 1px;
-  margin: 0 0.3rem;
-  background: var(--t-border-subtle, var(--t-border));
-}
-
-app-planner-checklist .plan__stage-mark {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 0.7rem;
-  height: 0.7rem;
-}
-
-app-planner-checklist .plan__stage--todo .plan__stage-mark::before,
-app-planner-checklist .plan__stage--current .plan__stage-mark::before {
-  content: '';
-  width: 5px;
-  height: 5px;
-  border: 1px solid currentColor;
-  border-radius: 50% !important;
-}
-
-app-planner-checklist .plan__stage--done {
-  color: var(--t-text-muted);
-}
-
-app-planner-checklist .plan__stage--done .plan__stage-mark {
-  color: var(--t-process-c);
-}
-
-app-planner-checklist .plan__stage--current {
-  color: var(--plan-accent);
-  font-weight: 600;
-}
-
-app-planner-checklist .plan__stage--current .plan__stage-mark::before {
-  background: currentColor;
-}
-
-app-planner-checklist .plan--working .plan__stage--current .plan__stage-mark::before {
-  animation: plan-stage-pulse 1.3s ease-in-out infinite;
-}
-
-app-planner-checklist .plan__stage--failed {
-  color: var(--t-log-level-error);
-  font-weight: 600;
-}
-
-app-planner-checklist .plan__stage--stopped {
-  color: var(--t-text-muted);
-  font-weight: 600;
-}
-
 app-planner-checklist .plan__count {
   flex-shrink: 0;
   min-width: 2.2rem;
@@ -271,6 +194,43 @@ app-planner-checklist .plan__message {
 app-planner-checklist .plan__path {
   margin-left: 0.25rem;
   color: var(--t-secondary);
+}
+
+app-planner-checklist .plan__feedback {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 0.3rem 0.45rem;
+  border: 1px solid var(--t-border-subtle, var(--t-border));
+  border-radius: var(--chat-radius-sm) !important;
+  background: var(--t-input-bg, var(--t-bg));
+  color: var(--t-input-fg, var(--t-fg));
+  font: inherit;
+  font-size: 0.72rem;
+  resize: vertical;
+}
+
+app-planner-checklist .plan__feedback:focus {
+  outline: none;
+  border-color: var(--t-primary);
+}
+
+app-planner-checklist .plan__open-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  align-self: flex-start;
+  padding: 0.1rem 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 0.7rem;
+  color: var(--t-secondary);
+  cursor: pointer;
+}
+
+app-planner-checklist .plan__open-file:hover,
+app-planner-checklist .plan__open-file:focus-visible {
+  text-decoration: underline;
 }
 
 /* Steps */
@@ -534,58 +494,12 @@ app-planner-checklist .hitl-btn-spinner-host ngx-spinner {
   pointer-events: none;
 }
 
-/* Stage strip: only the current stage is named until the panel has room for all four. */
-app-planner-checklist .plan__stage-label {
-  display: none;
-}
-
-app-planner-checklist .plan__stage--current .plan__stage-label,
-app-planner-checklist .plan__stage--failed .plan__stage-label,
-app-planner-checklist .plan__stage--stopped .plan__stage-label {
-  display: inline;
-}
-
-app-planner-checklist .plan__stage + .plan__stage::before {
-  width: 0.45rem;
-  margin: 0 0.2rem;
-}
-
-@container plan-panel (min-width: 680px) {
-  app-planner-checklist .plan__stage-label {
-    display: inline;
-  }
-
-  app-planner-checklist .plan__stage + .plan__stage::before {
-    width: 0.7rem;
-    margin: 0 0.3rem;
-  }
-}
-
-@container plan-panel (max-width: 340px) {
-  app-planner-checklist .plan__stages {
-    display: none;
-  }
-}
-
-@keyframes plan-stage-pulse {
-  0%,
-  100% {
-    opacity: 0.45;
-  }
-  50% {
-    opacity: 1;
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   app-planner-checklist .plan__bar-fill,
   app-planner-checklist .plan__detail-summary::before {
     transition: none;
   }
 
-  app-planner-checklist .plan--working .plan__stage--current .plan__stage-mark::before {
-    animation: none;
-  }
 }
 
 app-planner-checklist .plan__title + .plan__status::before {

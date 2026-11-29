@@ -151,6 +151,7 @@ export function startClaudeCliSubagent(request: ClaudeCliSubagentRunRequest, rel
           parentTurnId: request.parentTurnId ?? '',
           name: request.name,
           role,
+          ...(request.planResearch ? { planResearch: true } : {}),
         },
         workspaceId: request.workspaceId ?? null,
         workspaceRoot: request.workspaceRoot?.trim() || null,

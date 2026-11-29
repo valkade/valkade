@@ -219,6 +219,7 @@ declare global {
     onMessagePlanConfirm?: (
       callback: (event: unknown, conversationId: string, payload: import('@shared/index').PlanConfirmPayload) => void,
     ) => void;
+    onMessageBackgroundWait?: (callback: (event: unknown, conversationId: string, waiting: boolean) => void) => void;
     onMessageAgentQuestion?: (
       callback: (event: unknown, conversationId: string, payload: import('@shared/index').AgentQuestionPayload) => void,
     ) => void;
@@ -263,7 +264,7 @@ declare global {
       conversationId: string,
       action: 'submit' | 'cancel',
       requestId: string,
-      answers?: { questionId: string; optionId?: string; otherText?: string }[],
+      answers?: { questionId: string; optionId?: string; optionIds?: string[]; otherText?: string }[],
     ) => Promise<{ ok: boolean; error?: string }>;
     syncAutoApplyMode: (conversationId: string, autoApplyMode: boolean) => Promise<{ ok: boolean; error?: string }>;
     syncAdminElevation: (conversationId: string, granted: boolean) => Promise<{ ok: boolean; error?: string }>;

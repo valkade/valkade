@@ -125,6 +125,8 @@ class SubagentRun:
     parent_turn_id: str = ''
     #: Editor mode of the spawning stream (a queued sub-agent may start after the parent's next turn began).
     apply_mode: bool = False
+    #: Spawned by a Claude Code main turn in Plan mode before its plan was approved (research only).
+    plan_research: bool = False
     #: The Settings role it runs as; None for a plain clone of the main agent.
     role: RuntimeSubagentRole | None = None
     #: The role's source when it differs from the main agent's (pinned for the child's task); None
@@ -786,6 +788,7 @@ async def _run_claude_cli_subagent(run: SubagentRun, connection: RuntimeConnecti
                 'thinking_mode': (connection.thinking_mode or 'default').strip(),
                 'apply_mode': bool(run.apply_mode),
                 'auto_apply_mode': bool(run.parent.auto_apply_mode),
+                'plan_research': bool(run.plan_research),
                 'workspace_root': (run.child.workspace_path or '').strip(),
                 'workspace_id': (run.child.workspace_id or '').strip(),
                 'role': role_payload,

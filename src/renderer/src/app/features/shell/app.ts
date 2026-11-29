@@ -113,6 +113,7 @@ import {
 import { editorGridLayoutFromPersistedState, serializeEditorGridOpenTabs } from './editor-grid/editor-grid-persistence';
 import { EditorGridComponent, type EditorGridFileDrop } from './editor-grid/editor-grid';
 import {
+  editorModelKeyForAbsolutePath,
   isTurnDiffModelKey,
   relativePathFromModelKey,
   TURN_DIFF_MODEL_KEY_PREFIX,
@@ -966,6 +967,7 @@ export class App implements OnInit, OnDestroy {
         speed: this.ttsSpeechSpeed(),
       }),
       onPlannerComplete: (conversationId) => this.setBuildPlanTabInactive(conversationId),
+      onTurnSettled: (conversationId, outcome) => this.sendQueuedMessage(conversationId, outcome),
       onConversationLoaded: (conversationId, contextTokens) => {
         // A reopened conversation whose checkpoint Python kept: resume its last measured reading
         // (this window has none yet) rather than the transcript estimate.
@@ -1051,6 +1053,15 @@ export class App implements OnInit, OnDestroy {
       this.hydrateChatWindowStateFromConfig(config);
     });
 
+    // A message queued behind a turn that ended while its conversation was off screen goes out on return.
+    effect(() => {
+      const id = this.activeConversationId();
+      if (!id || !this.conversationSession.queuedMessages().has(id) || this.pendingIds().has(id)) {
+        return;
+      }
+      untracked(() => this.sendQueuedMessage(id, 'completed'));
+    });
+
     this.electron.buildPlanOpen$.pipe(takeUntilDestroyed()).subscribe(({ conversationId, payload }) => {
       const planId = payload.planId?.trim();
       const relativePath = payload.relativePath?.trim();
@@ -1062,6 +1073,17 @@ export class App implements OnInit, OnDestroy {
       if (conversationId === this.activeConversationId()) {
         this.openOrFocusBuildPlanTab(norm, planId, true);
       }
+    });
+
+    // Claude Code plans open as read-only previews when the plan arrives, and again from "Open full plan".
+    this.electron.planConfirm$.pipe(takeUntilDestroyed()).subscribe(({ conversationId, payload }) => {
+      const planFilePath = payload.planFilePath?.trim();
+      if (planFilePath && conversationId === this.activeConversationId()) {
+        void this.openClaudePlanTab(planFilePath);
+      }
+    });
+    this.electron.claudePlanFileOpen$.pipe(takeUntilDestroyed()).subscribe((planFilePath) => {
+      void this.openClaudePlanTab(planFilePath);
     });
 
     this.electron.buildPlanChunk$.pipe(takeUntilDestroyed()).subscribe(({ conversationId, payload }) => {
@@ -1639,7 +1661,10 @@ export class App implements OnInit, OnDestroy {
    * first (its partial reply is kept as interrupted); otherwise a pending turn blocks the send
    * (voice capture, HITL `send-response`).
    */
-  async onMessageSent(text: string, opts?: { interrupt?: boolean }): Promise<void> {
+  async onMessageSent(
+    text: string,
+    opts?: { interrupt?: boolean; attachments?: readonly ChatContextFile[] },
+  ): Promise<void> {
     const convId = this.activeConversationId();
     if (!convId) return;
     if (this.conversationSession.isSubagentConversation(convId)) {
@@ -1647,12 +1672,21 @@ export class App implements OnInit, OnDestroy {
       return;
     }
     const normalized = text.trim();
-    const attachments = this.composerContextFiles();
+    const attachments = opts?.attachments ?? this.composerContextFiles();
     if (!normalized && attachments.length === 0) return;
     if (this.conversationSession.drainingConversationIds().has(convId)) return;
     const interrupting = this.pendingIds().has(convId);
     if (interrupting && !opts?.interrupt) return;
     if (this.contextChatBlocked()) {
+      return;
+    }
+    if (interrupting && this.conversationSession.backgroundWaitingIds().has(convId)) {
+      // Claude Code's background agents keep this turn open: interrupting would kill them, so the
+      // message waits and goes out when the turn ends.
+      this.conversationSession.queueMessage(convId, normalized, attachments);
+      if (!opts?.attachments) {
+        this.clearChatContextFiles();
+      }
       return;
     }
     // Read while `convId` is still the active conversation: the user may switch during the awaits
@@ -1671,7 +1705,9 @@ export class App implements OnInit, OnDestroy {
         await this.tts.beginAssistantSpeechTurn();
       }
       const structuredContent = await this.buildStructuredContent(normalized, attachments);
-      this.clearChatContextFiles();
+      if (!opts?.attachments) {
+        this.clearChatContextFiles();
+      }
       const userMessageId = this.conversationSession.pushMessage(
         'user',
         normalized,
@@ -1718,6 +1754,26 @@ export class App implements OnInit, OnDestroy {
       }
       this.conversationSession.resetStreamUiOnSendFailure(convId);
     }
+  }
+
+  /**
+   * The turn a message was queued behind ended: send it, or put it back in the composer when the
+   * user stopped that turn. A conversation that is not on screen keeps it until it is reopened.
+   */
+  private sendQueuedMessage(conversationId: string, outcome: string): void {
+    if (conversationId !== this.activeConversationId()) {
+      return;
+    }
+    const queued = this.conversationSession.takeQueuedMessage(conversationId);
+    if (!queued) {
+      return;
+    }
+    if (outcome === 'aborted') {
+      this.composerDraft.set([queued.text, this.composerDraft()].filter((t) => t.trim()).join('\n\n'));
+      this.chatContextFiles.update((files) => [...files, ...queued.attachments]);
+      return;
+    }
+    void this.onMessageSent(queued.text, { attachments: queued.attachments });
   }
 
   /**
@@ -2453,6 +2509,16 @@ export class App implements OnInit, OnDestroy {
     this.fileTabContextMenuX.set(ev.x);
     this.fileTabContextMenuY.set(ev.y);
     this.fileTabContextMenuVisible.set(true);
+  }
+
+  /** Show a Claude Code plan file in a read-only markdown preview tab, refreshed to its latest revision. */
+  private async openClaudePlanTab(absolutePath: string): Promise<void> {
+    // An already open plan keeps its model; a revised plan (Keep planning → new ExitPlanMode) must replace it.
+    const res = await this.electron.readAbsoluteFile(absolutePath);
+    if (res.ok && res.content !== undefined) {
+      this.monacoStore.setModelContentSynced(editorModelKeyForAbsolutePath(absolutePath), res.content);
+    }
+    this.openFileTabInFocusedSlot({ absolutePath, outsideWorkspace: true, previewOnly: true });
   }
 
   protected openOrFocusBuildPlanTab(relativePath: string, planId: string, active: boolean): void {

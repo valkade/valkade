@@ -3,6 +3,7 @@
  * Workspace chrome and Monaco tabs remain in {@link App}.
  */
 import { DestroyRef, Injectable, computed, effect, inject, signal, untracked } from '@angular/core';
+import type { ChatContextFile } from '../chat/chat-context-bar/chat-context-file';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import type {
   AppConfig,
@@ -158,10 +159,18 @@ export function pickTtsFlushText(streamedPrimary: string, finalText: string): st
   return b.length >= a.length ? finalText : streamedPrimary;
 }
 
+/** A message held until its conversation's open turn ends. */
+export interface QueuedMessage {
+  text: string;
+  attachments: ChatContextFile[];
+}
+
 export interface ConversationSessionHooks {
   getCurrentWorkspaceId: () => string | null;
   getSpeechSettings: () => { enabled: boolean; voice: string; speed: number };
   onPlannerComplete?: (conversationId: string) => void;
+  /** A conversation's turn ended (`message-done`): a message queued behind it can go out now. */
+  onTurnSettled?: (conversationId: string, outcome: string) => void;
   /** `contextTokens`: the meter's last reading, when Python kept the conversation's checkpoint. */
   onConversationLoaded?: (conversationId: string, contextTokens?: number) => void;
 }
@@ -176,6 +185,13 @@ export class ConversationSessionService {
 
   readonly messages = signal<ChatMessage[]>([]);
   readonly pendingIds = signal<Set<string>>(new Set());
+  /**
+   * Conversations whose Claude Code turn has replied but stays open for its background agents.
+   * Sending then queues the message (see {@link queuedMessages}) instead of interrupting the agents.
+   */
+  readonly backgroundWaitingIds = signal<ReadonlySet<string>>(new Set());
+  /** Messages sent while their conversation's turn waited on background agents, sent when it ends. */
+  readonly queuedMessages = signal<ReadonlyMap<string, QueuedMessage>>(new Map());
   readonly loading = computed(() => {
     const id = this.activeConversationId();
     return id != null && this.pendingIds().has(id);
@@ -429,6 +445,12 @@ export class ConversationSessionService {
       this.trackSubagentApproval(payload.subagent?.conversationId, payload.requestId);
     });
 
+    this.electron.backgroundWait$.pipe(this.unfenced(), takeUntilDestroyed(this.destroyRef)).subscribe(({ conversationId, waiting }) => {
+      if (this.pendingIds().has(conversationId)) {
+        this.setBackgroundWaiting(conversationId, waiting);
+      }
+    });
+
     this.electron.plannerProgress$.pipe(this.unfenced(), takeUntilDestroyed(this.destroyRef)).subscribe(({ conversationId, planner }) => {
       if (conversationId === this.activeConversationId()) {
         this.streamingPlanner.set(planner);
@@ -556,6 +578,45 @@ export class ConversationSessionService {
       next.delete(id);
       return next;
     });
+    this.setBackgroundWaiting(id, false);
+  }
+
+  private setBackgroundWaiting(conversationId: string, waiting: boolean): void {
+    if (this.backgroundWaitingIds().has(conversationId) === waiting) {
+      return;
+    }
+    this.backgroundWaitingIds.update((s) => {
+      const next = new Set(s);
+      if (waiting) next.add(conversationId);
+      else next.delete(conversationId);
+      return next;
+    });
+  }
+
+  /** Hold a message until the conversation's open turn ends (a second one is appended to the first). */
+  queueMessage(conversationId: string, text: string, attachments: readonly ChatContextFile[]): void {
+    this.queuedMessages.update((m) => {
+      const next = new Map(m);
+      const prev = next.get(conversationId);
+      next.set(conversationId, {
+        text: prev ? [prev.text, text].filter(Boolean).join('\n\n') : text,
+        attachments: [...(prev?.attachments ?? []), ...attachments],
+      });
+      return next;
+    });
+  }
+
+  /** Remove and return a conversation's queued message (to send it, or to put it back in the composer). */
+  takeQueuedMessage(conversationId: string): QueuedMessage | undefined {
+    const queued = this.queuedMessages().get(conversationId);
+    if (queued) {
+      this.queuedMessages.update((m) => {
+        const next = new Map(m);
+        next.delete(conversationId);
+        return next;
+      });
+    }
+    return queued;
   }
 
   /**
@@ -928,6 +989,10 @@ export class ConversationSessionService {
 
     if (planner?.phase === 'complete') {
       this.hooks.onPlannerComplete?.(conversationId);
+    }
+    if (this.queuedMessages().has(conversationId)) {
+      // After this turn is saved, so the queued message becomes the next turn.
+      queueMicrotask(() => this.hooks.onTurnSettled?.(conversationId, outcome));
     }
     const endedEarly: TurnEndedEarly | undefined =
       outcome === 'completed' ? undefined : outcome === 'aborted' ? 'stopped' : 'error';

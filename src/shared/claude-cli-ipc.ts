@@ -31,6 +31,11 @@ export interface ClaudeCliSettings {
   promptIdleCompaction: boolean;
   /** Attach ValkAde's local MCP bridge (LSP, user terminals, semantic search, screenshots, themes). */
   bridgeWorkspaceTools: boolean;
+  /**
+   * Replace Claude Code's built-in sub-agents (`Agent`: Explore, Plan, general-purpose) with ValkAde
+   * sub-agents and the roles in Settings → Subagents. Needs the bridge and Subagents enabled.
+   */
+  useValkadeSubagents: boolean;
 }
 
 /** Read-only LSP tools exposed by the ValkAde MCP bridge. */
@@ -75,6 +80,7 @@ export const DEFAULT_CLAUDE_CLI_SETTINGS: Readonly<ClaudeCliSettings> = Object.f
   captureTurnDiffs: true,
   promptIdleCompaction: false,
   bridgeWorkspaceTools: true,
+  useValkadeSubagents: false,
 });
 
 export function normalizeClaudeCliSettings(raw: unknown): ClaudeCliSettings {
@@ -93,6 +99,7 @@ export function normalizeClaudeCliSettings(raw: unknown): ClaudeCliSettings {
     captureTurnDiffs: typeof obj['captureTurnDiffs'] === 'boolean' ? obj['captureTurnDiffs'] : true,
     promptIdleCompaction: typeof obj['promptIdleCompaction'] === 'boolean' ? obj['promptIdleCompaction'] : false,
     bridgeWorkspaceTools: typeof obj['bridgeWorkspaceTools'] === 'boolean' ? obj['bridgeWorkspaceTools'] : true,
+    useValkadeSubagents: obj['useValkadeSubagents'] === true,
   };
 }
 

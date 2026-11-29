@@ -116,6 +116,9 @@ export const createChatApi = (ipcRenderer: PreloadIpc) => ({
   onMessagePlanConfirm: (
     callback: (event: unknown, conversationId: string, payload: unknown) => void,
   ) => ipcRenderer.on('message-plan-confirm', callback),
+  onMessageBackgroundWait: (
+    callback: (event: unknown, conversationId: string, waiting: boolean) => void,
+  ) => ipcRenderer.on('message-background-wait', callback),
   onMessageAgentQuestion: (
     callback: (event: unknown, conversationId: string, payload: unknown) => void,
   ) => ipcRenderer.on('message-agent-question', callback),
@@ -187,7 +190,7 @@ export const createChatApi = (ipcRenderer: PreloadIpc) => ({
     conversationId: string,
     action: 'submit' | 'cancel',
     requestId: string,
-    answers?: { questionId: string; optionId?: string; otherText?: string }[],
+    answers?: { questionId: string; optionId?: string; optionIds?: string[]; otherText?: string }[],
   ) =>
     ipcRenderer.invoke('agent-question-answers', conversationId, action, requestId, answers ?? []),
   syncAutoApplyMode: (conversationId: string, autoApplyMode: boolean) =>

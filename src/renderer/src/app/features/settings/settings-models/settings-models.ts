@@ -332,7 +332,13 @@ export class SettingsModels {
   }
 
   protected async toggleClaudeCliSetting(
-    key: 'fastMode' | 'routeApprovals' | 'captureTurnDiffs' | 'promptIdleCompaction' | 'bridgeWorkspaceTools',
+    key:
+      | 'fastMode'
+      | 'routeApprovals'
+      | 'captureTurnDiffs'
+      | 'promptIdleCompaction'
+      | 'bridgeWorkspaceTools'
+      | 'useValkadeSubagents',
     value: boolean,
   ): Promise<void> {
     if (await this.claudeCli.updateSettings({ [key]: value })) {

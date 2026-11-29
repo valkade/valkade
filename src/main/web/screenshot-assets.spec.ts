@@ -103,6 +103,7 @@ describe('local PNG screenshot assets', () => {
     expect((await captureAssetResponse(await saveCaptureAsset(png))).status).toBe(200);
   });
 
+  // Seeds 200 files: past the default 5s on Windows CI runners.
   it('bounds default disk retention and records storage tombstones', async () => {
     const first = await saveCaptureAsset(png);
     // Seed a full legacy store without 200 serial metadata rewrites (slow on Windows).
@@ -117,7 +118,7 @@ describe('local PNG screenshot assets', () => {
     expect(await getCaptureAssetStatus(first)).toEqual({ state: 'expired', reason: 'storage' });
     expect((await captureAssetResponse(first)).status).toBe(410);
     expect((await captureAssetResponse('nemo-asset://capture/' + 'f'.repeat(32) + '.png')).status).toBe(404);
-  });
+  }, 20_000);
 });
 
 describe('capture lifecycle and persistent metadata', () => {

@@ -66,6 +66,7 @@ function mockElectron(overrides: Partial<{
   getLiveTurn: ElectronService['getLiveTurn'];
 }> = {}) {
   const doneSubject = new Subject<DoneEvent>();
+  const backgroundWaitSubject = new Subject<{ conversationId: string; waiting: boolean }>();
   const chunkSubject = new Subject<{ conversationId: string; delta: string; streamTag?: string }>();
   const llmStatusSubject = new Subject<{ conversationId: string; status: LlmStatus }>();
   const acceptCommandSubject = new Subject<{ conversationId: string; payload: AcceptCommandPayload }>();
@@ -96,6 +97,7 @@ function mockElectron(overrides: Partial<{
     acceptCommand$: acceptCommandSubject.asObservable(),
     deleteConfirm$: new Subject().asObservable(),
     plannerProgress$: new Subject().asObservable(),
+    backgroundWait$: backgroundWaitSubject.asObservable(),
     planConfirm$: new Subject().asObservable(),
     agentQuestion$: new Subject().asObservable(),
     themeProposal$: new Subject().asObservable(),
@@ -167,6 +169,7 @@ function mockElectron(overrides: Partial<{
   return {
     electron,
     doneSubject,
+    backgroundWaitSubject,
     chunkSubject,
     llmStatusSubject,
     acceptCommandSubject,
@@ -188,6 +191,7 @@ describe('ConversationSessionService', () => {
   function setup(overrides?: Parameters<typeof mockElectron>[0]): {
     service: ConversationSessionService;
     doneSubject: Subject<DoneEvent>;
+    backgroundWaitSubject: Subject<{ conversationId: string; waiting: boolean }>;
     chunkSubject: Subject<{ conversationId: string; delta: string; streamTag?: string }>;
     llmStatusSubject: Subject<{ conversationId: string; status: LlmStatus }>;
     acceptCommandSubject: Subject<{ conversationId: string; payload: AcceptCommandPayload }>;
@@ -202,6 +206,7 @@ describe('ConversationSessionService', () => {
     const {
       electron,
       doneSubject,
+      backgroundWaitSubject,
       chunkSubject,
       llmStatusSubject,
       acceptCommandSubject,
@@ -234,6 +239,7 @@ describe('ConversationSessionService', () => {
     return {
       service,
       doneSubject,
+      backgroundWaitSubject,
       chunkSubject,
       llmStatusSubject,
       acceptCommandSubject,
@@ -406,6 +412,41 @@ describe('ConversationSessionService', () => {
     const msgs = service.messages();
     expect(msgs[1]?.role === 'assistant' && msgs[1].editedFiles?.[0]?.status).toBe('reset');
     expect(msgs[3]?.role === 'assistant' && msgs[3].editedFiles?.[0]?.status).toBe('kept');
+  });
+
+  it('tracks turns kept open by background agents and hands queued messages over when they end', async () => {
+    const { service, doneSubject, backgroundWaitSubject } = setup();
+    const settled: [string, string][] = [];
+    service.bindHooks({
+      getCurrentWorkspaceId: () => 'ws-1',
+      getSpeechSettings: () => ({ enabled: false, voice: '', speed: 1 }),
+      onTurnSettled: (id, outcome) => settled.push([id, outcome]),
+    });
+    service.activeConversationId.set('test-conv');
+
+    // Only a running turn can wait on background agents.
+    backgroundWaitSubject.next({ conversationId: 'test-conv', waiting: true });
+    expect(service.backgroundWaitingIds().has('test-conv')).toBe(false);
+    service.addPending('test-conv');
+    backgroundWaitSubject.next({ conversationId: 'test-conv', waiting: true });
+    expect(service.backgroundWaitingIds().has('test-conv')).toBe(true);
+
+    service.queueMessage('test-conv', 'Also add tests', []);
+    service.queueMessage('test-conv', 'And docs', []);
+    expect(service.queuedMessages().get('test-conv')?.text).toBe('Also add tests\n\nAnd docs');
+
+    doneSubject.next({ conversationId: 'test-conv', outcome: 'completed' });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(service.backgroundWaitingIds().has('test-conv')).toBe(false);
+    expect(settled).toEqual([['test-conv', 'completed']]);
+    expect(service.takeQueuedMessage('test-conv')?.text).toBe('Also add tests\n\nAnd docs');
+    expect(service.queuedMessages().has('test-conv')).toBe(false);
+
+    // Turns with nothing queued do not call the hook.
+    service.addPending('test-conv');
+    doneSubject.next({ conversationId: 'test-conv', outcome: 'completed' });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(settled).toHaveLength(1);
   });
 
   it('queues workspace notes per conversation until taken', () => {

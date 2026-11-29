@@ -15,9 +15,14 @@ import {
 } from '../shared';
 import { subagentSource } from '../shared/subagent-sources';
 import {
+  buildAcceptCommandFromControl,
   buildClaudeCliArgs,
+  buildPlanConfirmFromControl,
   buildClaudeUserMessageContent,
   buildValkadeMcpConfig,
+  claudeCliPlanApprovalMode,
+  clearClaudeCliConversationState,
+  formatClaudeToolLabel,
   hasPendingClaudeCliApproval,
   hasPendingClaudeCliQuestion,
   isReadOnlyValkadeBridgeTool,
@@ -25,14 +30,37 @@ import {
   resolveClaudeCliApproval,
   resolveClaudeCliQuestion,
   runClaudeCliChatTurn,
+  setClaudeCliLiveAutoApply,
   runClaudeCliTurnWithSummary,
   sanitizeClaudeSuggestedTitle,
   setClaudeCliBridgeForTests,
   setClaudeCliSpawnForTests,
   suggestClaudeCliConversationTitle,
 } from './claude-cli-runner';
+import { isClaudeCliPlanFile, resetClaudeCliPlanFilesForTests } from './claude-cli-plan-files';
 import { configureClaudeCliStatusForTests } from './claude-cli-status';
 import { createPinnedClaudeCliProvider } from './config/defaults';
+
+/**
+ * The decision ValkAde wrote back for one `control_request`, in the SDK shape the CLI accepts:
+ * `{ type: 'control_response', response: { subtype, request_id, response: decision } }`.
+ */
+function controlDecision(stdinLines: readonly string[], requestId: string): Record<string, unknown> {
+  for (const line of stdinLines) {
+    const msg = JSON.parse(line) as Record<string, unknown>;
+    if (msg['type'] !== 'control_response') {
+      continue;
+    }
+    // A top-level `request_id` is the shape the CLI ignores (it then waits forever).
+    expect(msg).not.toHaveProperty('request_id');
+    const outer = msg['response'] as Record<string, unknown>;
+    if (outer['request_id'] === requestId) {
+      expect(outer['subtype']).toBe('success');
+      return (outer['response'] ?? {}) as Record<string, unknown>;
+    }
+  }
+  throw new Error(`No control_response for ${requestId}`);
+}
 
 function createFakeChildProcess(): {
   child: ChildProcess;
@@ -81,6 +109,7 @@ describe('claude-cli-runner', () => {
   afterEach(() => {
     setClaudeCliSpawnForTests(null);
     setClaudeCliBridgeForTests(null);
+    resetClaudeCliPlanFilesForTests();
     configureClaudeCliStatusForTests({});
   });
 
@@ -99,8 +128,11 @@ describe('claude-cli-runner', () => {
     expect(args).toContain('--resume');
     expect(args).toContain('sess-123');
     expect(args).toContain('--permission-mode');
-    expect(args[args.indexOf('--permission-mode') + 1]).toBe('plan');
+    // Not the CLI's plan mode: its prompt would have the model write a plan file and call ExitPlanMode.
+    expect(args[args.indexOf('--permission-mode') + 1]).toBe('manual');
     const disallowed = args[args.indexOf('--disallowedTools') + 1] ?? '';
+    expect(disallowed.split(',')).toEqual(expect.arrayContaining(['EnterPlanMode', 'ExitPlanMode']));
+    expect(args[args.indexOf('--append-system-prompt') + 1]).toContain('This ValkAde conversation is read-only');
     expect(disallowed).toContain('Edit');
     expect(disallowed).toContain('MultiEdit');
     expect(disallowed).toContain('Write');
@@ -136,7 +168,7 @@ describe('claude-cli-runner', () => {
     });
   });
 
-  it('bridges ValkAde sub-agent tools and disables native Agent on main turns when subagentsEnabled is true', () => {
+  it('keeps native Agent on by default and hides the bridge spawn tools on main turns', () => {
     const args = buildClaudeCliArgs({
       modelId: 'claude-opus-5-5',
       effort: 'high',
@@ -146,6 +178,47 @@ describe('claude-cli-runner', () => {
       composerMode: 'agent',
       allowWebAccess: false,
       settings: { ...DEFAULT_CLAUDE_CLI_SETTINGS },
+      workspaceNotes: [],
+      mcpConfigPath: '/tmp/valkade-mcp.json',
+      mcpBridgeAttached: true,
+      subagentsEnabled: true,
+    });
+    const allowed = args[args.indexOf('--allowedTools') + 1] ?? '';
+    expect(allowed).not.toContain('mcp__valkade__spawn_subagent');
+    const disallowed = (args[args.indexOf('--disallowedTools') + 1] ?? '').split(',');
+    expect(disallowed).not.toContain('Agent');
+    expect(disallowed).toContain('mcp__valkade__spawn_subagent');
+    expect(disallowed).toContain('mcp__valkade__wait_for_subagents');
+    expect(disallowed).toContain('mcp__valkade__stop_subagent');
+    const sysPrompt = args[args.indexOf('--append-system-prompt') + 1] ?? '';
+    expect(sysPrompt).not.toContain('spawn_subagent');
+
+    // Settings → Subagents off still leaves Claude Code's own sub-agents available.
+    const offArgs = buildClaudeCliArgs({
+      modelId: 'claude-opus-5-5',
+      effort: 'high',
+      sessionId: null,
+      applyMode: true,
+      autoApplyMode: false,
+      composerMode: 'agent',
+      allowWebAccess: false,
+      settings: { ...DEFAULT_CLAUDE_CLI_SETTINGS, useValkadeSubagents: true },
+      workspaceNotes: [],
+      subagentsEnabled: false,
+    });
+    expect((offArgs[offArgs.indexOf('--disallowedTools') + 1] ?? '').split(',')).not.toContain('Agent');
+  });
+
+  it('bridges ValkAde sub-agent tools and disables native Agent when useValkadeSubagents is on', () => {
+    const args = buildClaudeCliArgs({
+      modelId: 'claude-opus-5-5',
+      effort: 'high',
+      sessionId: null,
+      applyMode: true,
+      autoApplyMode: false,
+      composerMode: 'agent',
+      allowWebAccess: false,
+      settings: { ...DEFAULT_CLAUDE_CLI_SETTINGS, useValkadeSubagents: true },
       workspaceNotes: [],
       mcpConfigPath: '/tmp/valkade-mcp.json',
       mcpBridgeAttached: true,
@@ -188,10 +261,13 @@ describe('claude-cli-runner', () => {
     });
     expect(args).toContain('--no-session-persistence');
     expect(args).not.toContain('--resume');
+    expect(args).not.toContain('--permission-prompt-tool');
     expect(args).toContain('--strict-mcp-config');
-    expect(args[args.indexOf('--permission-mode') + 1]).toBe('plan');
+    // Not `plan`: its prompt would tell the sub-agent to finish with `ExitPlanMode`, which it lacks.
+    expect(args[args.indexOf('--permission-mode') + 1]).toBe('manual');
     const disallowed = (args[args.indexOf('--disallowedTools') + 1] ?? '').split(',');
     expect(disallowed).toContain('Agent');
+    expect(disallowed).toContain('ExitPlanMode');
     expect(disallowed).toContain('AskUserQuestion');
     expect(disallowed).toContain('Edit');
     expect(disallowed).toContain('Bash');
@@ -207,6 +283,166 @@ describe('claude-cli-runner', () => {
     const sysPrompt = args[args.indexOf('--append-system-prompt') + 1] ?? '';
     expect(sysPrompt).toContain('Role instructions (Explorer):');
     expect(sysPrompt).toContain('Focus on public APIs only.');
+  });
+
+  it('starts Plan-mode main turns in plan mode with rename gated at runtime instead of disallowed', () => {
+    const base = {
+      modelId: 'claude-opus-5-5',
+      effort: 'high',
+      sessionId: null,
+      applyMode: true,
+      composerMode: 'plan',
+      allowWebAccess: false,
+      settings: { ...DEFAULT_CLAUDE_CLI_SETTINGS },
+      workspaceNotes: [],
+      mcpConfigPath: '/tmp/valkade-mcp.json',
+      mcpBridgeAttached: true,
+    };
+    const args = buildClaudeCliArgs({ ...base, autoApplyMode: false });
+    expect(args[args.indexOf('--permission-mode') + 1]).toBe('plan');
+    // Auto Run may be turned on while Claude plans, so the approved plan can always switch to it.
+    expect(args).toContain('--allow-dangerously-skip-permissions');
+    // Without a named prompt tool, `-p` sessions drop `AskUserQuestion` and `ExitPlanMode` entirely.
+    expect(args[args.indexOf('--permission-prompt-tool') + 1]).toBe('stdio');
+    const disallowed = (args[args.indexOf('--disallowedTools') + 1] ?? '').split(',');
+    expect(disallowed).not.toContain('mcp__valkade__lsp_rename_symbol');
+    expect(disallowed).not.toContain('ExitPlanMode');
+    expect(disallowed).not.toContain('Edit');
+    const sysPrompt = args[args.indexOf('--append-system-prompt') + 1] ?? '';
+    expect(sysPrompt).toContain('`lsp_rename_symbol` (once the user approves your plan)');
+
+    // With Auto Run on, the approved plan switches to bypassPermissions, which must be allowed up front.
+    const autoArgs = buildClaudeCliArgs({ ...base, autoApplyMode: true });
+    expect(autoArgs[autoArgs.indexOf('--permission-mode') + 1]).toBe('plan');
+    expect(autoArgs).toContain('--allow-dangerously-skip-permissions');
+  });
+
+  it('lets Plan-mode research sub-agents run approved shell commands unless their role is read-only', () => {
+    const base = {
+      modelId: 'claude-sonnet-5-5',
+      effort: 'low',
+      sessionId: null,
+      applyMode: false,
+      autoApplyMode: false,
+      composerMode: 'ask',
+      allowWebAccess: false,
+      settings: { ...DEFAULT_CLAUDE_CLI_SETTINGS },
+      workspaceNotes: [],
+    };
+    const args = buildClaudeCliArgs({
+      ...base,
+      subagent: { parentConversationId: 'p', parentTurnId: 't', name: 'Scout', role: null, planResearch: true },
+    });
+    expect(args[args.indexOf('--permission-mode') + 1]).toBe('manual');
+    const disallowed = (args[args.indexOf('--disallowedTools') + 1] ?? '').split(',');
+    expect(disallowed).toContain('Edit');
+    expect(disallowed).toContain('Write');
+    expect(disallowed).toContain('EnterPlanMode');
+    expect(disallowed).not.toContain('Bash');
+    expect(disallowed).not.toContain('PowerShell');
+    const bridged = buildClaudeCliArgs({
+      ...base,
+      mcpConfigPath: '/tmp/valkade-mcp.json',
+      mcpBridgeAttached: true,
+      subagent: { parentConversationId: 'p', parentTurnId: 't', name: 'Scout', role: null, planResearch: true },
+    });
+    expect(bridged[bridged.indexOf('--allowedTools') + 1]).toContain('mcp__valkade__check_user_terminals');
+    expect((bridged[bridged.indexOf('--disallowedTools') + 1] ?? '').split(',')).not.toContain(
+      'mcp__valkade__check_user_terminals',
+    );
+    const researchCfg = buildValkadeMcpConfig({
+      url: 'http://x',
+      token: 't',
+      sessionId: 's',
+      workspaceRoot: null,
+      applyMode: false,
+      allowWebAccess: false,
+      isSubagent: true,
+      planResearch: true,
+    });
+    expect(researchCfg.mcpServers['valkade']?.headers['X-Valkade-Plan-Research']).toBe('1');
+    const sysPrompt = args[args.indexOf('--append-system-prompt') + 1] ?? '';
+    expect(sysPrompt).toContain('The main agent is in Plan mode');
+    expect(sysPrompt).toContain('The user approves each shell command');
+
+    const roleArgs = buildClaudeCliArgs({
+      ...base,
+      subagent: {
+        parentConversationId: 'p',
+        parentTurnId: 't',
+        name: 'Reader',
+        role: { name: 'Reader', readOnly: true, tools: ['read', 'search', 'commands'], instructions: '' },
+        planResearch: true,
+      },
+    });
+    expect((roleArgs[roleArgs.indexOf('--disallowedTools') + 1] ?? '').split(',')).toContain('Bash');
+
+    // Read-only sub-agents of a non-planning parent keep no shell and get no Plan-mode note.
+    const plainArgs = buildClaudeCliArgs({
+      ...base,
+      subagent: { parentConversationId: 'p', parentTurnId: 't', name: 'Scout', role: null },
+    });
+    expect((plainArgs[plainArgs.indexOf('--disallowedTools') + 1] ?? '').split(',')).toContain('Bash');
+    expect(plainArgs[plainArgs.indexOf('--append-system-prompt') + 1] ?? '').not.toContain('Plan mode');
+  });
+
+  it("builds approval cards from the CLI's own wording, and never offers session-wide allow for risky ones", () => {
+    const plain = buildAcceptCommandFromControl('req-1', 'Bash', { command: 'git status' });
+    expect(plain).toMatchObject({
+      title: 'Claude Code wants to run command',
+      confirmSessionLabel: 'Allow Bash this session',
+      commandText: 'git status',
+    });
+    expect(plain.riskLevel).toBeUndefined();
+
+    const risky = buildAcceptCommandFromControl(
+      'req-2',
+      'Bash',
+      { command: 'rm -rf build' },
+      {
+        title: 'Claude wants to delete files',
+        description: 'Remove the build folder',
+        decision_reason: '[33mDeletes files outside the project[0m',
+        default_to_no: true,
+        blocked_path: 'C:\build',
+      },
+    );
+    expect(risky).toMatchObject({
+      title: 'Claude wants to delete files',
+      message: 'Remove the build folder',
+      riskAssessmentStatus: 'ok',
+      riskLevel: 'high',
+      riskDescription: 'Deletes files outside the project',
+    });
+    expect(risky.confirmSessionLabel).toBeUndefined();
+    expect(risky.details).toContain('Outside allowed folders: C:\build');
+
+    const noRule = buildAcceptCommandFromControl('req-3', 'Write', {}, { suppress_always_allow_rule: true, decision_reason: 'Edits a settings file' });
+    expect(noRule.confirmSessionLabel).toBeUndefined();
+    expect(noRule).toMatchObject({ riskLevel: 'medium', riskDescription: 'Edits a settings file' });
+  });
+
+  it('builds a plan approval card from ExitPlanMode markdown', () => {
+    const planFilePath = path.join(tmpdir(), 'plans', 'add-retries.md');
+    const card = buildPlanConfirmFromControl('req-plan', {
+      plan: '# Add retries\n\n1. Wrap fetch\n2. Add tests',
+      planFilePath,
+    });
+    expect(card).toMatchObject({
+      requestId: 'req-plan',
+      title: 'Add retries',
+      markdown: '# Add retries\n\n1. Wrap fetch\n2. Add tests',
+      planFilePath,
+      confirmLabel: 'Approve plan',
+      cancelLabel: 'Keep planning',
+      steps: ['Wrap fetch', 'Add tests'],
+    });
+    const empty = buildPlanConfirmFromControl('req-empty', { planFilePath: 'relative/plan.md' });
+    expect(empty.title).toBe('Claude Code plan');
+    expect(empty.markdown).toBeUndefined();
+    expect(empty.planFilePath).toBeUndefined();
+    expect(empty.steps).toEqual([]);
+    expect(empty.message).toContain('Approve');
   });
 
   it('builds manual + host permission-prompt args in Editor mode when routeApprovals is enabled', () => {
@@ -399,10 +635,8 @@ describe('claude-cli-runner', () => {
     // Verify stdin received user prompt + both control_responses.
     const parsedStdin = fake.stdinLines.map((l) => JSON.parse(l) as Record<string, unknown>);
     expect(parsedStdin[0]?.['type']).toBe('user');
-    const bashResp = parsedStdin.find((m) => m['request_id'] === 'req-bash-1');
-    expect((bashResp?.['response'] as Record<string, unknown>)?.['behavior']).toBe('allow');
-    const qResp = parsedStdin.find((m) => m['request_id'] === 'req-q-1');
-    expect(((qResp?.['response'] as Record<string, unknown>)?.['updatedInput'] as Record<string, unknown>)?.['answers']).toEqual({
+    expect(controlDecision(fake.stdinLines, 'req-bash-1')['behavior']).toBe('allow');
+    expect((controlDecision(fake.stdinLines, 'req-q-1')['updatedInput'] as Record<string, unknown>)?.['answers']).toEqual({
       'Which mode?': 'Fast',
     });
   });
@@ -421,6 +655,20 @@ describe('claude-cli-runner', () => {
     expect(cfg.mcpServers['valkade']?.headers['Authorization']).toBe('Bearer secret-tok');
     expect(cfg.mcpServers['valkade']?.headers['X-Valkade-Apply-Mode']).toBe('1');
     expect(cfg.mcpServers['valkade']?.headers['X-Valkade-Allow-Web']).toBe('0');
+    expect(cfg.mcpServers['valkade']?.headers['X-Valkade-Plan-Mode']).toBeUndefined();
+    expect(cfg.mcpServers['valkade']?.headers['X-Valkade-Subagent-Tools']).toBeUndefined();
+    const planCfg = buildValkadeMcpConfig({
+      url: 'http://127.0.0.1:5124/claude-bridge/mcp',
+      token: 'secret-tok',
+      sessionId: 'conv-mcp',
+      workspaceRoot: null,
+      applyMode: true,
+      allowWebAccess: false,
+      planMode: true,
+      subagentTools: false,
+    });
+    expect(planCfg.mcpServers['valkade']?.headers['X-Valkade-Plan-Mode']).toBe('1');
+    expect(planCfg.mcpServers['valkade']?.headers['X-Valkade-Subagent-Tools']).toBe('0');
 
     expect(isReadOnlyValkadeBridgeTool('mcp__valkade__lsp_get_diagnostics')).toBe(true);
     expect(isReadOnlyValkadeBridgeTool('mcp__valkade__check_user_terminals')).toBe(true);
@@ -575,9 +823,7 @@ describe('claude-cli-runner', () => {
     expect(approvalCards).toHaveLength(1);
     expect(approvalCards[0]?.type === 'accept_command' ? approvalCards[0].acceptCommand.requestId : '').toBe('req-theme-1');
 
-    const parsedStdin = fake.stdinLines.map((l) => JSON.parse(l) as Record<string, unknown>);
-    const lspResp = parsedStdin.find((m) => m['request_id'] === 'req-lsp-1');
-    expect((lspResp?.['response'] as Record<string, unknown>)?.['behavior']).toBe('allow');
+    expect(controlDecision(fake.stdinLines, 'req-lsp-1')['behavior']).toBe('allow');
 
     const themeEvents = emitted.filter((e) => e.type === 'theme_proposal');
     expect(themeEvents).toHaveLength(1);
@@ -823,8 +1069,7 @@ function attachFakeSpawn(fake: ReturnType<typeof createFakeChildProcess>): Promi
     expect(summary.finalText).toBe('Updated notes.txt cleanly.');
     expect(summary.touchedPaths).toEqual(['notes.txt']);
     expect(emitted.some((e) => e.type === 'agent_question')).toBe(false);
-    const denyResp = fake.stdinLines.find((l) => l.includes('req-q-sub'));
-    expect(denyResp).toContain('"behavior":"deny"');
+    expect(controlDecision(fake.stdinLines, 'req-q-sub')['behavior']).toBe('deny');
     const journalEvent = emitted.find((e) => e.type === 'file_journal');
     expect(journalEvent).toMatchObject({
       type: 'file_journal',
@@ -851,7 +1096,12 @@ function attachFakeSpawn(fake: ReturnType<typeof createFakeChildProcess>): Promi
     });
 
     const provider = createPinnedClaudeCliProvider();
-    provider.claudeCli = { ...DEFAULT_CLAUDE_CLI_SETTINGS, captureTurnDiffs: false, bridgeWorkspaceTools: true };
+    provider.claudeCli = {
+      ...DEFAULT_CLAUDE_CLI_SETTINGS,
+      captureTurnDiffs: false,
+      bridgeWorkspaceTools: true,
+      useValkadeSubagents: true,
+    };
     const emitted: ParsedAgentStreamPayload[] = [];
 
     const turnPromise = runClaudeCliChatTurn({
@@ -917,8 +1167,7 @@ function attachFakeSpawn(fake: ReturnType<typeof createFakeChildProcess>): Promi
 
     const outcome = await turnPromise;
     expect(outcome).toBe('completed');
-    const allowResp = fake.stdinLines.find((l) => l.includes('req-spawn-1'));
-    expect(allowResp).toContain('"behavior":"allow"');
+    expect(controlDecision(fake.stdinLines, 'req-spawn-1')['behavior']).toBe('allow');
     const completedPill = emitted.find(
       (e) => e.type === 'status' && e.status.id === 'tu-spawn-1' && e.status.state === 'complete',
     );
@@ -930,6 +1179,693 @@ function attachFakeSpawn(fake: ReturnType<typeof createFakeChildProcess>): Promi
         subagent: { conversationId: 'child-xyz999', name: 'Researcher' },
       },
     });
+  });
+
+  it('routes Plan-mode ExitPlanMode to a plan card, switches mode on approval, and gates rename until then', async () => {
+    const planFile = path.join(await fs.mkdtemp(path.join(tmpdir(), 'valkade-claude-plans-')), 'add-retries.md');
+    const fake = createFakeChildProcess();
+    configureClaudeCliStatusForTests({ resolveExe: async () => '/usr/local/bin/claude' });
+    const spawned = attachFakeSpawn(fake);
+    const approvedSessions: string[] = [];
+    setClaudeCliBridgeForTests({
+      bridgeUrl: 'http://127.0.0.1:5124/claude-bridge/mcp',
+      sidecarToken: 'tok-plan',
+      drainEvents: async () => [],
+      planApproved: async (sid) => {
+        approvedSessions.push(sid);
+      },
+    });
+
+    const provider = createPinnedClaudeCliProvider();
+    provider.claudeCli = { ...DEFAULT_CLAUDE_CLI_SETTINGS, captureTurnDiffs: false, bridgeWorkspaceTools: true };
+    const emitted: ParsedAgentStreamPayload[] = [];
+
+    const turnPromise = runClaudeCliChatTurn({
+      conversationId: 'conv-plan',
+      userMessageId: 'msg-1',
+      message: 'Add retries',
+      provider,
+      applyMode: true,
+      autoApplyMode: false,
+      composerMode: 'plan',
+      allowWebAccess: false,
+      workspaceRoot: null,
+      workspaceNotes: [],
+      signal: new AbortController().signal,
+      emit: (p) => {
+        emitted.push(p);
+        if (p.type === 'plan_confirm') {
+          expect(hasPendingClaudeCliApproval('conv-plan', p.planConfirm.requestId)).toBe(true);
+          resolveClaudeCliApproval('conv-plan', p.planConfirm.requestId, 'confirm', '');
+        } else if (p.type === 'accept_command') {
+          resolveClaudeCliApproval('conv-plan', p.acceptCommand.requestId, 'confirm', '');
+        }
+      },
+    });
+
+    await spawned;
+    const control = (id: string, tool: string, input: Record<string, unknown>): void => {
+      fake.stdout.write(
+        `${JSON.stringify({
+          type: 'control_request',
+          request_id: id,
+          request: { subtype: 'can_use_tool', tool_name: tool, input },
+        })}\n`,
+      );
+    };
+    const renameInput = { symbol: 'fetchData', new_name: 'fetchWithRetry', relative_path: 'src/api.ts' };
+    control('req-rename-early', 'mcp__valkade__lsp_rename_symbol', renameInput);
+    fake.stdout.write(
+      `${JSON.stringify({
+        type: 'assistant',
+        message: {
+          content: [
+            {
+              type: 'tool_use',
+              id: 'tu-agent-1',
+              name: 'Agent',
+              input: { subagent_type: 'Explore', description: 'Find fetch callers', prompt: 'Find callers' },
+            },
+          ],
+        },
+      })}\n`,
+    );
+    await new Promise((r) => setTimeout(r, 15));
+    control('req-exit-plan', 'ExitPlanMode', {
+      plan: '# Add retries\n\n## Steps\n1. Wrap fetch\n2. Add tests',
+      planFilePath: planFile,
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    control('req-rename-late', 'mcp__valkade__lsp_rename_symbol', renameInput);
+    await new Promise((r) => setTimeout(r, 15));
+    // After approval Claude Code tracks the run with its task tools; the dock follows them.
+    fake.stdout.write(
+      `${JSON.stringify({
+        type: 'assistant',
+        message: { content: [{ type: 'tool_use', id: 'tu-task-1', name: 'TaskCreate', input: { subject: 'Wrap fetch' } }] },
+      })}\n`,
+    );
+    fake.stdout.write(
+      `${JSON.stringify({
+        type: 'user',
+        message: { content: [{ type: 'tool_result', tool_use_id: 'tu-task-1', content: 'Task #1 created successfully: Wrap fetch' }] },
+        tool_use_result: { task: { id: '1', subject: 'Wrap fetch' } },
+      })}\n`,
+    );
+    fake.stdout.write(
+      `${JSON.stringify({
+        type: 'assistant',
+        message: {
+          content: [{ type: 'tool_use', id: 'tu-task-2', name: 'TaskUpdate', input: { taskId: '1', status: 'completed' } }],
+        },
+      })}\n`,
+    );
+    fake.stdout.write(
+      `${JSON.stringify({
+        type: 'user',
+        message: { content: [{ type: 'tool_result', tool_use_id: 'tu-task-2', content: 'Updated task #1 status' }] },
+        tool_use_result: { success: true, taskId: '1', statusChange: { from: 'pending', to: 'completed' } },
+      })}\n`,
+    );
+    fake.stdout.write(`${JSON.stringify({ type: 'result', result: 'Done.', is_error: false })}\n`);
+    fake.finish(0);
+
+    expect(await turnPromise).toBe('completed');
+    const responseFor = (id: string): Record<string, unknown> => controlDecision(fake.stdinLines, id);
+
+    expect(responseFor('req-rename-early')['behavior']).toBe('deny');
+    expect(String(responseFor('req-rename-early')['message'])).toContain('approves your plan');
+
+    const planCard = emitted.find((e) => e.type === 'plan_confirm');
+    expect(planCard).toMatchObject({
+      type: 'plan_confirm',
+      planConfirm: {
+        requestId: 'req-exit-plan',
+        title: 'Add retries',
+        steps: ['Wrap fetch', 'Add tests'],
+        planFilePath: planFile,
+        feedbackPlaceholder: expect.stringContaining('What should change'),
+      },
+    });
+    // The reported plan's folder becomes readable (read-only) for the preview tab.
+    expect(isClaudeCliPlanFile(planFile)).toBe(true);
+
+    // Plan dock: Discover → Plan (parsed steps, awaiting approval) → Run (tasks) → complete.
+    const planners = emitted.flatMap((e) => (e.type === 'planner_progress' ? [e.planner] : []));
+    expect(planners[0]).toMatchObject({ phase: 'discovery', steps: [] });
+    expect(planners.find((p) => p.phase === 'planning')).toMatchObject({
+      planReady: true,
+      steps: [
+        { text: 'Wrap fetch', state: 'pending' },
+        { text: 'Add tests', state: 'pending' },
+      ],
+    });
+    expect(planners.some((p) => p.phase === 'executing' && p.steps[0]?.id === 'task-1')).toBe(true);
+    expect(planners[planners.length - 1]).toMatchObject({
+      phase: 'complete',
+      steps: [{ id: 'task-1', text: 'Wrap fetch', state: 'complete' }],
+    });
+    expect(emitted.some((e) => e.type === 'accept_command' && e.acceptCommand.requestId === 'req-exit-plan')).toBe(
+      false,
+    );
+    expect(approvedSessions).toEqual(['conv-plan']);
+    expect(responseFor('req-exit-plan')).toMatchObject({
+      behavior: 'allow',
+      updatedPermissions: [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }],
+    });
+
+    // After approval the rename goes through the normal approval card.
+    expect(emitted.some((e) => e.type === 'accept_command' && e.acceptCommand.requestId === 'req-rename-late')).toBe(
+      true,
+    );
+    expect(responseFor('req-rename-late')['behavior']).toBe('allow');
+
+    expect(formatClaudeToolLabel('Task')).toBe('Sub-agent');
+    const agentPill = emitted.find((e) => e.type === 'status' && e.status.id === 'tu-agent-1');
+    expect(agentPill && agentPill.type === 'status' ? agentPill.status.detail : '').toBe('Explore: Find fetch callers');
+  });
+
+  it('shows Agent-mode task checklists and carries tasks into later turns until the conversation is cleared', async () => {
+    const provider = createPinnedClaudeCliProvider();
+    provider.claudeCli = { ...DEFAULT_CLAUDE_CLI_SETTINGS, captureTurnDiffs: false, bridgeWorkspaceTools: false };
+    configureClaudeCliStatusForTests({ resolveExe: async () => '/usr/local/bin/claude' });
+
+    const runTurn = async (lines: Record<string, unknown>[]): Promise<ParsedAgentStreamPayload[]> => {
+      const fake = createFakeChildProcess();
+      const spawned = attachFakeSpawn(fake);
+      const emitted: ParsedAgentStreamPayload[] = [];
+      const turn = runClaudeCliChatTurn({
+        conversationId: 'conv-tasks-e2e',
+        userMessageId: 'msg',
+        message: 'Work',
+        provider,
+        applyMode: true,
+        autoApplyMode: true,
+        composerMode: 'agent',
+        allowWebAccess: false,
+        workspaceRoot: null,
+        workspaceNotes: [],
+        signal: new AbortController().signal,
+        emit: (p) => emitted.push(p),
+      });
+      await spawned;
+      for (const line of [...lines, { type: 'result', result: 'Ok.', is_error: false }]) {
+        fake.stdout.write(`${JSON.stringify(line)}\n`);
+      }
+      fake.finish(0);
+      expect(await turn).toBe('completed');
+      return emitted;
+    };
+    const toolUse = (id: string, name: string, input: Record<string, unknown>) => ({
+      type: 'assistant',
+      message: { content: [{ type: 'tool_use', id, name, input }] },
+    });
+    const toolResult = (id: string, content: string, structured: Record<string, unknown>) => ({
+      type: 'user',
+      message: { content: [{ type: 'tool_result', tool_use_id: id, content }] },
+      tool_use_result: structured,
+    });
+    const pillDetail = (emitted: ParsedAgentStreamPayload[], id: string): string => {
+      const pill = emitted.find((e) => e.type === 'status' && e.status.id === id);
+      return pill && pill.type === 'status' ? pill.status.detail : '';
+    };
+    const planners = (emitted: ParsedAgentStreamPayload[]) =>
+      emitted.flatMap((e) => (e.type === 'planner_progress' ? [e.planner] : []));
+
+    // Turn 1: a plain answer emits no checklist; creating tasks does.
+    expect(planners(await runTurn([]))).toEqual([]);
+    const first = await runTurn([
+      toolUse('tu-c1', 'TaskCreate', { subject: 'Wrap fetch', description: 'Retry on failure' }),
+      toolResult('tu-c1', 'Task #1 created successfully: Wrap fetch', { task: { id: '1', subject: 'Wrap fetch' } }),
+      toolUse('tu-c2', 'TaskCreate', { subject: 'Add tests' }),
+      toolResult('tu-c2', 'Task #2 created successfully: Add tests', { task: { id: '2', subject: 'Add tests' } }),
+    ]);
+    expect(pillDetail(first, 'tu-c1')).toBe('Wrap fetch');
+    expect(planners(first).at(-1)).toMatchObject({
+      kind: 'tasks',
+      phase: 'executing',
+      steps: [{ text: 'Wrap fetch' }, { text: 'Add tests' }],
+    });
+    expect(planners(first).some((p) => p.phase === 'discovery')).toBe(false);
+
+    // Turn 2: updates name tasks from turn 1, and finishing them all completes the checklist.
+    const second = await runTurn([
+      toolUse('tu-u1', 'TaskUpdate', { taskId: '1', status: 'completed' }),
+      toolResult('tu-u1', 'Updated task #1 status', { taskId: '1', statusChange: { from: 'pending', to: 'completed' } }),
+      toolUse('tu-u2', 'TaskUpdate', { taskId: '2', status: 'completed' }),
+      toolResult('tu-u2', 'Updated task #2 status', { taskId: '2', statusChange: { from: 'pending', to: 'completed' } }),
+    ]);
+    expect(pillDetail(second, 'tu-u1')).toBe('Wrap fetch → done');
+    expect(planners(second).at(-1)).toMatchObject({
+      kind: 'tasks',
+      phase: 'complete',
+      steps: [{ state: 'complete' }, { state: 'complete' }],
+    });
+
+    // Clearing the conversation forgets its tasks.
+    await runTurn([
+      toolUse('tu-c3', 'TaskCreate', { subject: 'Next job' }),
+      toolResult('tu-c3', 'Task #3 created successfully: Next job', { task: { id: '3', subject: 'Next job' } }),
+    ]);
+    clearClaudeCliConversationState('conv-tasks-e2e');
+    const afterClear = await runTurn([toolUse('tu-u3', 'TaskUpdate', { taskId: '3', status: 'completed' })]);
+    expect(pillDetail(afterClear, 'tu-u3')).toBe('#3 → done');
+  });
+
+  it('runs approved plans the way Auto Run says', () => {
+    expect(claudeCliPlanApprovalMode(false, true)).toBe('acceptEdits');
+    expect(claudeCliPlanApprovalMode(true, true)).toBe('bypassPermissions');
+    // Launched unable to bypass (an Agent turn without Auto Run that entered plan mode).
+    expect(claudeCliPlanApprovalMode(true, false)).toBe('acceptEdits');
+  });
+
+  it('follows Auto Run turned on while Claude was still planning', async () => {
+    const fake = createFakeChildProcess();
+    configureClaudeCliStatusForTests({ resolveExe: async () => '/usr/local/bin/claude' });
+    const spawned = attachFakeSpawn(fake);
+    setClaudeCliBridgeForTests({ planApproved: async () => {} });
+    const provider = createPinnedClaudeCliProvider();
+    provider.claudeCli = { ...DEFAULT_CLAUDE_CLI_SETTINGS, captureTurnDiffs: false, bridgeWorkspaceTools: false };
+
+    const turn = runClaudeCliChatTurn({
+      conversationId: 'conv-auto-run',
+      userMessageId: 'msg',
+      message: 'Plan it',
+      provider,
+      applyMode: true,
+      autoApplyMode: false,
+      composerMode: 'plan',
+      allowWebAccess: false,
+      workspaceRoot: null,
+      workspaceNotes: [],
+      signal: new AbortController().signal,
+      emit: (p) => {
+        if (p.type === 'plan_confirm') {
+          resolveClaudeCliApproval('conv-auto-run', p.planConfirm.requestId, 'confirm', '');
+        }
+      },
+    });
+    await spawned;
+    // The user switches Auto Run on before approving.
+    setClaudeCliLiveAutoApply('conv-auto-run', true);
+    fake.stdout.write(
+      `${JSON.stringify({
+        type: 'control_request',
+        request_id: 'req-exit',
+        request: { subtype: 'can_use_tool', tool_name: 'ExitPlanMode', input: { plan: '## Steps\n1. A\n2. B' } },
+      })}\n`,
+    );
+    await new Promise((r) => setTimeout(r, 15));
+    fake.stdout.write(`${JSON.stringify({ type: 'result', result: 'Ok.', is_error: false })}\n`);
+    fake.finish(0);
+    expect(await turn).toBe('completed');
+    expect(controlDecision(fake.stdinLines, 'req-exit')).toMatchObject({
+      behavior: 'allow',
+      updatedPermissions: [{ type: 'setMode', mode: 'bypassPermissions', destination: 'session' }],
+    });
+    clearClaudeCliConversationState('conv-auto-run');
+  });
+
+  it('turns an Agent turn into a plan turn when Claude calls EnterPlanMode', async () => {
+    const fake = createFakeChildProcess();
+    configureClaudeCliStatusForTests({ resolveExe: async () => '/usr/local/bin/claude' });
+    const spawned = attachFakeSpawn(fake);
+    const entered: string[] = [];
+    setClaudeCliBridgeForTests({ planEntered: async (sid) => void entered.push(sid), planApproved: async () => {} });
+    const provider = createPinnedClaudeCliProvider();
+    provider.claudeCli = { ...DEFAULT_CLAUDE_CLI_SETTINGS, captureTurnDiffs: false, bridgeWorkspaceTools: false };
+    const emitted: ParsedAgentStreamPayload[] = [];
+
+    const turn = runClaudeCliChatTurn({
+      conversationId: 'conv-enter-plan',
+      userMessageId: 'msg',
+      message: 'Big refactor',
+      provider,
+      applyMode: true,
+      autoApplyMode: false,
+      composerMode: 'agent',
+      allowWebAccess: false,
+      workspaceRoot: null,
+      workspaceNotes: [],
+      signal: new AbortController().signal,
+      emit: (p) => {
+        emitted.push(p);
+        if (p.type === 'plan_confirm') {
+          resolveClaudeCliApproval('conv-enter-plan', p.planConfirm.requestId, 'confirm', '');
+        }
+      },
+    });
+    await spawned;
+    const write = (line: Record<string, unknown>): void => void fake.stdout.write(`${JSON.stringify(line)}\n`);
+    write({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'tu-enter', name: 'EnterPlanMode', input: {} }] } });
+    write({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'tu-enter', content: 'Entered plan mode.' }] } });
+    await new Promise((r) => setTimeout(r, 15));
+    write({
+      type: 'control_request',
+      request_id: 'req-rename',
+      request: { subtype: 'can_use_tool', tool_name: 'mcp__valkade__lsp_rename_symbol', input: {} },
+    });
+    write({
+      type: 'control_request',
+      request_id: 'req-exit',
+      request: { subtype: 'can_use_tool', tool_name: 'ExitPlanMode', input: { plan: '## Steps\n1. A\n2. B' } },
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    write({ type: 'result', result: 'Ok.', is_error: false });
+    fake.finish(0);
+    expect(await turn).toBe('completed');
+
+    expect(entered).toEqual(['conv-enter-plan']);
+    const planners = emitted.flatMap((e) => (e.type === 'planner_progress' ? [e.planner] : []));
+    expect(planners[0]).toMatchObject({ phase: 'discovery' });
+    expect(planners[0]?.kind).toBeUndefined();
+    expect(emitted.some((e) => e.type === 'plan_confirm')).toBe(true);
+    expect(controlDecision(fake.stdinLines, 'req-rename')['behavior']).toBe('deny');
+    expect(controlDecision(fake.stdinLines, 'req-exit')).toMatchObject({
+      behavior: 'allow',
+      updatedPermissions: [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }],
+    });
+  });
+
+  it('maps question headers, hints, multi-select, open questions, and skipped answers', async () => {
+    const fake = createFakeChildProcess();
+    configureClaudeCliStatusForTests({ resolveExe: async () => '/usr/local/bin/claude' });
+    const spawned = attachFakeSpawn(fake);
+    const provider = createPinnedClaudeCliProvider();
+    provider.claudeCli = { ...DEFAULT_CLAUDE_CLI_SETTINGS, captureTurnDiffs: false, bridgeWorkspaceTools: false };
+    const cards: ParsedAgentStreamPayload[] = [];
+
+    const turn = runClaudeCliChatTurn({
+      conversationId: 'conv-questions',
+      userMessageId: 'msg',
+      message: 'Plan it',
+      provider,
+      applyMode: true,
+      autoApplyMode: false,
+      composerMode: 'plan',
+      allowWebAccess: false,
+      workspaceRoot: null,
+      workspaceNotes: [],
+      signal: new AbortController().signal,
+      emit: (p) => {
+        if (p.type !== 'agent_question') return;
+        cards.push(p);
+        const [scope, name, count] = p.agentQuestion.questions;
+        resolveClaudeCliQuestion('conv-questions', p.agentQuestion.requestId, 'submit', [
+          { questionId: scope!.id, optionIds: [scope!.options[0]!.id, scope!.options[2]!.id], otherText: 'Docs too' },
+          { questionId: count!.id, otherText: '3' },
+          // `name` was skipped: no answer sent.
+        ]);
+        void name;
+      },
+    });
+    await spawned;
+    fake.stdout.write(
+      `${JSON.stringify({
+        type: 'control_request',
+        request_id: 'req-q',
+        request: {
+          subtype: 'can_use_tool',
+          tool_name: 'AskUserQuestion',
+          input: {
+            questions: [
+              {
+                question: 'Which should this cover?',
+                header: 'Scope',
+                description: 'Pick what matters most.',
+                multiSelect: true,
+                options: [{ label: 'Reliability' }, { label: 'Editing' }, { label: 'Undo' }],
+              },
+              { question: 'What should the app be called?', header: 'Name', kind: 'text', placeholder: 'e.g. Todo' },
+              { question: 'How many lists?', kind: 'number', min: 1, max: 9, step: 1, defaultValue: 1 },
+            ],
+          },
+        },
+      })}\n`,
+    );
+    await new Promise((r) => setTimeout(r, 15));
+    fake.stdout.write(`${JSON.stringify({ type: 'result', result: 'Ok.', is_error: false })}\n`);
+    fake.finish(0);
+    expect(await turn).toBe('completed');
+
+    const card = cards[0]!;
+    expect(card.type === 'agent_question' ? card.agentQuestion : null).toMatchObject({
+      allowSkip: true,
+      questions: [
+        { header: 'Scope', hint: 'Pick what matters most.', multiSelect: true, options: [{}, {}, {}] },
+        { header: 'Name', inputKind: 'text', placeholder: 'e.g. Todo', options: [] },
+        { inputKind: 'number', min: 1, max: 9, step: 1, defaultValue: 1, options: [] },
+      ],
+    });
+    const answers = (controlDecision(fake.stdinLines, 'req-q')['updatedInput'] as Record<string, unknown>)['answers'];
+    expect(answers).toEqual({ 'Which should this cover?': 'Reliability, Undo, Docs too', 'How many lists?': '3' });
+  });
+
+  it('shows Claude Code sub-agents as sub-agent conversations and keeps input open for background ones', async () => {
+    const fake = createFakeChildProcess();
+    configureClaudeCliStatusForTests({ resolveExe: async () => '/usr/local/bin/claude' });
+    const spawned = attachFakeSpawn(fake);
+    const provider = createPinnedClaudeCliProvider();
+    provider.claudeCli = { ...DEFAULT_CLAUDE_CLI_SETTINGS, captureTurnDiffs: false, bridgeWorkspaceTools: false };
+    const emitted: ParsedAgentStreamPayload[] = [];
+    const relayed: ParsedAgentStreamPayload[] = [];
+
+    const turn = runClaudeCliChatTurn({
+      conversationId: 'conv-native',
+      userMessageId: 'msg-native',
+      message: 'Find banana',
+      provider,
+      applyMode: true,
+      autoApplyMode: true,
+      composerMode: 'agent',
+      allowWebAccess: false,
+      workspaceRoot: null,
+      workspaceNotes: [],
+      signal: new AbortController().signal,
+      emit: (p) => {
+        emitted.push(p);
+        if (p.type === 'accept_command') {
+          // The card answers under the sub-agent's conversation when one asked (like the renderer does).
+          const answerAs = p.acceptCommand.subagent?.conversationId ?? 'conv-native';
+          expect(hasPendingClaudeCliApproval(answerAs, p.acceptCommand.requestId)).toBe(true);
+          resolveClaudeCliApproval(answerAs, p.acceptCommand.requestId, 'confirm', '');
+        }
+      },
+      relaySubagent: (p) => relayed.push(p),
+    });
+    await spawned;
+    const write = (line: Record<string, unknown>): void => void fake.stdout.write(`${JSON.stringify(line)}\n`);
+    const tick = () => new Promise((r) => setTimeout(r, 10));
+    write({
+      type: 'assistant',
+      message: {
+        content: [
+          {
+            type: 'tool_use',
+            id: 'tu-agent',
+            name: 'Agent',
+            input: { subagent_type: 'Explore', description: 'Find banana', prompt: 'Grep for banana', run_in_background: true },
+          },
+        ],
+      },
+    });
+    write({ type: 'system', subtype: 'background_tasks_changed', tasks: [{ task_id: 't1', task_type: 'local_agent' }] });
+    write({
+      type: 'user',
+      message: { content: [{ type: 'tool_result', tool_use_id: 'tu-agent', content: 'Async agent launched successfully.' }] },
+    });
+    write({ type: 'assistant', message: { content: [{ type: 'text', text: 'Started a search.' }] } });
+    write({ type: 'result', result: 'Started a search.', is_error: false });
+    await tick();
+    // A background agent is still running: input stays open for its approvals.
+    expect(fake.child.stdin!.writableEnded).toBe(false);
+    // The reply is done but the turn stays open: the renderer queues messages instead of interrupting.
+    expect(emitted.filter((e) => e.type === 'background_wait')).toEqual([{ type: 'background_wait', waiting: true }]);
+
+    write({
+      type: 'assistant',
+      parent_tool_use_id: 'tu-agent',
+      message: { content: [{ type: 'text', text: 'Searching…' }, { type: 'tool_use', id: 'tu-grep', name: 'Grep', input: { pattern: 'banana' } }] },
+    });
+    // The sub-agent's call needs approval: the card names the sub-agent that asked.
+    write({
+      type: 'control_request',
+      request_id: 'req-sub-grep',
+      request: { subtype: 'can_use_tool', tool_name: 'Grep', tool_use_id: 'tu-grep', agent_id: 'a1', input: { pattern: 'banana' } },
+    });
+    await tick();
+    write({
+      type: 'user',
+      parent_tool_use_id: 'tu-agent',
+      message: { content: [{ type: 'tool_result', tool_use_id: 'tu-grep', content: 'fruit.txt' }] },
+    });
+    write({ type: 'system', subtype: 'task_notification', tool_use_id: 'tu-agent', status: 'completed' });
+    write({ type: 'system', subtype: 'background_tasks_changed', tasks: [] });
+    write({ type: 'assistant', message: { content: [{ type: 'text', text: ' Found it in fruit.txt.' }] } });
+    write({ type: 'result', result: 'Found it in fruit.txt.', is_error: false });
+    await tick();
+    expect(fake.child.stdin!.writableEnded).toBe(true);
+    expect(emitted.filter((e) => e.type === 'background_wait').map((e) => e.type === 'background_wait' && e.waiting)).toEqual([
+      true,
+      false,
+    ]);
+    fake.finish(0);
+    expect(await turn).toBe('completed');
+
+    const started = relayed.find((e) => e.type === 'subagent_started');
+    expect(started).toMatchObject({
+      type: 'subagent_started',
+      parentConversationId: 'conv-native',
+      parentTurnId: 'msg-native',
+      name: 'Explore: Find banana',
+      task: 'Grep for banana',
+      statusId: 'tu-agent',
+      background: true,
+    });
+    const childId = started && started.type === 'subagent_started' ? started.conversationId : '';
+    expect(childId).toMatch(/^[A-Za-z0-9_-]{8,64}$/);
+    const childEvents = relayed.flatMap((e) => (e.type === 'subagent_event' && e.conversationId === childId ? [e.payload] : []));
+    expect(childEvents).toEqual([
+      { type: 'chunk', delta: 'Searching…' },
+      expect.objectContaining({ type: 'status', status: expect.objectContaining({ id: 'tu-grep', state: 'running' }) }),
+      expect.objectContaining({ type: 'status', status: expect.objectContaining({ id: 'tu-grep', state: 'complete' }) }),
+    ]);
+    expect(relayed.filter((e) => e.type === 'subagent_finished')).toEqual([
+      { type: 'subagent_finished', conversationId: childId, outcome: 'completed' },
+    ]);
+    // The sub-agent's own text and tools never land in the main reply.
+    const mainText = emitted.flatMap((e) => (e.type === 'chunk' ? [e.delta] : [])).join('');
+    expect(mainText).toBe('Started a search. Found it in fruit.txt.');
+    expect(emitted.some((e) => e.type === 'status' && e.status.id === 'tu-grep')).toBe(false);
+    const agentPill = emitted.find((e) => e.type === 'status' && e.status.id === 'tu-agent');
+    expect(agentPill && agentPill.type === 'status' ? agentPill.status.subagent : undefined).toEqual({
+      conversationId: childId,
+      name: 'Explore: Find banana',
+    });
+    const subCard = emitted.find((e) => e.type === 'accept_command' && e.acceptCommand.requestId === 'req-sub-grep');
+    expect(subCard && subCard.type === 'accept_command' ? subCard.acceptCommand.subagent : undefined).toEqual({
+      conversationId: childId,
+      name: 'Explore: Find banana',
+    });
+    expect(controlDecision(fake.stdinLines, 'req-sub-grep')['behavior']).toBe('allow');
+  });
+
+  it('denies ExitPlanMode with the user note when they keep planning, and in read-only Ask turns', async () => {
+    for (const scenario of ['keep-planning', 'ask'] as const) {
+      const fake = createFakeChildProcess();
+      configureClaudeCliStatusForTests({ resolveExe: async () => '/usr/local/bin/claude' });
+      const spawned = attachFakeSpawn(fake);
+      const approvedSessions: string[] = [];
+      setClaudeCliBridgeForTests({
+        planApproved: async (sid) => {
+          approvedSessions.push(sid);
+        },
+      });
+      const provider = createPinnedClaudeCliProvider();
+      provider.claudeCli = { ...DEFAULT_CLAUDE_CLI_SETTINGS, captureTurnDiffs: false, bridgeWorkspaceTools: false };
+      const emitted: ParsedAgentStreamPayload[] = [];
+
+      const turnPromise = runClaudeCliChatTurn({
+        conversationId: `conv-${scenario}`,
+        userMessageId: 'msg-1',
+        message: 'Plan it',
+        provider,
+        applyMode: scenario !== 'ask',
+        autoApplyMode: false,
+        composerMode: scenario === 'ask' ? 'ask' : 'plan',
+        allowWebAccess: false,
+        workspaceRoot: null,
+        workspaceNotes: [],
+        signal: new AbortController().signal,
+        emit: (p) => {
+          emitted.push(p);
+          if (p.type === 'plan_confirm') {
+            resolveClaudeCliApproval(`conv-${scenario}`, p.planConfirm.requestId, 'cancel', 'Split step 2 first.');
+          }
+        },
+      });
+
+      await spawned;
+      fake.stdout.write(
+        `${JSON.stringify({
+          type: 'control_request',
+          request_id: 'req-exit',
+          request: { subtype: 'can_use_tool', tool_name: 'ExitPlanMode', input: { plan: 'Do it' } },
+        })}\n`,
+      );
+      await new Promise((r) => setTimeout(r, 15));
+      fake.stdout.write(`${JSON.stringify({ type: 'result', result: 'Ok.', is_error: false })}\n`);
+      fake.finish(0);
+      expect(await turnPromise).toBe('completed');
+
+      const resp = controlDecision(fake.stdinLines, 'req-exit');
+      expect(resp['behavior']).toBe('deny');
+      expect(approvedSessions).toEqual([]);
+      const lastPlanner = [...emitted].reverse().find((e) => e.type === 'planner_progress');
+      if (scenario === 'ask') {
+        expect(lastPlanner).toBeUndefined();
+        expect(emitted.some((e) => e.type === 'plan_confirm')).toBe(false);
+        expect(String(resp['message'])).toContain('read-only');
+      } else {
+        expect(resp['message']).toBe('Split step 2 first.');
+        expect(lastPlanner).toMatchObject({ planner: { phase: 'planning', planReady: false } });
+      }
+    }
+  });
+
+  it('sends Plan-mode research sub-agent shell commands to an approval card instead of denying them', async () => {
+    const fake = createFakeChildProcess();
+    configureClaudeCliStatusForTests({ resolveExe: async () => '/usr/local/bin/claude' });
+    const spawned = attachFakeSpawn(fake);
+    const provider = createPinnedClaudeCliProvider();
+    provider.claudeCli = { ...DEFAULT_CLAUDE_CLI_SETTINGS, captureTurnDiffs: false, bridgeWorkspaceTools: false };
+    const emitted: ParsedAgentStreamPayload[] = [];
+
+    const summaryPromise = runClaudeCliTurnWithSummary({
+      conversationId: 'child-research',
+      userMessageId: 'turn-1',
+      message: 'Task from the main agent:\nFind fetch callers',
+      provider,
+      applyMode: false,
+      autoApplyMode: false,
+      composerMode: 'ask',
+      allowWebAccess: false,
+      subagentsEnabled: false,
+      subagent: { parentConversationId: 'parent-1', parentTurnId: 'turn-1', name: 'Scout', role: null, planResearch: true },
+      workspaceRoot: null,
+      workspaceNotes: [],
+      signal: new AbortController().signal,
+      emit: (p) => {
+        emitted.push(p);
+        if (p.type === 'accept_command') {
+          resolveClaudeCliApproval('parent-1', p.acceptCommand.requestId, 'confirm', '');
+        }
+      },
+    });
+
+    await spawned;
+    for (const [id, tool, input] of [
+      ['req-bash', 'Bash', { command: 'git log -5' }],
+      ['req-edit', 'Edit', { file_path: 'a.ts', old_string: 'a', new_string: 'b' }],
+    ] as const) {
+      fake.stdout.write(
+        `${JSON.stringify({
+          type: 'control_request',
+          request_id: id,
+          request: { subtype: 'can_use_tool', tool_name: tool, input },
+        })}\n`,
+      );
+    }
+    await new Promise((r) => setTimeout(r, 15));
+    fake.stdout.write(`${JSON.stringify({ type: 'result', result: 'Report.', is_error: false })}\n`);
+    fake.finish(0);
+    const summary = await summaryPromise;
+    expect(summary.outcome).toBe('completed');
+
+    const behaviorFor = (id: string): unknown => controlDecision(fake.stdinLines, id)['behavior'];
+    expect(emitted.some((e) => e.type === 'accept_command' && e.acceptCommand.requestId === 'req-bash')).toBe(true);
+    expect(behaviorFor('req-bash')).toBe('allow');
+    expect(behaviorFor('req-edit')).toBe('deny');
   });
 
   it('uses per-step message.usage instead of cumulative result.usage for context window token_usage', async () => {
@@ -1075,8 +2011,8 @@ function attachFakeSpawn(fake: ReturnType<typeof createFakeChildProcess>): Promi
     expect(summary.outcome).toBe('completed');
     expect(summary.touchedPaths).toEqual([]);
     expect(emitted.some((e) => e.type === 'file_journal')).toBe(false);
-    expect(fake.stdinLines.find((l) => l.includes('req-lsp-denied'))).toContain('"behavior":"deny"');
-    expect(fake.stdinLines.find((l) => l.includes('req-edit-parent'))).toContain('"behavior":"deny"');
+    expect(controlDecision(fake.stdinLines, 'req-lsp-denied')['behavior']).toBe('deny');
+    expect(controlDecision(fake.stdinLines, 'req-edit-parent')['behavior']).toBe('deny');
     await fs.rm(tmpWs, { recursive: true, force: true });
   });
 

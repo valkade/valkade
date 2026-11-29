@@ -1,7 +1,7 @@
 @if (reviewStatus() !== 'pending') {
   <div class="pc pc--collapsed">
     <span class="pc__label">Plan</span>
-    <span class="pc__title">{{ payload().title }}</span>
+    <span class="pc__title">{{ title() }}</span>
     @if (reviewSummary()) {
       <span class="pc__summary">{{ reviewSummary() }}</span>
     }
@@ -13,7 +13,7 @@
   <div class="pc">
     <div class="pc__head">
       <span class="pc__label">Plan</span>
-      <span class="pc__title">{{ payload().title }}</span>
+      <span class="pc__title">{{ title() }}</span>
       @if (payload().steps.length > 0) {
         <span class="pc__count">{{ payload().steps.length }} steps</span>
       }
@@ -30,6 +30,33 @@
           </li>
         }
       </ol>
+    }
+    @if (payload().markdown; as md) {
+      <!-- With parsed steps the full plan folds away; without them it is the plan. -->
+      @if (payload().steps.length > 0) {
+        <details class="pc__full">
+          <summary class="pc__full-summary">Full plan</summary>
+          <div class="pc__markdown" [innerHTML]="md | markdown"></div>
+        </details>
+      } @else {
+        <div class="pc__markdown" [innerHTML]="md | markdown"></div>
+      }
+    }
+    @if (payload().planFilePath) {
+      <button type="button" class="pc__open-file" [title]="payload().planFilePath" (click)="openPlanFile()">
+        Open full plan in a tab
+      </button>
+    }
+    @if (payload().feedbackPlaceholder; as placeholder) {
+      <textarea
+        class="pc__feedback"
+        rows="2"
+        [placeholder]="placeholder"
+        [value]="feedback()"
+        [disabled]="busy()"
+        (input)="feedback.set($any($event.target).value)"
+        aria-label="What should change in the plan"
+      ></textarea>
     }
     <div class="pc__actions">
       <button type="button" class="hitl-btn hitl-btn--secondary" [disabled]="busy()" (click)="onCancel()">
