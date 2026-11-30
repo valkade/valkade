@@ -30,6 +30,7 @@ import { registerThemesIpc } from './handlers/themes';
 import { registerMcpIpc } from './handlers/mcp';
 import { registerUpdaterIpc } from './handlers/updater';
 import { registerScreenshotRetentionIpc } from './handlers/screenshot-retention';
+import { registerBrowserIpc } from './handlers/browser';
 
 /** Registers all `ipcMain` handlers used by the preload `electronAPI` surface. */
 export function registerAllIpc(): void {
@@ -65,4 +66,5 @@ export function registerAllIpc(): void {
   registerMcpIpc();
   registerUpdaterIpc();
   registerScreenshotRetentionIpc();
+  registerBrowserIpc();
 }

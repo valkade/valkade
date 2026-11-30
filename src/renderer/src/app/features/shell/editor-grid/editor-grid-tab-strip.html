@@ -35,7 +35,15 @@
           [attr.title]='title(tab)'
         >
           <span class='chat-main-tab-drag-handle' cdkDragHandle>
-            @if (tab.outsideWorkspace) {
+            @if (tab.browser; as page) {
+              @if (browserAgentDriving(page.id)) {
+                <lucide-icon name='bot' [size]='14' class='chat-main-tab-icon chat-main-tab-icon--agent' aria-label='The agent is driving this tab.'></lucide-icon>
+              } @else if (browserFavicon(page.id); as favicon) {
+                <img class='chat-main-tab-favicon' [class.chat-main-tab-icon--sleeping]='browserUnloaded(page.id)' [src]='favicon' alt='' aria-hidden='true' />
+              } @else {
+                <lucide-icon name='globe' [size]='14' class='chat-main-tab-icon' [class.chat-main-tab-icon--loading]='browserLoading(page.id)' [class.chat-main-tab-icon--sleeping]='browserUnloaded(page.id)' aria-hidden='true'></lucide-icon>
+              }
+            } @else if (tab.outsideWorkspace) {
               <lucide-icon
                 name='triangle-alert'
                 [size]='14'

@@ -367,6 +367,7 @@ export function registerChatIpc(): void {
             autoApplyMode,
             composerMode,
             allowWebAccess: appConfig.workspaceTools?.allowWebAccess === true,
+            allowBrowserControl: appConfig.workspaceTools?.allowBrowserControl === true,
             subagentsEnabled,
             relaySubagent: (payload) => {
               relaySubagentPayload(payload);

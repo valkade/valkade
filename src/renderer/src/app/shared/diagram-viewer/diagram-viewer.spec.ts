@@ -122,4 +122,53 @@ describe('DiagramViewerComponent', () => {
     (host.querySelector('.diagram-viewer__close') as HTMLButtonElement).click();
     expect(service.active()).toBeNull();
   });
+
+  describe('screenshots', () => {
+    const SRC = `nemo-asset://capture/${'c'.repeat(32)}.png`;
+
+    function openImage(src = SRC): HTMLImageElement | null {
+      service.open({ image: { src, alt: 'Reddit home' } });
+      fixture.detectChanges();
+      TestBed.tick();
+      return host.querySelector('.diagram-viewer__canvas img');
+    }
+
+    function load(img: HTMLImageElement, width: number, height: number): void {
+      Object.defineProperty(img, 'naturalWidth', { configurable: true, value: width });
+      Object.defineProperty(img, 'naturalHeight', { configurable: true, value: height });
+      img.dispatchEvent(new Event('load'));
+      fixture.detectChanges();
+    }
+
+    it('labels itself an image viewer and sizes the screenshot by the zoom once it loads', () => {
+      const img = openImage()!;
+      expect(img.getAttribute('src')).toBe(SRC);
+      expect(img.alt).toBe('Reddit home');
+      expect(host.querySelector('.diagram-viewer__title')?.textContent).toBe('Image');
+      expect(host.querySelector('.diagram-viewer__panel')?.getAttribute('aria-label')).toBe('Image viewer');
+      // Not sized until its natural size is known.
+      expect(img.getAttribute('width')).toBeNull();
+
+      load(img, 1280, 4096);
+      expect(img.getAttribute('width')).toBe('1280');
+      expect(img.getAttribute('height')).toBe('4096');
+      press('+');
+      expect(readout()).toBe('125%');
+      expect(img.getAttribute('width')).toBe('1600');
+    });
+
+    it('never fits a screenshot above 1:1', () => {
+      const img = openImage()!;
+      const stage = host.querySelector('.diagram-viewer__stage') as HTMLElement;
+      Object.defineProperty(stage, 'clientWidth', { configurable: true, value: 4000 });
+      Object.defineProperty(stage, 'clientHeight', { configurable: true, value: 3000 });
+      load(img, 400, 300);
+      expect(readout()).toBe('100%');
+    });
+
+    it('refuses anything but a capture URL', () => {
+      expect(openImage('https://example.com/tracker.png')).toBeNull();
+      expect(openImage(`${SRC}?x=1`)).toBeNull();
+    });
+  });
 });

@@ -463,7 +463,8 @@ app-shell > router-outlet + * {
 }
 
 /* Opens the full-window viewer (shared/diagram-viewer); shown on hover or keyboard focus. */
-.md-diagram__expand {
+.md-diagram__expand,
+.md-image__expand {
   position: absolute;
   top: 0.4rem;
   right: 0.4rem;
@@ -481,12 +482,16 @@ app-shell > router-outlet + * {
 }
 
 .md-diagram:hover .md-diagram__expand,
-.md-diagram__expand:focus-visible {
+.md-diagram__expand:focus-visible,
+.md-image:hover .md-image__expand,
+.md-image__expand:focus-visible {
   opacity: 0.95;
 }
 
 .md-diagram__expand:hover,
-.md-diagram__expand:focus-visible {
+.md-diagram__expand:focus-visible,
+.md-image__expand:hover,
+.md-image__expand:focus-visible {
   color: var(--t-primary);
   border-color: var(--t-primary);
   outline: none;
@@ -517,6 +522,96 @@ app-shell > router-outlet + * {
   padding: 0;
   border: none;
   background: none;
+}
+
+/* Capture screenshots in rendered markdown: figures and grids (see core/markdown-images.ts). */
+.md-image {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: fit-content;
+  max-width: 100%;
+  margin: 0.6em 0 1em;
+  border: 1px solid var(--t-border-subtle);
+  background: var(--t-code-bg);
+}
+
+.md-image > img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  cursor: zoom-in;
+}
+
+/* A lone full-page capture shows its top and fades out; the viewer shows the whole page. */
+.md-image--tall {
+  width: 100%;
+}
+
+/* Doubled class: outranks the chat's `app-chat-box .assistant-md img { height: auto }`. */
+.md-image.md-image--tall > img {
+  width: 100%;
+  height: 26rem;
+  object-fit: cover;
+  object-position: top;
+  mask-image: linear-gradient(to bottom, #000 78%, transparent);
+}
+
+.md-image__caption {
+  padding: 0.35rem 0.6rem;
+  border-top: 1px solid var(--t-border-subtle);
+  color: var(--t-text-muted);
+  font-size: 0.8em;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+/* An expired screenshot leaves only its placeholder: nothing to expand. */
+.md-image:not(:has(> img)) .md-image__expand {
+  display: none;
+}
+
+/*
+ * Side-by-side screenshots. Columns never get narrower than 1/--md-image-cols of the row, so the
+ * grid shows at most that many; below 9rem per tile it wraps to fewer.
+ */
+.md-image-grid {
+  --md-image-cols: 3;
+  --md-image-gap: 0.5rem;
+  display: grid;
+  grid-template-columns: repeat(
+    auto-fill,
+    minmax(max(9rem, calc((100% - (var(--md-image-cols) - 1) * var(--md-image-gap)) / var(--md-image-cols))), 1fr)
+  );
+  gap: var(--md-image-gap);
+  margin: 0.6em 0 1em;
+  padding: var(--md-image-gap);
+  border: 1px solid var(--t-border-subtle);
+  background: color-mix(in srgb, var(--t-code-bg) 55%, transparent);
+}
+
+.md-image-grid--cols-2 {
+  --md-image-cols: 2;
+}
+
+.md-image-grid .md-image {
+  width: auto;
+  min-width: 0;
+  margin: 0;
+}
+
+/* Uniform tiles: every screenshot shows its top at the same ratio; expand to see the rest. */
+.md-image-grid .md-image > img {
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  object-fit: cover;
+  object-position: top;
+}
+
+.md-image-grid .md-image__caption {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /*

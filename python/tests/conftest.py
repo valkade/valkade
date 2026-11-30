@@ -28,13 +28,13 @@ for _suffix, _path in (
     os.environ.pop(f'NEMO_{_suffix}', None)
 # The rest of the running app's wiring goes too. Its bearer tokens: with its sidecar token set, auth is
 # enforced and every route test gets a 401 (``CLARA_SIDECAR_AUTH_OPTIONAL`` only applies without a
-# token), and a screenshot test would post to the live broker. Its dependency dirs: the runtime-provider
+# token), and a browser test would post to the live broker. Its dependency dirs: the runtime-provider
 # tests would check, start and delete the installed language servers (a real gdls hangs the run) instead
 # of falling back to a temp runtime dir. ``test_python_env`` checks this covers ``SIDECAR_PRIVATE_ENV_SUFFIXES``.
 for _suffix in (
     'SIDECAR_TOKEN',
-    'SCREENSHOT_URL',
-    'SCREENSHOT_TOKEN',
+    'BROWSER_URL',
+    'BROWSER_TOKEN',
     'PYTHON_PORT',
     'JAVA_LSP_CACHE_DIR',
     'RUNTIME_DIR',

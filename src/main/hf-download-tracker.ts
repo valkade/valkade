@@ -18,6 +18,7 @@ import type {
 } from '../shared';
 import { downloadHfGgufToHubCache } from './ipc/handlers/hf-hub-download';
 import { getAppDataDir } from './paths';
+import { isBrowserHostWindow } from './browser/browser-host-window';
 
 const PARTIAL_SUFFIX = '.incomplete';
 
@@ -130,7 +131,8 @@ function broadcast(d: TrackedDownload, event: Omit<HfDownloadProgressEvent, 'dow
     ...event,
   };
   for (const win of BrowserWindow.getAllWindows()) {
-    if (win.isDestroyed()) continue;
+    // Browser-tab hosts render untrusted pages; app payloads never go there.
+    if (win.isDestroyed() || isBrowserHostWindow(win)) continue;
     try {
       win.webContents.send('model-manager:hf-download-progress', payload);
     } catch {

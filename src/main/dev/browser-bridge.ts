@@ -34,6 +34,7 @@ import {
   type IpcMainInvokeEvent,
   type WebContents,
 } from 'electron';
+import { reserveLoopbackPort } from '../browser/navigation-policy';
 import {
   BROWSER_BRIDGE_INSTANCE_HEADER,
   BROWSER_BRIDGE_WINDOW_HEADER,
@@ -164,6 +165,7 @@ export async function startBrowserBridge(): Promise<void> {
     await listen(listener, 0);
   }
   const { port } = listener.address() as AddressInfo;
+  reserveLoopbackPort(port);
 
   const windows = Object.fromEntries(
     BROWSER_BRIDGE_WINDOWS.map((win) => [win, browserBridgeUrl(devServer.toString(), { port, token }, win)]),

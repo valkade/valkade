@@ -15,8 +15,11 @@ Edits, copies and deletes land on disk immediately and are journaled per turn. T
 them after the reply. There is no staging, transfer step or diff card.
 
 **HITL:**
-- ``run_command``, ``web_search``, ``fetch_url``, ``screenshot_webpage`` and MCP tools pause on an accept-command
-  card unless Auto Run is on (see :mod:`valkade_backend.hitl.deferred_tool_hitl`).
+- ``run_command``, ``web_search``, ``fetch_url``, the ``browser_*`` actions and MCP tools
+  pause on an accept-command card unless Auto Run is on (see :mod:`valkade_backend.hitl.deferred_tool_hitl`).
+- With **Allow agent to use the browser**: ``browser_tabs``, ``browser_snapshot``, ``browser_screenshot`` and ``browser_wait`` always;
+  ``browser_navigate``, ``browser_click``, ``browser_hover``, ``browser_type``, ``browser_scroll``,
+  ``browser_press_key`` and ``browser_history`` with Editor on. Never for sub-agents.
 - ``run_command`` with ``elevate`` or a leading ``sudo`` stages the Admin grant card even with Auto Run on.
 - A directory delete too large to journal always asks first.
 """
@@ -119,10 +122,17 @@ def worker_tools_and_map(
         tools.extend([bound_spawn_subagent_tool(), wait_for_subagents_tool, stop_subagent_tool])
     if getattr(runtime_config.tools, 'allow_web_access', False):
         from valkade_backend.tools.fetch_url import fetch_url_tool
-        from valkade_backend.tools.screenshot_webpage import screenshot_webpage_tool
         from valkade_backend.tools.web_search import web_search_tool
 
-        tools.extend([web_search_tool, fetch_url_tool, screenshot_webpage_tool])
+        tools.extend([web_search_tool, fetch_url_tool])
+    # One shared, logged-in browser: sub-agents never drive it. Actions need Editor mode (plan discovery
+    # binds read-only tools with approvals bypassed, so an action bound there would run unasked).
+    if getattr(runtime_config.tools, 'allow_browser_control', False) and not is_subagent:
+        from valkade_backend.tools.browser_tools import BROWSER_ACTION_TOOLS, BROWSER_READ_TOOLS
+
+        tools.extend(BROWSER_READ_TOOLS)
+        if apply_mode:
+            tools.extend(BROWSER_ACTION_TOOLS)
     if apply_mode:
         strict = (
             edit_tools_strict_override
@@ -155,6 +165,7 @@ _FAMILY_TOOL_GROUP: dict[str, str] = {
     'LSP': 'lsp',
     'Edits': 'edit',
     'Web': 'web',
+    'Browser': 'browser',
     'Process': 'commands',
 }
 _SEARCH_TOOL_NAMES = frozenset({'search_workspace', 'retrieve_workspace_semantic'})
@@ -214,7 +225,8 @@ TOOL_FAMILIES: list[tuple[str, tuple[str, ...]]] = [
             'java_bootstrap_project',
         ),
     ),
-    ('Web', ('web_search', 'fetch_url', 'screenshot_webpage')),
+    ('Web', ('web_search', 'fetch_url')),
+    ('Browser', ('browser_',)),
     (
         'Process',
         (

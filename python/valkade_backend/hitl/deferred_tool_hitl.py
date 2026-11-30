@@ -63,8 +63,16 @@ def _resolve_deferred_tool(tool_name: str) -> Any | None:
         from valkade_backend.tools.fetch_url import fetch_url_tool
 
         return fetch_url_tool
-    if tool_name == 'screenshot_webpage':
-        from valkade_backend.tools.screenshot_webpage import screenshot_webpage_tool
+    if tool_name in (
+        'browser_navigate',
+        'browser_click',
+        'browser_hover',
+        'browser_type',
+        'browser_scroll',
+        'browser_press_key',
+        'browser_history',
+    ):
+        from valkade_backend.tools import browser_tools
 
-        return screenshot_webpage_tool
+        return {t.name: t for t in browser_tools.BROWSER_ACTION_TOOLS}.get(tool_name)
     return None

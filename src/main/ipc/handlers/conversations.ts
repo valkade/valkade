@@ -3,6 +3,7 @@ import { assertTrustedMainRenderer, assertTrustedMainRendererOrThrow } from '../
 import { randomUUID } from 'crypto';
 import { promises as fs } from 'fs';
 import { findLlmModelLocation, normalizeConversationComposer, type ConversationFile } from '../../../shared';
+import { endBrowserAgentSession } from '../../browser';
 import { clearClaudeCliConversationState, suggestClaudeCliConversationTitle } from '../../claude-cli-runner';
 import { loadConfig } from '../../config/load-save';
 import { FIRST_THEME_ID } from '../../constants';
@@ -189,6 +190,7 @@ export function registerConversationsIpc(): void {
     for (const deletedId of ids) {
       forgetConversationRenderer(deletedId);
       clearClaudeCliConversationState(deletedId);
+      endBrowserAgentSession(deletedId);
     }
     noteMainWindowConversationsChanged(event);
   });

@@ -222,6 +222,14 @@ describe('mergeSettingsConfigSave', () => {
     expect(merged.chatFontSizeRem).toBe(1.4);
   });
 
+  it('keeps the browser settings from disk over a stale settings snapshot', () => {
+    const disk = sampleConfig();
+    disk.browser = { ...disk.browser, homepage: 'https://disk.example/' };
+    const client = sampleConfig();
+    client.browser = { ...client.browser, homepage: 'https://stale.example/' };
+    expect(mergeSettingsConfigSave(disk, client).browser.homepage).toBe('https://disk.example/');
+  });
+
   it('keeps chat-time MCP decisions when the settings snapshot did not edit them', () => {
     const disk = sampleConfig({
       mcpServers: [mcpServer({ trust: 'allow-all', toolDecisions: { search: 'allow' }, oauth: null })],

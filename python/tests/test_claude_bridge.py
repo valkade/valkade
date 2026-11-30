@@ -50,7 +50,7 @@ def test_mcp_initialize_ping_and_notification(monkeypatch) -> None:
         assert r_get.status_code == 405
 
 
-def test_mcp_tools_list_respects_apply_mode_and_web_access(monkeypatch) -> None:
+def test_mcp_tools_list_respects_apply_mode(monkeypatch) -> None:
     monkeypatch.setenv('VALKADE_SIDECAR_AUTH_OPTIONAL', '1')
     monkeypatch.delenv('VALKADE_SIDECAR_TOKEN', raising=False)
     monkeypatch.delenv('CLARA_SIDECAR_TOKEN', raising=False)
@@ -58,11 +58,11 @@ def test_mcp_tools_list_respects_apply_mode_and_web_access(monkeypatch) -> None:
 
     try:
         with TestClient(app) as client:
-            # Ask / read-only + web off
+            # Ask / read-only
             state.runtime_config.tools.allow_web_access = False
             r1 = client.post(
                 '/claude-bridge/mcp',
-                headers={'X-Valkade-Apply-Mode': '0', 'X-Valkade-Allow-Web': '0'},
+                headers={'X-Valkade-Apply-Mode': '0'},
                 json=_rpc('tools/list'),
             )
             names1 = {t['name'] for t in r1.json()['result']['tools']}
@@ -71,20 +71,19 @@ def test_mcp_tools_list_respects_apply_mode_and_web_access(monkeypatch) -> None:
             assert 'retrieve_workspace_semantic' in names1
             assert 'propose_theme' in names1
             assert 'lsp_rename_symbol' not in names1
-            assert 'screenshot_webpage' not in names1
             # Structured zoom tools were excluded by design
             assert 'structured_overview' not in names1
 
-            # Editor mode + web enabled
+            # Editor mode; web access no longer adds bridge tools (Claude Code has its own)
             state.runtime_config.tools.allow_web_access = True
             r2 = client.post(
                 '/claude-bridge/mcp',
-                headers={'X-Valkade-Apply-Mode': '1', 'X-Valkade-Allow-Web': '1'},
+                headers={'X-Valkade-Apply-Mode': '1'},
                 json=_rpc('tools/list'),
             )
             names2 = {t['name'] for t in r2.json()['result']['tools']}
             assert 'lsp_rename_symbol' in names2
-            assert 'screenshot_webpage' in names2
+            assert 'screenshot_webpage' not in names2
 
             # Calling lsp_rename_symbol when apply_mode=0 must be refused
             r_denied = client.post(
@@ -96,6 +95,99 @@ def test_mcp_tools_list_respects_apply_mode_and_web_access(monkeypatch) -> None:
             assert 'not enabled' in r_denied.json()['result']['content'][0]['text']
     finally:
         state.runtime_config.tools.allow_web_access = prev_web
+
+
+def test_mcp_browser_screenshot_returns_an_image_block(monkeypatch) -> None:
+    from valkade_backend.domain import RuntimeToolsConfig
+    from valkade_backend.tools.workspace_image import VisionImagePayload
+
+    monkeypatch.setenv('VALKADE_SIDECAR_AUTH_OPTIONAL', '1')
+    monkeypatch.delenv('VALKADE_SIDECAR_TOKEN', raising=False)
+    monkeypatch.delenv('CLARA_SIDECAR_TOKEN', raising=False)
+    monkeypatch.setattr(state.runtime_config, 'tools', RuntimeToolsConfig(allow_browser_control=True))
+    calls: list[dict[str, Any]] = []
+
+    async def fake_capture(**kwargs: Any) -> tuple[str, VisionImagePayload | None]:
+        calls.append(kwargs)
+        payload = VisionImagePayload(
+            relative_path='https://example.com/',
+            mime_type='image/jpeg',
+            width=4,
+            height=3,
+            size_bytes=3,
+            data_url='data:image/jpeg;base64,AAAA',
+            focus='',
+        )
+        return 'Browser screenshot captured (4 × 3, viewport)', payload
+
+    monkeypatch.setattr(claude_bridge, 'capture_browser_screenshot', fake_capture)
+    headers = {'X-Valkade-Session-Id': 'bridge-shot', 'X-Valkade-Apply-Mode': '0', 'X-Valkade-Allow-Browser': '1'}
+    with TestClient(app) as client:
+        r = client.post(
+            '/claude-bridge/mcp',
+            headers=headers,
+            json=_rpc('tools/call', {'name': 'browser_screenshot', 'arguments': {'full_page': True, 'focus': 'chart'}}),
+        )
+    result = r.json()['result']
+    assert result['isError'] is False
+    assert result['content'] == [
+        {'type': 'text', 'text': 'Browser screenshot captured (4 × 3, viewport)'},
+        {'type': 'image', 'data': 'AAAA', 'mimeType': 'image/jpeg'},
+    ]
+    assert calls == [{'tab_id': '', 'full_page': True, 'focus': 'chart', 'assume_vision': True}]
+
+    async def failing_capture(**_kwargs: Any) -> tuple[str, VisionImagePayload | None]:
+        return 'Tool error: the browser did not answer in time.', None
+
+    monkeypatch.setattr(claude_bridge, 'capture_browser_screenshot', failing_capture)
+    with TestClient(app) as client:
+        r = client.post(
+            '/claude-bridge/mcp', headers=headers, json=_rpc('tools/call', {'name': 'browser_screenshot', 'arguments': {}})
+        )
+    result = r.json()['result']
+    assert result['isError'] is True
+    assert result['content'] == [{'type': 'text', 'text': 'Tool error: the browser did not answer in time.'}]
+
+
+def test_mcp_deferred_tool_runs_after_claude_code_approval(monkeypatch) -> None:
+    """Claude Code owns approval on the CLI path; the bridge must not stage a second ValkAde card."""
+    from valkade_backend.domain import RuntimeToolsConfig
+    from valkade_backend.tools import browser_tools
+
+    monkeypatch.setenv('VALKADE_SIDECAR_AUTH_OPTIONAL', '1')
+    monkeypatch.delenv('VALKADE_SIDECAR_TOKEN', raising=False)
+    monkeypatch.delenv('CLARA_SIDECAR_TOKEN', raising=False)
+    monkeypatch.setattr(state.runtime_config, 'tools', RuntimeToolsConfig(allow_browser_control=True))
+    calls: list[tuple[Any, ...]] = []
+    tab = '0f8fad5b-d9cb-469f-a165-70867728950e'
+
+    def fake_broker(op: str, body: dict[str, Any], _timeout: float, **_kw: Any) -> tuple[dict[str, Any], None]:
+        calls.append((op, body))
+        return {'tab_id': tab, 'url': 'https://example.com/', 'title': 'Example', 'http_status': 200}, None
+
+    monkeypatch.setattr(browser_tools, '_broker_call', fake_broker)
+    sid = 'claude-bridge-deferred-bypass'
+    sess = state.get_session(sid)
+    sess.pending_accept_command_request = None
+    try:
+        with TestClient(app) as client:
+            r = client.post(
+                '/claude-bridge/mcp',
+                headers={
+                    'X-Valkade-Session-Id': sid,
+                    'X-Valkade-Apply-Mode': '1',
+                    'X-Valkade-Auto-Apply': '0',
+                    'X-Valkade-Allow-Browser': '1',
+                },
+                json=_rpc('tools/call', {'name': 'browser_navigate', 'arguments': {'url': 'https://example.com/'}}),
+            )
+        result = r.json()['result']
+        assert result['isError'] is False
+        assert result['content'][0]['text'].startswith('Opened https://example.com/ (HTTP 200)')
+        assert calls == [('navigate', {'url': 'https://example.com/'})]
+        assert state.get_session(sid).pending_accept_command_request is None
+    finally:
+        state.get_session(sid).pending_accept_command_request = None
 
 
 def test_mcp_check_user_terminals_and_propose_theme_drain(monkeypatch, tmp_path: Path) -> None:
@@ -295,7 +387,7 @@ def test_mcp_subagent_tools_list_and_role_filtering(monkeypatch) -> None:
             state.runtime_config.subagents.enabled = True
             r_main = client.post(
                 '/claude-bridge/mcp',
-                headers={'X-Valkade-Apply-Mode': '1', 'X-Valkade-Allow-Web': '0'},
+                headers={'X-Valkade-Apply-Mode': '1'},
                 json=_rpc('tools/list'),
             )
             tools_main = {t['name']: t for t in r_main.json()['result']['tools']}
@@ -315,7 +407,6 @@ def test_mcp_subagent_tools_list_and_role_filtering(monkeypatch) -> None:
                 '/claude-bridge/mcp',
                 headers={
                     'X-Valkade-Apply-Mode': '1',
-                    'X-Valkade-Allow-Web': '1',
                     'X-Valkade-Subagent': '1',
                     'X-Valkade-Allowed-Tool-Groups': 'search',
                 },
@@ -750,3 +841,36 @@ def test_mcp_plan_research_sub_agents_may_read_terminals(monkeypatch) -> None:
             json=_rpc('tools/list'),
         )
         assert 'check_user_terminals' in {t['name'] for t in research.json()['result']['tools']}
+
+
+def test_mcp_browser_tools_follow_header_setting_mode_and_subagent(monkeypatch) -> None:
+    from valkade_backend.domain import RuntimeToolsConfig
+
+    monkeypatch.setenv('VALKADE_SIDECAR_AUTH_OPTIONAL', '1')
+    monkeypatch.delenv('VALKADE_SIDECAR_TOKEN', raising=False)
+    monkeypatch.delenv('CLARA_SIDECAR_TOKEN', raising=False)
+    monkeypatch.setattr(state.runtime_config, 'tools', RuntimeToolsConfig(allow_browser_control=True))
+    actions = {
+        'browser_navigate',
+        'browser_click',
+        'browser_hover',
+        'browser_type',
+        'browser_scroll',
+        'browser_press_key',
+        'browser_history',
+    }
+    reads = {'browser_tabs', 'browser_snapshot', 'browser_screenshot', 'browser_wait'}
+
+    def names(headers: dict[str, str]) -> set[str]:
+        with TestClient(app) as client:
+            r = client.post('/claude-bridge/mcp', headers=headers, json=_rpc('tools/list'))
+        return {t['name'] for t in r.json()['result']['tools']}
+
+    editor = names({'X-Valkade-Apply-Mode': '1', 'X-Valkade-Allow-Browser': '1'})
+    assert reads | actions <= editor
+    ask = names({'X-Valkade-Apply-Mode': '0', 'X-Valkade-Allow-Browser': '1'})
+    assert reads <= ask and not ask & actions
+    assert not names({'X-Valkade-Apply-Mode': '1'}) & (reads | actions)
+    assert not names({'X-Valkade-Apply-Mode': '1', 'X-Valkade-Allow-Browser': '1', 'X-Valkade-Subagent': '1'}) & (reads | actions)
+    monkeypatch.setattr(state.runtime_config.tools, 'allow_browser_control', False)
+    assert not names({'X-Valkade-Apply-Mode': '1', 'X-Valkade-Allow-Browser': '1'}) & (reads | actions)

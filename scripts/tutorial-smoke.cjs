@@ -24,7 +24,7 @@ const required = [
   'main/index.js',
   'main/config/defaults.js',
   'main/state.js',
-  'preload/preload.js',
+  'preload/preload.bundle.js',
   'renderer/browser/index.html',
 ];
 const missing = required.filter((name) => !fs.existsSync(path.join(dist, name)));

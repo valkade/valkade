@@ -173,6 +173,16 @@
               type='button'
               class='chrome-dropdown-menu-item'
               role='menuitem'
+              [disabled]='!hasOpenWorkspace()'
+              (mouseenter)='onChromeFileItemEnter()'
+              (mousedown)='onChromeMenuItemMousedown($event); onChromeNewBrowserTab()'
+            >
+              <span>New Browser Tab</span>
+            </button>
+            <button
+              type='button'
+              class='chrome-dropdown-menu-item'
+              role='menuitem'
               (mouseenter)='onChromeFileItemEnter()'
               (mousedown)='onChromeMenuItemMousedown($event); onChromeExit()'
             >
@@ -253,6 +263,16 @@
             [style.left.px]='fileTabContextMenuX()'
             [style.top.px]='fileTabContextMenuY()'
           >
+            @if (fileTabContextMenuCanUnloadBrowserTab()) {
+              <button
+                type='button'
+                class='file-tab-context-menu-item'
+                role='menuitem'
+                (mousedown)='onFileTabContextMenuItemMousedown($event); onFileTabContextMenuUnloadBrowserTab()'
+              >
+                Unload tab
+              </button>
+            }
             <button
               type='button'
               class='file-tab-context-menu-item'
@@ -376,6 +396,20 @@
                     (navigateTo)='onImageViewerNavigate(slot.id, $event)'
                   />
                 </div>
+                @if (view.hasBrowserTabs) {
+                  <div
+                    class='chat-area__tab-panel chat-area__tab-panel--browser'
+                    [class.chat-area__tab-panel--hidden]='!view.browserTab'
+                  >
+                    <app-browser-view
+                      class='chat-area__panel-host'
+                      [tab]='view.browserTab'
+                      [visible]='!!view.browserTab && !chatShownExpanded()'
+                      [focused]='focused'
+                      (surfaceFocused)='onEditorGridSlotFocus(slot.id)'
+                    />
+                  </div>
+                }
               }
             </ng-template>
           </app-editor-grid>

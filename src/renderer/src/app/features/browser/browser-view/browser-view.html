@@ -1,0 +1,209 @@
+<div class='browser-view' [class.browser-view--agent]='agentDriving()' [class.browser-view--focused]='focused()'>
+  <div class='browser-toolbar'>
+    <div class='browser-toolbar__nav'>
+      <button type='button' class='browser-btn' [disabled]='!state()?.canGoBack' (click)='back()' title='Back (Alt+Left)' aria-label='Back'>
+        <lucide-icon name='arrow-left' [size]='15' />
+      </button>
+      <button type='button' class='browser-btn' [disabled]='!state()?.canGoForward' (click)='forward()' title='Forward (Alt+Right)' aria-label='Forward'>
+        <lucide-icon name='arrow-right' [size]='15' />
+      </button>
+      <button type='button' class='browser-btn' (click)='reloadOrStop()' [title]='loading() ? "Stop (Esc)" : "Reload (Ctrl+R)"' [attr.aria-label]='loading() ? "Stop" : "Reload"'>
+        <lucide-icon [name]='loading() ? "x" : "rotate-cw"' [size]='15' />
+      </button>
+    </div>
+    <form class='browser-address' (submit)='submitAddress($event)'>
+      <lucide-icon class='browser-address__icon' [class.is-secure]='secure()' [name]='secure() ? "lock" : "globe"' [size]='13' />
+      <input
+        #address
+        class='browser-address__input'
+        type='text'
+        spellcheck='false'
+        autocomplete='off'
+        placeholder='Search or enter address'
+        aria-label='Address'
+        [value]='addressText()'
+        (focus)='onAddressFocus()'
+        (blur)='onAddressBlur()'
+        (input)='onAddressInput($event)'
+        (keydown)='onAddressKeydown($event)'
+      />
+      @if (loading()) {
+        <span class='browser-address__loading' aria-hidden='true'></span>
+      }
+    </form>
+    <div class='browser-toolbar__badges'>
+      @if (state()?.ephemeral) {
+        <span class='browser-badge' title='Private tab: nothing is saved'><lucide-icon name='eye-off' [size]='12' /> Private</span>
+      }
+      @if (state()?.recording) {
+        <span class='browser-badge browser-badge--recording' title='This tab is being recorded'><span class='browser-rec-dot'></span> Rec</span>
+      }
+      @if (agentDriving()) {
+        <span class='browser-badge browser-badge--agent' [title]='agentLabel() + " is driving this tab"'>
+          <lucide-icon name='bot' [size]='12' /> {{ agentLabel() }} driving
+        </span>
+        <button type='button' class='browser-btn browser-btn--text' (click)='takeOver()' title='Take control of this tab'>
+          <lucide-icon name='hand' [size]='13' /> Take over
+        </button>
+        <button type='button' class='browser-btn browser-btn--text browser-btn--danger' (click)='stopAgent()' title='Stop the agent in this tab'>
+          <lucide-icon name='circle-stop' [size]='13' /> Stop
+        </button>
+      } @else if (userHold()) {
+        <button type='button' class='browser-btn browser-btn--text' (click)='releaseToAgent()' title='Let the agent use this tab again'>
+          <lucide-icon name='bot' [size]='13' /> Let agent continue
+        </button>
+      }
+    </div>
+  </div>
+
+  @if (permission(); as request) {
+    <div class='browser-bar browser-bar--permission' role='alert'>
+      <span><strong>{{ request.origin }}</strong> wants to use {{ permissionLabel() }}.</span>
+      <span class='browser-bar__actions'>
+        <button type='button' class='browser-btn browser-btn--text' (click)='respondPermission(true, false)'>Allow once</button>
+        <button type='button' class='browser-btn browser-btn--text' (click)='respondPermission(true, true)'>Always allow</button>
+        <button type='button' class='browser-btn browser-btn--text' (click)='respondPermission(false, false)'>Block</button>
+      </span>
+    </div>
+  }
+
+  <div #stage class='browser-stage' [style.cursor]='cursor()'>
+    <!-- Keyed by generation so a lost GL context gets a fresh canvas (see retireCanvas). -->
+    @for (generation of canvasGenerations(); track generation) {
+      <canvas
+        #canvas
+        class='browser-canvas'
+        [class.is-hidden]='!connected()'
+        [class.is-pixel-exact]='frameMatchesDisplay()'
+        [style.width.px]='frameCssSize()?.width ?? null'
+        [style.height.px]='frameCssSize()?.height ?? null'
+      ></canvas>
+    }
+    <textarea #keySink class='browser-key-sink' aria-label='Page keyboard input' tabindex='-1'></textarea>
+
+    @if (agentDriving()) {
+      <div class='browser-agent-frame' aria-hidden='true'></div>
+      @for (r of agentRipples(); track r.id) {
+        <div
+          class='browser-agent-ripple'
+          [style.transform]='"translate3d(" + r.x + "px, " + r.y + "px, 0)"'
+          aria-hidden='true'
+        ></div>
+      }
+      @if (agentPointer(); as p) {
+        <div
+          class='browser-agent-pointer'
+          [class.is-pressed]='p.pressed'
+          [class.is-hand]='agentCursorKind() === "pointer"'
+          [class.is-text]='agentCursorKind() === "text"'
+          [style.transform]='"translate3d(" + p.x + "px, " + p.y + "px, 0)"'
+          aria-hidden='true'
+        >
+          @switch (agentCursorKind()) {
+            @case ('pointer') {
+              <svg class='browser-agent-pointer__svg browser-agent-pointer__svg--hand' width='22' height='24' viewBox='0 0 22 24' fill='none'>
+                <path
+                  d='M7.5 1.5C8.6 1.5 9.5 2.4 9.5 3.5V10.2C10.1 9.8 10.9 9.7 11.6 10.1C12.2 10.4 12.6 10.9 12.8 11.4C13.4 10.9 14.3 10.9 15 11.3C15.6 11.6 16 12.2 16.1 12.8C16.8 12.4 17.7 12.5 18.3 13C19 13.5 19.3 14.3 19.3 15.2V17.4C19.3 20.5 16.9 22.8 13.7 22.8H10.7C8.4 22.8 6.4 21.6 5.2 19.6L2.3 14.8C1.7 13.8 2 12.5 3 11.9C3.9 11.4 5 11.6 5.6 12.4V3.5C5.6 2.4 6.5 1.5 7.5 1.5Z'
+                  class='browser-agent-pointer__body'
+                  stroke-width='1.5'
+                  stroke-linejoin='round'
+                />
+              </svg>
+            }
+            @case ('text') {
+              <svg class='browser-agent-pointer__svg browser-agent-pointer__svg--text' width='14' height='20' viewBox='0 0 14 20' fill='none'>
+                <path d='M3.5 2H10.5M3.5 18H10.5M7 2V18' class='browser-agent-pointer__ibeam-halo' stroke-width='3.2' stroke-linecap='round' />
+                <path d='M3.5 2H10.5M3.5 18H10.5M7 2V18' class='browser-agent-pointer__ibeam' stroke-width='1.5' stroke-linecap='round' />
+              </svg>
+            }
+            @default {
+              <svg class='browser-agent-pointer__svg browser-agent-pointer__svg--arrow' width='20' height='24' viewBox='0 0 20 24' fill='none'>
+                <path
+                  d='M1.2 1.2L1.2 18.8L5.7 14.5L9.1 21.8L11.9 20.5L8.5 13.2L14.8 13.2L1.2 1.2Z'
+                  class='browser-agent-pointer__body'
+                  stroke-width='1.6'
+                  stroke-linejoin='round'
+                />
+              </svg>
+            }
+          }
+          <span class='browser-agent-pointer__tag'>{{ agentLabel() }}</span>
+        </div>
+      }
+    }
+
+    @if (state()?.crashed) {
+      <div class='browser-overlay'>
+        <lucide-icon name='triangle-alert' [size]='22' />
+        <p>This page crashed.</p>
+        <button type='button' class='browser-btn browser-btn--text' (click)='reloadOrStop()'>Reload</button>
+      </div>
+    } @else if (state()?.lastError; as error) {
+      <div class='browser-overlay'>
+        <lucide-icon name='circle-alert' [size]='22' />
+        <p>Couldn't load this page ({{ error.description || 'error ' + error.code }}).</p>
+        <button type='button' class='browser-btn browser-btn--text' (click)='reloadOrStop()'>Try again</button>
+      </div>
+    }
+
+    @if (state()?.blocked; as blocked) {
+      <div class='browser-bar browser-bar--blocked' role='status'>
+        <lucide-icon name='shield' [size]='13' />
+        <span>{{ blocked.actor === 'agent' ? 'Blocked for the agent' : 'Blocked' }}: {{ blocked.reason }}</span>
+      </div>
+    }
+
+    @if (framesUnavailable()) {
+      <div class='browser-bar browser-bar--info' role='status'>Preview only: live frames are not available in the dev browser bridge.</div>
+    }
+
+    @if (findOpen()) {
+      <div class='browser-find' role='search'>
+        <input
+          #findInput
+          class='browser-find__input'
+          type='text'
+          placeholder='Find in page'
+          aria-label='Find in page'
+          [value]='findText()'
+          (input)='onFindInput($event)'
+          (keydown)='onFindKeydown($event)'
+        />
+        <span class='browser-find__count'>
+          @if (findResult(); as r) { {{ r.activeMatchOrdinal }}/{{ r.matches }} }
+        </span>
+        <button type='button' class='browser-btn' (click)='findStep(false)' aria-label='Previous match'><lucide-icon name='chevron-up' [size]='14' /></button>
+        <button type='button' class='browser-btn' (click)='findStep(true)' aria-label='Next match'><lucide-icon name='chevron-down' [size]='14' /></button>
+        <button type='button' class='browser-btn' (click)='closeFind()' aria-label='Close find'><lucide-icon name='x' [size]='14' /></button>
+      </div>
+    }
+
+    @if (menu(); as m) {
+      <div class='browser-menu-scrim' (pointerdown)='dismissMenu()'></div>
+      <div class='browser-menu' role='menu' [style.left.px]='menuPosition().left' [style.top.px]='menuPosition().top'>
+        @for (item of menuItems(); track item.action) {
+          <button type='button' role='menuitem' class='browser-menu__item' [disabled]='item.disabled' (click)='runMenuItem(item)'>{{ item.label }}</button>
+        }
+      </div>
+    }
+
+    <div class='browser-toasts'>
+      @if (download(); as d) {
+        <div class='browser-toast'>
+          <lucide-icon name='download' [size]='13' />
+          <span class='browser-toast__text'>{{ d.filename }} · {{ d.state === 'completed' ? 'Done' : d.state === 'progressing' ? downloadPercent(d.receivedBytes, d.totalBytes) : d.state }}</span>
+          @if (d.state === 'completed') {
+            <button type='button' class='browser-btn browser-btn--text' (click)='showDownload(d.downloadId)'>Show</button>
+          }
+          <button type='button' class='browser-btn' (click)='dismissDownload(d.downloadId)' aria-label='Dismiss'><lucide-icon name='x' [size]='12' /></button>
+        </div>
+      }
+      @for (n of notices(); track n.id) {
+        <div class='browser-toast' [class.browser-toast--warning]='n.level === "warning"'>
+          <span class='browser-toast__text'>{{ n.message }}</span>
+          <button type='button' class='browser-btn' (click)='dismissNotice(n.id)' aria-label='Dismiss'><lucide-icon name='x' [size]='12' /></button>
+        </div>
+      }
+    </div>
+  </div>
+</div>

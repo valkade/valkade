@@ -313,6 +313,7 @@ async def set_runtime_config(request: RuntimeConfigRequest) -> dict[str, bool]:
             command_line_explain_step=request.tools.commandLineExplainStep,
             expose_all_workspace_files=request.tools.exposeAllWorkspaceFiles,
             allow_web_access=request.tools.allowWebAccess,
+            allow_browser_control=request.tools.allowBrowserControl,
             searxng_base_url=(request.tools.searxngBaseUrl or '').strip().rstrip('/'),
             web_search_provider=request.tools.webSearchProvider,
             web_search_engines=list(request.tools.webSearchEngines),

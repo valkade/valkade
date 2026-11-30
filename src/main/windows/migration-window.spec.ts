@@ -122,7 +122,7 @@ vi.mock('../utils/harden-browser-window', () => ({
   secureWebPreferences: (preload: string) => ({
     nodeIntegration: false,
     contextIsolation: true,
-    sandbox: false,
+    sandbox: true,
     webSecurity: true,
     preload,
   }),

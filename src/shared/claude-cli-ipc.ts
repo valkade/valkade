@@ -65,11 +65,30 @@ export const CLAUDE_CLI_BRIDGE_SUBAGENT_TOOLS: readonly string[] = [
   'mcp__valkade__stop_subagent',
 ];
 
+/** Integrated-browser reads (auto-allowed when Settings → Allow agent to use the browser is on). */
+export const CLAUDE_CLI_BRIDGE_BROWSER_READ_TOOLS: readonly string[] = [
+  'mcp__valkade__browser_tabs',
+  'mcp__valkade__browser_snapshot',
+  'mcp__valkade__browser_screenshot',
+  'mcp__valkade__browser_wait',
+];
+
+/** Integrated-browser actions (Editor mode; approval card unless Auto Run is on). */
+export const CLAUDE_CLI_BRIDGE_BROWSER_ACTION_TOOLS: readonly string[] = [
+  'mcp__valkade__browser_navigate',
+  'mcp__valkade__browser_click',
+  'mcp__valkade__browser_hover',
+  'mcp__valkade__browser_type',
+  'mcp__valkade__browser_scroll',
+  'mcp__valkade__browser_press_key',
+  'mcp__valkade__browser_history',
+];
+
 /** Mutating or network ValkAde MCP bridge tools (prompt on approval card when Auto Run is off). */
 export const CLAUDE_CLI_BRIDGE_MUTATING_TOOLS: readonly string[] = [
   'mcp__valkade__lsp_rename_symbol',
-  'mcp__valkade__screenshot_webpage',
   'mcp__valkade__propose_theme',
+  ...CLAUDE_CLI_BRIDGE_BROWSER_ACTION_TOOLS,
 ];
 
 export const DEFAULT_CLAUDE_CLI_SETTINGS: Readonly<ClaudeCliSettings> = Object.freeze({

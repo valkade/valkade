@@ -90,6 +90,8 @@ import {
   replaceFileTabAfterSaveAs,
   retargetFileTabPath,
   type ChatFileTab,
+  type ChatFileTabBrowser,
+  browserChatFileTab,
   turnDiffChatFileTab,
   workspaceChatFileTab,
   buildPlanChatFileTab,
@@ -116,6 +118,7 @@ import { editorGridLayoutFromPersistedState, serializeEditorGridOpenTabs } from 
 import { EditorGridComponent, type EditorGridFileDrop } from './editor-grid/editor-grid';
 import {
   editorModelKeyForAbsolutePath,
+  isBrowserTabModelKey,
   isTurnDiffModelKey,
   relativePathFromModelKey,
   TURN_DIFF_MODEL_KEY_PREFIX,
@@ -153,6 +156,10 @@ import { findTurnEditedFiles } from './ended-turn';
 import type { EditorOutlineSymbol } from '../workspace/editor-outline/editor-outline';
 import { editorModelKeyForRelativePath } from '../workspace/open-editor-file-ref';
 import { ImageViewerComponent } from '../workspace/image-viewer/image-viewer';
+import { BrowserViewComponent } from '../browser/browser-view/browser-view';
+import { BrowserTabStore } from '../browser/browser-tab-store';
+import type { BrowserTabOpenedEvent } from '@shared/browser/browser-ipc';
+import { browserTabIdsIn, browserTabsIn, insertBackgroundTab, slotIdOfTab, syncBrowserTabMeta } from './editor-grid/editor-grid-browser-tabs';
 import { isViewableImagePath } from '../workspace/image-viewer/image-viewer-formats';
 import { planOpenWorkspaceImageTab } from './app-image-file-tabs';
 import { WorkspaceTerminalDockComponent } from '../workspace-terminal/workspace-terminal-dock';
@@ -203,6 +210,10 @@ export interface EditorGridSlotView {
   /** Text-file refs Monaco should hold models for. */
   monacoOpenEditorFiles: OpenEditorFileRef[];
   monacoOpenFileRelativePaths: string[];
+  /** The active tab's browser page, or null when the active tab is not a browser tab. */
+  browserTab: ChatFileTabBrowser | null;
+  /** The slot holds at least one browser tab (mounts the browser panel). */
+  hasBrowserTabs: boolean;
 }
 
 export function editorGridSlotView(slot: EditorGridSlot): EditorGridSlotView {
@@ -239,6 +250,8 @@ export function editorGridSlotView(slot: EditorGridSlot): EditorGridSlotView {
     imageRelativePath: activeIsImage ? activeRelativePath : null,
     monacoOpenEditorFiles,
     monacoOpenFileRelativePaths,
+    browserTab: slot.tabs.find((t) => chatFileTabId(t) === activeTabId)?.browser ?? null,
+    hasBrowserTabs: slot.tabs.some((t) => !!t.browser),
   };
 }
 
@@ -261,6 +274,7 @@ function turnSettingsOf(composer: ConversationTurnSettings): ConversationTurnSet
     WorkspaceComponent,
     WorkspaceMonacoComponent,
     ImageViewerComponent,
+    BrowserViewComponent,
     WorkspaceTerminalDockComponent,
     ThemedConfirmDialogComponent,
     ThemedPromptDialogComponent,
@@ -273,9 +287,11 @@ function turnSettingsOf(composer: ConversationTurnSettings): ConversationTurnSet
 })
 export class App implements OnInit, OnDestroy {
   @ViewChildren(WorkspaceMonacoComponent) private workspaceMonacos?: QueryList<WorkspaceMonacoComponent>;
+  @ViewChildren(BrowserViewComponent) private browserViews?: QueryList<BrowserViewComponent>;
   @ViewChild(WorkspaceComponent) private workspacePanel?: WorkspaceComponent;
   @ViewChild(WorkspaceTerminalDockComponent) private workspaceTerminalDock?: WorkspaceTerminalDockComponent;
   private readonly monacoStore = inject(WorkspaceMonacoModelStore);
+  protected readonly browserTabs = inject(BrowserTabStore);
   private readonly tutorial = inject(TutorialCoordinator);
   private shellDestroyed = false;
   protected readonly conversationSession = inject(ConversationSessionService);
@@ -512,6 +528,19 @@ export class App implements OnInit, OnDestroy {
       return false;
     }
     return fileTabIdsToRight(this.fileTabContextMenuTabs(), tabId).length > 0;
+  });
+  protected readonly fileTabContextMenuCanUnloadBrowserTab = computed(() => {
+    const tabId = this.fileTabContextMenuTabId();
+    if (!tabId || !isBrowserTabModelKey(tabId)) {
+      return false;
+    }
+    const slot = slotById(this.editorGrid(), this.fileTabContextMenuSlotId());
+    if (slot?.activeTabId === tabId && !this.chatShownExpanded()) {
+      return false;
+    }
+    const uuid = tabId.slice('browser:'.length);
+    const state = this.browserTabs.states().get(uuid);
+    return !!state && !state.unloaded && state.control.mode !== 'agent';
   });
   /**
    * The user's expand choice (saved to config). What the main stage shows is
@@ -857,6 +886,22 @@ export class App implements OnInit, OnDestroy {
     this.electron.menuFileCommand$
       .pipe(takeUntilDestroyed())
       .subscribe((command) => this.onMenuFileCommand(command));
+
+    this.browserTabs.tabOpened$
+      .pipe(takeUntilDestroyed())
+      .subscribe((event) => this.onBrowserTabOpened(event));
+    this.browserTabs.tabClosed$
+      .pipe(takeUntilDestroyed())
+      .subscribe((uuid) => this.editorGrid.update((layout) => removeTabEverywhere(layout, `browser:${uuid}`)));
+    // Page titles/URLs from main flow into grid tabs, so labels and persisted tabs stay current.
+    effect(() => {
+      const meta = this.browserTabs.committedMeta();
+      untracked(() => {
+        const layout = this.editorGrid();
+        const next = syncBrowserTabMeta(layout, meta);
+        if (next !== layout) this.editorGrid.set(next);
+      });
+    });
 
     this.electron.workspaceFilesChanged$
       .pipe(takeUntilDestroyed())
@@ -1422,6 +1467,7 @@ export class App implements OnInit, OnDestroy {
   /** Replace the grid with a single empty slot. */
   private resetEditorGrid(): void {
     const layout = singleSlotLayout();
+    this.browserTabs.releaseTabsNotIn(new Set());
     this.editorGrid.set(layout);
     this.focusedSlotId.set(firstSlotId(layout));
     this.turnDiffContents.set(new Map());
@@ -1516,6 +1562,16 @@ export class App implements OnInit, OnDestroy {
       const restored = editorGridLayoutFromPersistedState(
         this.appConfig()?.workspaceOpenTabsByWorkspaceId?.[key],
       );
+      // Pages of the previous workspace close; restored tabs register lazily (no host window until shown or inspected).
+      this.browserTabs.releaseTabsNotIn(browserTabIdsIn(restored.layout));
+      for (const b of browserTabsIn(restored.layout)) {
+        void this.browserTabs.ensureTab({
+          tabId: b.id,
+          url: b.url,
+          ...(b.title ? { title: b.title } : {}),
+          ...(b.ephemeral ? { ephemeral: true } : {}),
+        });
+      }
       this.editorGrid.set(restored.layout);
       this.focusedSlotId.set(restored.focusedSlotId);
       this.turnDiffContents.set(new Map());
@@ -2637,6 +2693,35 @@ export class App implements OnInit, OnDestroy {
     this.chatExpanded.set(false);
   }
 
+  /** New browser tab in the focused slot (File → New Browser Tab). */
+  protected openBrowserTab(url?: string): void {
+    if (!this.hasOpenWorkspace()) {
+      return;
+    }
+    const homepage = this.appConfig()?.browser?.homepage;
+    this.openFileTabInFocusedSlot(browserChatFileTab({ url: url ?? homepage ?? undefined }));
+  }
+
+  /** A tab main opened (page popup, agent, "open link in new tab"): show it next to its opener. */
+  private onBrowserTabOpened(event: BrowserTabOpenedEvent): void {
+    if (!this.hasOpenWorkspace()) {
+      return;
+    }
+    const tab = browserChatFileTab({ id: event.tab.tabId, url: event.tab.url, title: event.tab.title, ephemeral: event.tab.ephemeral });
+    const layout = this.editorGrid();
+    if (slotIdOfTab(layout, chatFileTabId(tab))) {
+      return;
+    }
+    const openerId = event.openerTabId ? `browser:${event.openerTabId}` : undefined;
+    const slotId = (openerId && slotIdOfTab(layout, openerId)) || this.ensureFocusedSlotId();
+    if (event.foreground) {
+      this.focusedSlotId.set(slotId);
+      this.editorGrid.set(addTabToSlot(layout, slotId, tab));
+    } else {
+      this.editorGrid.set(insertBackgroundTab(layout, slotId, tab, openerId));
+    }
+  }
+
   /** Focused slot id, repaired to the first slot when stale. */
   private ensureFocusedSlotId(): string {
     const layout = this.editorGrid();
@@ -2697,7 +2782,7 @@ export class App implements OnInit, OnDestroy {
   protected onEditorGridTabSelect(ev: { slotId: string; tabId: string }): void {
     this.focusedSlotId.set(ev.slotId);
     this.editorGrid.update((layout) => setActiveTab(layout, ev.slotId, ev.tabId));
-    if (ev.tabId.startsWith('file:') || isTurnDiffModelKey(ev.tabId)) {
+    if (ev.tabId.startsWith('file:') || isTurnDiffModelKey(ev.tabId) || isBrowserTabModelKey(ev.tabId)) {
       this.chatExpanded.set(false);
     }
   }
@@ -2973,6 +3058,11 @@ export class App implements OnInit, OnDestroy {
     void this.onNewConversation();
   }
 
+  protected onChromeNewBrowserTab(): void {
+    this.closeChromeMenu();
+    this.openBrowserTab();
+  }
+
   protected onChromeNewTerminal(): void {
     this.closeChromeMenu();
     if (!this.hasOpenWorkspace()) {
@@ -2988,6 +3078,9 @@ export class App implements OnInit, OnDestroy {
 
   private onMenuFileCommand(command: MenuFileCommand): void {
     switch (command.action) {
+      case 'new-browser-tab':
+        this.openBrowserTab();
+        break;
       case 'open-folder':
         void this.onAddWorkspace();
         break;
@@ -3057,6 +3150,16 @@ export class App implements OnInit, OnDestroy {
 
   /** @param slotId slot the close came from; defaults to the focused slot. */
   private async tryCloseFileTabById(tabId: string, slotId?: string): Promise<boolean> {
+    if (isBrowserTabModelKey(tabId)) {
+      this.removeFileTabByModelKey(tabId, slotId);
+      const browser = allTabsFlat(this.editorGrid()).find((t) => chatFileTabId(t) === tabId)?.browser;
+      // Dropping the main-side page only when no other slot still shows the tab.
+      if (!browser) {
+        const uuid = tabId.slice('browser:'.length);
+        this.browserTabs.closeTab(uuid);
+      }
+      return true;
+    }
     if (isTurnDiffModelKey(tabId)) {
       this.removeFileTabByModelKey(tabId, slotId);
       if (!slotIdsContainingModelKey(this.editorGrid(), tabId).length) {
@@ -3301,7 +3404,7 @@ export class App implements OnInit, OnDestroy {
   protected selectMainTab(tabId: string): void {
     const focusedId = this.ensureFocusedSlotId();
     this.editorGrid.update((layout) => setActiveTab(layout, focusedId, tabId));
-    if (tabId.startsWith('file:') || isTurnDiffModelKey(tabId)) {
+    if (tabId.startsWith('file:') || isTurnDiffModelKey(tabId) || isBrowserTabModelKey(tabId)) {
       // Focusing an editor file tab collapses the expanded chat overlay so the
       // selected file is actually visible.
       this.chatExpanded.set(false);
@@ -3319,6 +3422,14 @@ export class App implements OnInit, OnDestroy {
     this.closeFileTabContextMenu();
     if (tabId) {
       await this.tryCloseFileTabById(tabId, slotId);
+    }
+  }
+
+  protected onFileTabContextMenuUnloadBrowserTab(): void {
+    const tabId = this.fileTabContextMenuTabId();
+    this.closeFileTabContextMenu();
+    if (tabId && isBrowserTabModelKey(tabId)) {
+      this.browserTabs.unloadTab(tabId.slice('browser:'.length));
     }
   }
 
@@ -3394,6 +3505,11 @@ export class App implements OnInit, OnDestroy {
   /** Main stole Ctrl/Cmd+F from Chromium — open Monaco find when a file editor is on stage. */
   private onEditorFindRequested(): void {
     const tabId = this.activeMainTabId();
+    if (isBrowserTabModelKey(tabId) && !this.chatShownExpanded()) {
+      const views = this.browserViews?.toArray() ?? [];
+      (views.find((v) => v.focused() && v.visible()) ?? views.find((v) => v.visible()))?.openFind();
+      return;
+    }
     if (!tabId?.startsWith('file:') || this.activeFileIsImage() || this.chatShownExpanded()) {
       return;
     }

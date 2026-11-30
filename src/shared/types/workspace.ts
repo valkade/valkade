@@ -53,6 +53,7 @@ export type MenuFileCommandAction =
   | 'new-folder'
   | 'new-agent'
   | 'new-terminal'
+  | 'new-browser-tab'
   | 'exit';
 
 export interface MenuFileCommand {

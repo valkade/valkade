@@ -29,7 +29,8 @@ import { getDefaultCustomModelsDir } from '../config/defaults';
 import { loadConfigSync } from '../config/load-save';
 import { unwrapSecret } from '../../shared';
 import { killProcessTree } from '../utils/kill-process-tree';
-import { screenshotBrokerEnvironment, startScreenshotBroker } from '../web/screenshot-browser';
+import { browserBrokerEnvironment, browserBrokerPort, startBrowserBroker } from '../browser/browser-broker';
+import { reserveLoopbackPort } from '../browser/navigation-policy';
 import { envValkade, legacyEnvKeys } from '../env-valkade';
 
 let reportedMissingBundledRuntime = false;
@@ -156,9 +157,16 @@ export async function ensurePythonServer(): Promise<void> {
       `Foreign process already listening on PYTHON_PORT (${PYTHON_PORT}); refusing to reuse it as the ValkAde sidecar.`,
     );
   }
-  await startScreenshotBroker();
+  await startSidecarBrokers();
   const proc = startPythonServer();
   await waitForPython(proc);
+}
+
+/** Loopback callbacks the sidecar uses; their ports (and Python's) are off limits to the browser agent. */
+async function startSidecarBrokers(): Promise<void> {
+  await startBrowserBroker();
+  reserveLoopbackPort(PYTHON_PORT);
+  reserveLoopbackPort(browserBrokerPort());
 }
 
 /**
@@ -210,7 +218,7 @@ async function restartPythonServerNow(): Promise<void> {
     // 'ours' with a dying child — keep waiting for the port to free.
     await new Promise((r) => setTimeout(r, 200));
   }
-  await startScreenshotBroker();
+  await startSidecarBrokers();
   const next = startPythonServer();
   await waitForPython(next);
   await resyncRuntimeConfigAfterSidecarRestart();
@@ -267,7 +275,7 @@ export function startPythonServer(): ChildProcess {
   /** Sidecar wiring, set only as ``VALKADE_*``; Python reads it through ``env_valkade``. */
   const sidecarWiring: Record<string, string> = {
     SIDECAR_TOKEN: sidecarToken,
-    ...screenshotBrokerEnvironment(),
+    ...browserBrokerEnvironment(),
     PYTHON_PORT: String(PYTHON_PORT),
     LOG_DIR: logDir,
     STAGING_DIR: stagingDir,
@@ -285,7 +293,7 @@ export function startPythonServer(): ChildProcess {
     // Lets the agent's system prompt say which ValkAde build it runs on (installed vs this checkout).
     APP_VERSION: app.getVersion(),
   };
-  // An inherited legacy spelling would win the fallback whenever our value is empty (RG_PATH, SCREENSHOT_URL).
+  // An inherited legacy spelling would win the fallback whenever our value is empty (RG_PATH).
   for (const suffix of Object.keys(sidecarWiring)) {
     for (const key of legacyEnvKeys(suffix)) delete spawnEnv[key];
   }

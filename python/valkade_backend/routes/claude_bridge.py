@@ -3,13 +3,12 @@
 Mounted on the authenticated Python sidecar at ``POST /claude-bridge/mcp``. Electron passes
 a per-turn ``--mcp-config`` file with ``Authorization: Bearer <sidecar-token>`` plus
 ``X-Valkade-Session-Id``, ``X-Valkade-Workspace-Root``, ``X-Valkade-Workspace-Id``,
-``X-Valkade-Apply-Mode``, and ``X-Valkade-Allow-Web`` headers.
+and ``X-Valkade-Apply-Mode`` headers.
 
 Exposes only the curated ValkAde-only tool groups that Claude Code lacks natively:
 - LSP intelligence (all ``LSP_READ_TOOLS``, plus ``lsp_rename_symbol`` when Editor mode is on)
 - Integrated user terminal inspection (``check_user_terminals``)
 - Semantic workspace retrieval (``retrieve_workspace_semantic``)
-- Public webpage screenshots (``screenshot_webpage``, only when web access is enabled)
 - App theme proposals (``propose_theme``), queuing UI ``theme_proposal`` cards for Electron to drain
 """
 
@@ -56,9 +55,16 @@ from valkade_backend.theme.propose_theme import (
     propose_theme_tool,
     validate_theme_proposal,
 )
+from valkade_backend.tools.browser_tools import (
+    BROWSER_ACTION_TOOL_NAMES,
+    BROWSER_ACTION_TOOLS,
+    BROWSER_READ_TOOLS,
+    BROWSER_SCREENSHOT_NAME,
+    capture_browser_screenshot,
+)
+from valkade_backend.tools.deferred_hitl import deferred_tool_hitl_bypass
 from valkade_backend.tools.lsp_rename import LSP_RENAME_SYMBOL_NAME, lsp_rename_symbol
 from valkade_backend.tools.lsp_tools import LSP_READ_TOOLS
-from valkade_backend.tools.screenshot_webpage import SCREENSHOT_WEBPAGE_NAME, screenshot_webpage_tool
 from valkade_backend.tools.semantic import RETRIEVE_WORKSPACE_SEMANTIC_NAME, retrieve_workspace_semantic
 from valkade_backend.tools.spawn_subagent import (
     SPAWN_SUBAGENT_NAME,
@@ -175,11 +181,11 @@ def _ensure_bridge_session_workspace(
 def _bridge_tools_for_request(
     *,
     apply_mode: bool,
-    allow_web: bool,
     is_subagent: bool = False,
     allowed_tool_groups: frozenset[str] | None = None,
     subagent_tools: bool = True,
     plan_research: bool = False,
+    allow_browser: bool = False,
 ) -> list[Any]:
     """Curated ValkAde-only tool list available for this Claude Code turn."""
 
@@ -200,8 +206,15 @@ def _bridge_tools_for_request(
             tools.extend([bound_spawn_subagent_tool(), wait_for_subagents_tool, stop_subagent_tool])
     if apply_mode and _group_allowed('edit'):
         tools.append(lsp_rename_symbol)
-    if allow_web and _group_allowed('web') and bool(getattr(state.runtime_config.tools, 'allow_web_access', False)):
-        tools.append(screenshot_webpage_tool)
+    # The shared, logged-in browser is never handed to sub-agents; actions need Editor mode.
+    if (
+        allow_browser
+        and not is_subagent
+        and bool(getattr(state.runtime_config.tools, 'allow_browser_control', False))
+    ):
+        tools.extend(BROWSER_READ_TOOLS)
+        if apply_mode:
+            tools.extend(BROWSER_ACTION_TOOLS)
     return tools
 
 
@@ -568,6 +581,39 @@ async def _run_wait_for_subagents_bridge(session_id: str, arguments: dict[str, A
         state.current_session_id.reset(tok_sid)
 
 
+async def _run_browser_screenshot_bridge(
+    session_id: str,
+    arguments: dict[str, Any],
+) -> tuple[list[dict[str, Any]], bool]:
+    """Capture a live browser screenshot and return MCP text + image content blocks."""
+    tok_sid = state.current_session_id.set(session_id)
+    tok_call = state.current_tool_call_id.set(f'claude-mcp-{uuid.uuid4().hex[:12]}')
+    tok_bypass = deferred_tool_hitl_bypass.set(True)
+    try:
+        tab_id = str(arguments.get('tab_id') or '')
+        full_page = arguments.get('full_page', False)
+        focus = str(arguments.get('focus') or '')
+        summary, payload = await capture_browser_screenshot(
+            tab_id=tab_id,
+            full_page=full_page,
+            focus=focus,
+            assume_vision=True,
+        )
+        is_err = summary.startswith('Tool error:')
+        content: list[dict[str, Any]] = [{'type': 'text', 'text': summary}]
+        if not is_err and payload is not None and ',' in payload.data_url:
+            raw_b64 = payload.data_url.split(',', 1)[1]
+            content.append({'type': 'image', 'data': raw_b64, 'mimeType': payload.mime_type})
+        return content, is_err
+    except Exception as exc:
+        logger.warning('Claude MCP bridge browser_screenshot failed: %s', exc, exc_info=True)
+        return [{'type': 'text', 'text': f'Tool error: {type(exc).__name__}: {exc}'}], True
+    finally:
+        deferred_tool_hitl_bypass.reset(tok_bypass)
+        state.current_tool_call_id.reset(tok_call)
+        state.current_session_id.reset(tok_sid)
+
+
 async def _invoke_bridge_tool(
     tool_obj: Any,
     tool_name: str,
@@ -578,14 +624,18 @@ async def _invoke_bridge_tool(
     plan_research: bool = False,
     main_model: str = '',
     main_effort: str = '',
-) -> tuple[str, bool]:
+) -> tuple[list[dict[str, Any]], bool]:
     """Invoke one ValkAde tool with session/apply-mode ContextVars bound."""
+    if tool_name == BROWSER_SCREENSHOT_NAME:
+        return await _run_browser_screenshot_bridge(session_id, arguments)
     if tool_name == PROPOSE_THEME_NAME:
-        return _run_propose_theme_bridge(session_id, arguments)
+        text, is_err = _run_propose_theme_bridge(session_id, arguments)
+        return [{'type': 'text', 'text': text}], is_err
     if tool_name == RETRIEVE_WORKSPACE_SEMANTIC_NAME:
-        return await _run_semantic_bridge(session_id, arguments)
+        text, is_err = await _run_semantic_bridge(session_id, arguments)
+        return [{'type': 'text', 'text': text}], is_err
     if tool_name == SPAWN_SUBAGENT_NAME:
-        return await _run_spawn_subagent_bridge(
+        text, is_err = await _run_spawn_subagent_bridge(
             session_id,
             arguments,
             apply_mode=apply_mode,
@@ -593,12 +643,17 @@ async def _invoke_bridge_tool(
             main_model=main_model,
             main_effort=main_effort,
         )
+        return [{'type': 'text', 'text': text}], is_err
     if tool_name == WAIT_FOR_SUBAGENTS_NAME:
-        return await _run_wait_for_subagents_bridge(session_id, arguments)
+        text, is_err = await _run_wait_for_subagents_bridge(session_id, arguments)
+        return [{'type': 'text', 'text': text}], is_err
 
     tok_sid = state.current_session_id.set(session_id)
     tok_apply = state.current_stream_apply_mode.set(apply_mode)
     tok_call = state.current_tool_call_id.set(f'claude-mcp-{uuid.uuid4().hex[:12]}')
+    # Claude Code already approved this call (its own card, or bypassPermissions under Auto Run);
+    # staging a second ValkAde card here would never be read on the CLI path.
+    tok_bypass = deferred_tool_hitl_bypass.set(True)
     try:
         if getattr(tool_obj, 'coroutine', None) is not None:
             raw = await tool_obj.ainvoke(arguments)
@@ -607,11 +662,12 @@ async def _invoke_bridge_tool(
             raw = await asyncio.to_thread(ctx.run, tool_obj.invoke, arguments)
         text = raw if isinstance(raw, str) else str(raw)
         is_err = text.startswith('Tool error:')
-        return text, is_err
+        return [{'type': 'text', 'text': text}], is_err
     except Exception as exc:
         logger.warning('Claude MCP bridge tool %s failed: %s', tool_name, exc, exc_info=True)
-        return f'Tool error: {type(exc).__name__}: {exc}', True
+        return [{'type': 'text', 'text': f'Tool error: {type(exc).__name__}: {exc}'}], True
     finally:
+        deferred_tool_hitl_bypass.reset(tok_bypass)
         state.current_tool_call_id.reset(tok_call)
         state.current_stream_apply_mode.reset(tok_apply)
         state.current_session_id.reset(tok_sid)
@@ -678,7 +734,7 @@ async def claude_bridge_mcp_post(request: Request) -> Response:
     apply_mode = _parse_bool_header(request, 'x-valkade-apply-mode')
     auto_apply_raw = request.headers.get('x-valkade-auto-apply')
     auto_apply_mode = _parse_bool_header(request, 'x-valkade-auto-apply') if auto_apply_raw is not None else None
-    allow_web = _parse_bool_header(request, 'x-valkade-allow-web')
+    allow_browser = _parse_bool_header(request, 'x-valkade-allow-browser')
     is_subagent = _parse_bool_header(request, 'x-valkade-subagent')
     allowed_tool_groups = _parse_allowed_tool_groups(request) if is_subagent else None
     # Main turns that leave delegation to Claude Code's native `Agent` send `X-Valkade-Subagent-Tools: 0`.
@@ -709,11 +765,11 @@ async def claude_bridge_mcp_post(request: Request) -> Response:
 
     tools = _bridge_tools_for_request(
         apply_mode=apply_mode,
-        allow_web=allow_web,
         is_subagent=is_subagent,
         allowed_tool_groups=allowed_tool_groups,
         subagent_tools=subagent_tools,
         plan_research=plan_research,
+        allow_browser=allow_browser,
     )
 
     if method == 'tools/list':
@@ -744,7 +800,7 @@ async def claude_bridge_mcp_post(request: Request) -> Response:
                     'isError': True,
                 },
             )
-        if plan_pending and tool_name == LSP_RENAME_SYMBOL_NAME:
+        if plan_pending and (tool_name == LSP_RENAME_SYMBOL_NAME or tool_name in BROWSER_ACTION_TOOL_NAMES):
             return _jsonrpc_result(
                 req_id,
                 {
@@ -765,7 +821,7 @@ async def claude_bridge_mcp_post(request: Request) -> Response:
             apply_mode=effective_apply,
             auto_apply_mode=auto_apply_mode,
         )
-        text, is_err = await _invoke_bridge_tool(
+        content, is_err = await _invoke_bridge_tool(
             tool_obj,
             tool_name,
             arguments,
@@ -778,7 +834,7 @@ async def claude_bridge_mcp_post(request: Request) -> Response:
         return _jsonrpc_result(
             req_id,
             {
-                'content': [{'type': 'text', 'text': text}],
+                'content': content,
                 'isError': is_err,
             },
         )
@@ -936,7 +992,6 @@ __all__ = [
     'LSP_RENAME_SYMBOL_NAME',
     'PROPOSE_THEME_NAME',
     'RETRIEVE_WORKSPACE_SEMANTIC_NAME',
-    'SCREENSHOT_WEBPAGE_NAME',
     'SPAWN_SUBAGENT_NAME',
     'STOP_SUBAGENT_NAME',
     'WAIT_FOR_SUBAGENTS_NAME',

@@ -116,3 +116,54 @@ describe('MarkdownPipe capture images', () => {
     expect(el.querySelector('pre code')?.textContent).toContain('<img src="https://example.com/tracker.png">');
   });
 });
+
+describe('MarkdownPipe screenshot layout', () => {
+  const capture = (n: number): string => `nemo-asset://capture/${String(n).repeat(32).slice(0, 32)}.png`;
+
+  it('turns an image-only paragraph into a captioned figure', () => {
+    const el = render(`Here it is:\n\n![Screenshot: Reddit](${capture(1)})\n\nDone.`);
+    const figure = el.querySelector('figure.md-image')!;
+    expect(figure).not.toBeNull();
+    expect(figure.querySelector(':scope > img')?.getAttribute('src')).toBe(capture(1));
+    expect(figure.querySelector('figcaption.md-image__caption')?.textContent).toBe('Screenshot: Reddit');
+    expect(el.querySelector('.md-image-grid')).toBeNull();
+    expect([...el.querySelectorAll('p')].map((p) => p.textContent)).toEqual(['Here it is:', 'Done.']);
+  });
+
+  it('prefers the markdown title as the caption and omits an empty one', () => {
+    const el = render(`![alt text](${capture(1)} "The caption")\n\n![](${capture(2)})`);
+    const captions = [...el.querySelectorAll('figcaption')].map((c) => c.textContent);
+    expect(captions).toEqual(['The caption']);
+  });
+
+  it('lays out side-by-side images (one paragraph or consecutive ones) as a grid', () => {
+    const el = render(`![A](${capture(1)})\n![B](${capture(2)})\n\n![C](${capture(3)})\n\nAfter`);
+    const grid = el.querySelector('.md-image-grid')!;
+    expect(grid.classList).toContain('md-image-grid--cols-3');
+    expect(grid.getAttribute('role')).toBe('group');
+    expect(grid.getAttribute('aria-label')).toBe('3 images');
+    expect([...grid.querySelectorAll(':scope > figure.md-image > img')].map((i) => i.getAttribute('alt'))).toEqual(['A', 'B', 'C']);
+    expect(el.querySelectorAll('.md-image-grid')).toHaveLength(1);
+    expect(el.querySelector('p')?.textContent).toBe('After');
+  });
+
+  it('uses two columns for two or four images', () => {
+    expect(render(`![A](${capture(1)}) ![B](${capture(2)})`).querySelector('.md-image-grid--cols-2')).not.toBeNull();
+    const four = render([1, 2, 3, 4].map((n) => `![${n}](${capture(n)})`).join('\n'));
+    expect(four.querySelector('.md-image-grid--cols-2')?.children).toHaveLength(4);
+  });
+
+  it('keeps images in running text inline and never groups across text', () => {
+    const el = render(`See ![inline](${capture(1)}) here.\n\n![A](${capture(2)})\n\nBetween\n\n![B](${capture(3)})`);
+    expect(el.querySelector('p > img')?.getAttribute('alt')).toBe('inline');
+    expect(el.querySelector('.md-image-grid')).toBeNull();
+    expect(el.querySelectorAll('figure.md-image')).toHaveLength(2);
+  });
+
+  it('does not count a rejected remote image as a screenshot', () => {
+    const el = render(`![remote](https://example.com/x.png)\n![A](${capture(1)})`);
+    expect(el.querySelector('.md-image-grid, figure')).toBeNull();
+    expect(el.querySelectorAll('img')).toHaveLength(1);
+    expect(el.textContent).toContain('remote');
+  });
+});

@@ -49,13 +49,12 @@ export function framelessWindowShapeOptions(
   return platform === 'win32' ? { roundedCorners: false } : {};
 }
 
-/** Shared secure defaults for all app BrowserWindows. */
+/** Shared secure defaults for all app BrowserWindows (preloads are single-file bundles). */
 export function secureWebPreferences(preload: string): Electron.WebPreferences {
   return {
     nodeIntegration: false,
     contextIsolation: true,
-    // Sandbox breaks multi-file preload + dev-server loading on Windows; contextIsolation is the primary boundary.
-    sandbox: false,
+    sandbox: true,
     webSecurity: true,
     preload,
   };

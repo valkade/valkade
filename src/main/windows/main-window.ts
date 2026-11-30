@@ -13,10 +13,11 @@ import {
 import { attachBrowserWindowRevealFallbacks } from '../utils/reveal-browser-window';
 import { registerSelectableTextContextMenu } from '../utils/register-selectable-text-context-menu';
 import { guardMainWindowClose } from './main-window-close-guard';
+import { disposeBrowserTabs } from '../browser';
 
-/** Preload bundle lives next to main output: `dist/preload/preload.js`. */
+/** Preload bundle lives next to main output: `dist/preload/preload.bundle.js`. */
 function preloadPath(): string {
-  return path.join(__dirname, '..', '..', 'preload', 'preload.js');
+  return path.join(__dirname, '..', '..', 'preload', 'preload.bundle.js');
 }
 
 /** Known-harmless Chromium / WebAudio noise we do not relay in `npm run dev`. */
@@ -99,7 +100,17 @@ export function createMainWindow(): void {
   win.on('unmaximize', broadcastMaximized);
   win.webContents.on('did-finish-load', broadcastMaximized);
   guardMainWindowClose(win);
+  // Browser tabs live as long as the renderer document that shows them: a full reload restores
+  // them lazily from the persisted grid, and their hidden host windows must not outlive the app window.
+  let loadedOnce = false;
+  win.webContents.on('did-finish-load', () => {
+    loadedOnce = true;
+  });
+  win.webContents.on('did-start-navigation', (details) => {
+    if (loadedOnce && details.isMainFrame && !details.isSameDocument) disposeBrowserTabs();
+  });
   win.on('closed', () => {
+    disposeBrowserTabs();
     if (mainState.mainWindow === win) {
       mainState.mainWindow = null;
     }

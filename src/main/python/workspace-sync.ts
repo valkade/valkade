@@ -480,6 +480,7 @@ async function postRuntimeConfigToPython(
           commandLineExplainStep: config.workspaceTools.commandLineExplainStep ?? false,
           exposeAllWorkspaceFiles: config.workspaceTools.exposeAllWorkspaceFiles ?? false,
           allowWebAccess: config.workspaceTools.allowWebAccess ?? false,
+          allowBrowserControl: config.workspaceTools.allowBrowserControl ?? false,
           searxngBaseUrl: (config.workspaceTools.searxngBaseUrl ?? '').trim(),
           webSearchProvider: config.workspaceTools.webSearchProvider ?? 'auto',
           webSearchEngines: normalizeWebSearchEngines(config.workspaceTools.webSearchEngines),

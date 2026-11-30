@@ -12,7 +12,8 @@ import {
   viewChild,
 } from '@angular/core';
 import { LucideAngularModule } from 'lucide-angular';
-import { DiagramViewerService } from '../../core/diagram-viewer.service';
+import { DiagramViewerService, type DiagramViewerImage, type DiagramViewerRequest } from '../../core/diagram-viewer.service';
+import { isCaptureImageUrl } from '../../core/markdown-images';
 import {
   clampDiagramZoom,
   diagramNaturalSize,
@@ -30,10 +31,13 @@ const CANVAS_PADDING_PX = 24;
 export type DiagramZoomMode = 'fit' | 'fill' | 'manual';
 
 interface MountedDiagram {
-  svg: string;
+  /** The SVG markup or image URL on show; a repeat request for the same one is a no-op. */
+  key: string;
   stage: HTMLElement;
-  el: SVGSVGElement;
+  el: SVGSVGElement | HTMLImageElement;
   natural: DiagramSize;
+  /** Raster screenshots: Fit never enlarges past 1:1 (it would only blur them). */
+  raster: boolean;
 }
 
 interface PanDrag {
@@ -45,9 +49,10 @@ interface PanDrag {
 }
 
 /**
- * Full-window viewer for a rendered markdown diagram (opened from its expand button).
+ * Full-window viewer for a rendered markdown diagram or capture screenshot (opened from its expand
+ * button, or by clicking a screenshot).
  *
- * The SVG is sized to `natural × zoom` inside a scrolling stage, so a diagram larger than the
+ * The SVG or image is sized to `natural × zoom` inside a scrolling stage, so content larger than the
  * window gets real scrollbars; dragging pans by scrolling, Ctrl+wheel / pinch zooms at the pointer.
  */
 @Component({
@@ -61,11 +66,11 @@ interface PanDrag {
           class="diagram-viewer__panel"
           role="dialog"
           aria-modal="true"
-          aria-label="Diagram viewer"
+          [attr.aria-label]="noun() + ' viewer'"
           (click)="$event.stopPropagation()"
         >
           <div class="diagram-viewer__toolbar">
-            <span class="diagram-viewer__title">Diagram</span>
+            <span class="diagram-viewer__title">{{ noun() }}</span>
             <div class="diagram-viewer__segment" role="group" aria-label="Zoom controls">
               <button
                 type="button"
@@ -92,7 +97,7 @@ interface PanDrag {
                 class="diagram-viewer__btn"
                 [class.is-active]="mode() === 'fit'"
                 [attr.aria-pressed]="mode() === 'fit'"
-                title="Fit the whole diagram (0)"
+                [title]="'Fit the whole ' + noun().toLowerCase() + ' (0)'"
                 (click)="fit()"
               >
                 <lucide-icon name="maximize" [size]="13" />
@@ -136,7 +141,7 @@ interface PanDrag {
             class="diagram-viewer__stage"
             [class.is-panning]="isPanning()"
             tabindex="0"
-            aria-label="Diagram, drag to pan"
+            [attr.aria-label]="noun() + ', drag to pan'"
           >
             <div #canvas class="diagram-viewer__canvas"></div>
           </div>
@@ -298,9 +303,16 @@ interface PanDrag {
       user-select: none;
     }
 
-    .diagram-viewer__canvas svg {
+    .diagram-viewer__canvas svg,
+    .diagram-viewer__canvas img {
       display: block;
       max-width: none;
+    }
+
+    /* Screenshots sit on a hairline so light pages do not melt into a light theme's stage. */
+    .diagram-viewer__canvas img {
+      outline: 1px solid var(--t-border-subtle, #00ff4122);
+      -webkit-user-drag: none;
     }
 
     .diagram-viewer__canvas svg p {
@@ -317,8 +329,11 @@ export class DiagramViewerComponent {
   protected readonly mode = signal<DiagramZoomMode>('fit');
   protected readonly isPanning = signal(false);
   protected readonly zoomPercent = computed(() => Math.round(this.zoom() * 100));
+  protected readonly noun = computed(() => (this.viewer.active()?.image ? 'Image' : 'Diagram'));
 
   private mounted: MountedDiagram | null = null;
+  /** A screenshot still loading into the canvas; it mounts once its natural size is known. */
+  private loading: HTMLImageElement | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private drag: PanDrag | null = null;
 
@@ -329,7 +344,7 @@ export class DiagramViewerComponent {
       const canvas = this.canvas()?.nativeElement;
       untracked(() => {
         if (request && stage && canvas) {
-          this.mount(request.svg, stage, canvas);
+          this.mount(request, stage, canvas);
         } else {
           this.unmount();
         }
@@ -380,7 +395,8 @@ export class DiagramViewerComponent {
       return;
     }
     this.mode.set('fit');
-    this.applyZoom(fitDiagramZoom(m.natural, this.available(m.stage)));
+    const zoom = fitDiagramZoom(m.natural, this.available(m.stage));
+    this.applyZoom(m.raster ? Math.min(1, zoom) : zoom);
     m.stage.scrollLeft = 0;
     m.stage.scrollTop = 0;
   }
@@ -425,7 +441,7 @@ export class DiagramViewerComponent {
     };
   }
 
-  /** Resize the SVG to `zoom`, keeping the diagram point under `anchor` (default: stage center) in place. */
+  /** Resize the content to `zoom`, keeping the point under `anchor` (default: stage center) in place. */
   private applyZoom(next: number, anchor?: { x: number; y: number }): void {
     const m = this.mounted;
     if (!m) {
@@ -447,12 +463,20 @@ export class DiagramViewerComponent {
     this.zoom.set(zoom);
   }
 
-  private mount(svg: string, stage: HTMLElement, canvas: HTMLElement): void {
-    if (this.mounted?.svg === svg && this.mounted.stage === stage) {
+  private mount(request: DiagramViewerRequest, stage: HTMLElement, canvas: HTMLElement): void {
+    const key = request.image?.src ?? request.svg ?? '';
+    if (this.mounted?.key === key && this.mounted.stage === stage) {
+      return;
+    }
+    if (this.loading?.getAttribute('src') === key && canvas.contains(this.loading)) {
       return;
     }
     this.unmount();
-    canvas.innerHTML = svg;
+    if (request.image) {
+      this.mountImage(request.image, stage, canvas);
+      return;
+    }
+    canvas.innerHTML = key;
     const el = canvas.querySelector('svg');
     const natural = el ? diagramNaturalSize(el) : null;
     if (!el || !natural) {
@@ -460,7 +484,45 @@ export class DiagramViewerComponent {
     }
     // Mermaid caps the inline copy with a max-width; here the zoom decides the size.
     el.style.maxWidth = 'none';
-    this.mounted = { svg, stage, el, natural };
+    this.attach({ key, stage, el, natural, raster: false });
+  }
+
+  /** Screenshots need their natural size, so they mount once the (usually cached) image has loaded. */
+  private mountImage(image: DiagramViewerImage, stage: HTMLElement, canvas: HTMLElement): void {
+    canvas.replaceChildren();
+    if (!isCaptureImageUrl(image.src)) {
+      return;
+    }
+    const el = canvas.ownerDocument.createElement('img');
+    el.alt = image.alt;
+    el.draggable = false;
+    const ready = (): void => {
+      if (this.loading !== el) {
+        return;
+      }
+      this.loading = null;
+      if (el.naturalWidth > 0 && el.naturalHeight > 0) {
+        this.attach({
+          key: image.src,
+          stage,
+          el,
+          natural: { width: el.naturalWidth, height: el.naturalHeight },
+          raster: true,
+        });
+      }
+    };
+    this.loading = el;
+    el.addEventListener('load', ready, { once: true });
+    el.src = image.src;
+    canvas.append(el);
+    if (el.complete) {
+      ready();
+    }
+  }
+
+  private attach(mounted: MountedDiagram): void {
+    const { stage } = mounted;
+    this.mounted = mounted;
     stage.addEventListener('wheel', this.onWheel, { passive: false });
     stage.addEventListener('pointerdown', this.onPointerDown);
     stage.addEventListener('pointermove', this.onPointerMove);
@@ -475,6 +537,7 @@ export class DiagramViewerComponent {
   }
 
   private unmount(): void {
+    this.loading = null;
     const m = this.mounted;
     if (!m) {
       return;

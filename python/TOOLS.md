@@ -255,25 +255,29 @@ already given its final answer back to write another.
 Edit tools need nothing extra: journaling through `session/file_journal.py` (section 7) is what
 makes a path count as touched.
 
-## 11. Public webpage screenshots
+## 11. Integrated browser (`browser_*`)
 
-`screenshot_webpage(url, width=1280, height=800)` captures a public HTTP(S)
-page or direct image using Electron's isolated, static screenshot broker. It is
-not browser automation: no logins, interactions, or script-dependent apps.
-Viewport widths are integers from 320–1920 pixels; heights from 240–1080. Like other web tools it
-requires Allow web access and an active session; Auto Run off stages approval
-before any DNS lookup or network request. The card shows the configured safe
-User-Agent and capture sandbox limitations.
+Settings → Tools → **Allow agent to use the browser** binds the browser tools; it is
+independent of **Allow web access**. The browser profile is shared with the user, so
+the agent acts with the user's logins. ValkAde sub-agents never get these tools. On the
+Claude Code bridge, Claude Code's own sub-agents inherit the main turn's tools: the runner
+denies their browser actions when they ask for approval, but with Auto Run on nothing asks.
 
-Electron supplies `VALKADE_SCREENSHOT_URL` (exactly
-`http://127.0.0.1:<port>/capture`) and `VALKADE_SCREENSHOT_TOKEN` (`CLARA_*` and `NEMO_*` names still work until v0.7). Python posts the
-URL, dimensions and configured User-Agent with bearer authentication, no
-environment proxies or redirects, a 40-second timeout and a 16 KiB response cap.
-Both layers enforce public-only targets; Python rejects credentials and emails
-in URLs (including repeatedly percent-encoded forms), and unsafe/private
-User-Agent values. There is no model-supplied User-Agent argument.
+| Tool | Kind | Bound |
+|---|---|---|
+| `browser_tabs`, `browser_snapshot`, `browser_screenshot`, `browser_wait` | read | always (setting on) |
+| `browser_navigate`, `browser_click`, `browser_hover`, `browser_type`, `browser_scroll`, `browser_press_key`, `browser_history` | action | Editor mode only; accept-command card unless Auto Run is on |
 
-Successful results contain only a compact summary and
-`![Webpage screenshot](nemo-asset://capture/<32 lowercase hex>.png)`, never image
-base64. The model must embed that exact Markdown image in its reply; receiving
-the result does not imply the model has visually inspected the image.
+`tools/browser_tools.py` talks to Electron's private browser broker
+(`VALKADE_BROWSER_URL` / `VALKADE_BROWSER_TOKEN`) with the usual loopback rules: bearer auth, no proxies or redirects, capped responses.
+Electron is authoritative: it re-reads the setting on every request, applies the
+navigation policy (public sites and localhost only; LAN, `file:`, app schemes and
+ValkAde's own loopback ports are blocked), holds per-tab control leases (user input
+takes over and fails the agent's calls with `user_control`), and refuses to type into
+password, one-time-code and card fields. Python only pre-checks URLs before the
+approval card (no DNS) and shapes results.
+
+Snapshots are accessibility trees with element refs (`e12`) fenced as untrusted page
+content. Refs stay valid within one document; clicks and types send the ref's label so
+Electron can refuse a ref that now points at a different element. Results never echo
+typed text.

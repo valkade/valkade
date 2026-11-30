@@ -9,6 +9,7 @@ import {
   runCaptureMaintenance,
 } from '../../web/screenshot-assets';
 import { assertTrustedAppRenderer } from '../assert-trusted-renderer';
+import { isBrowserHostWindow } from '../../browser/browser-host-window';
 
 export type ScreenshotStorageResult =
   | { ok: true; stats: ScreenshotStorageStats }
@@ -16,7 +17,8 @@ export type ScreenshotStorageResult =
 
 function notifyScreenshotAssetsChanged(): void {
   for (const window of BrowserWindow.getAllWindows()) {
-    if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
+    // Browser-tab hosts render untrusted pages; app payloads never go there.
+    if (!window.isDestroyed() && !window.webContents.isDestroyed() && !isBrowserHostWindow(window)) {
       window.webContents.send('screenshot-assets-changed');
     }
   }

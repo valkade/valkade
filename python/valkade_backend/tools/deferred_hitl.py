@@ -20,7 +20,14 @@ DEFERRED_HITL_TOOL_NAMES: frozenset[str] = frozenset(
         'run_command',
         'web_search',
         'fetch_url',
-        'screenshot_webpage',
+        # Browser actions (the profile is shared with the user, so each one asks unless Auto Run is on).
+        'browser_navigate',
+        'browser_click',
+        'browser_hover',
+        'browser_type',
+        'browser_scroll',
+        'browser_press_key',
+        'browser_history',
     }
 )
 
@@ -77,23 +84,18 @@ def _presentation(tool_name: str, tool_input: dict[str, Any]) -> tuple[str, str,
             url or '(empty url)',
             details,
         )
-    if tool_name == 'screenshot_webpage':
-        from valkade_backend.tools.screenshot_webpage import screenshot_user_agent
+    if tool_name in (
+        'browser_navigate',
+        'browser_click',
+        'browser_hover',
+        'browser_type',
+        'browser_scroll',
+        'browser_press_key',
+        'browser_history',
+    ):
+        from valkade_backend.tools.browser_tools import browser_presentation
 
-        url = str(tool_input.get('url') or '')
-        user_agent, error = screenshot_user_agent()
-        details = [
-            f'URL: `{url}`',
-            f'Viewport: `{tool_input.get("width", 1280)} × {tool_input.get("height", 800)}`',
-            f'User-Agent: `{user_agent}`' if not error else 'User-Agent: invalid (capture will be blocked)',
-            'Sandbox: isolated, static capture of public HTTP(S) pages/images; no interactive browsing.',
-        ]
-        return (
-            'Screenshot webpage',
-            'Capture a public webpage or direct online image for display in the reply.',
-            url or '(empty url)',
-            details,
-        )
+        return browser_presentation(tool_name, tool_input)
     return (
         'Run tool',
         f'Execute `{tool_name}` in the active workspace.',

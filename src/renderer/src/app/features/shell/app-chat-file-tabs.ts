@@ -1,6 +1,8 @@
 import { normalizePathSlashes } from '../../utils/workspace-relative-path';
 import type { WorkspacePersistedOpenTab } from '@shared/index';
+import { BROWSER_BLANK_URL, sanitizeBrowserTitle } from '@shared/browser/browser-url';
 import {
+  browserTabModelKey,
   editorModelKeyForAbsolutePath,
   editorModelKeyForRelativePath,
   type OpenEditorFileRef,
@@ -14,6 +16,17 @@ export interface ChatFileTabTurnDiff {
   /** Workspace-relative path the turn edited. */
   relativePath: string;
   turnNumber: number;
+}
+
+/** An integrated-browser tab (`browser:<id>`); the page itself lives in the main process. */
+export interface ChatFileTabBrowser {
+  /** Tab uuid shared with main. */
+  id: string;
+  /** Last committed URL (persisted; the live URL comes from the browser tab store). */
+  url: string;
+  title?: string;
+  /** Private tab: in-memory profile, never persisted. */
+  ephemeral?: boolean;
 }
 
 export interface ChatFileTab {
@@ -31,6 +44,16 @@ export interface ChatFileTab {
   previewOnly?: boolean;
   /** Set on read-only turn-diff tabs (id `turn-diff:<msgId>:<path>`); no workspace model. */
   turnDiff?: ChatFileTabTurnDiff;
+  /** Set on browser tabs (id `browser:<uuid>`); no workspace model. */
+  browser?: ChatFileTabBrowser;
+}
+
+export function browserChatFileTab(opts: { id?: string; url?: string; title?: string; ephemeral?: boolean } = {}): ChatFileTab {
+  const browser: ChatFileTabBrowser = { id: opts.id ?? crypto.randomUUID(), url: opts.url ?? BROWSER_BLANK_URL };
+  const title = sanitizeBrowserTitle(opts.title);
+  if (title) browser.title = title;
+  if (opts.ephemeral) browser.ephemeral = true;
+  return { browser };
 }
 
 export function turnDiffChatFileTab(turnDiff: ChatFileTabTurnDiff): ChatFileTab {
@@ -38,6 +61,9 @@ export function turnDiffChatFileTab(turnDiff: ChatFileTabTurnDiff): ChatFileTab 
 }
 
 export function chatFileTabModelKey(tab: ChatFileTab): string {
+  if (tab.browser) {
+    return browserTabModelKey(tab.browser.id);
+  }
   if (tab.turnDiff) {
     return turnDiffModelKey(tab.turnDiff.userMessageId, tab.turnDiff.relativePath);
   }
@@ -52,14 +78,27 @@ export function chatFileTabModelKey(tab: ChatFileTab): string {
 }
 
 export function chatFileTabId(tab: ChatFileTab): string {
-  if (tab.turnDiff) {
+  if (tab.turnDiff || tab.browser) {
     return chatFileTabModelKey(tab);
   }
   const key = chatFileTabModelKey(tab);
   return key ? `file:${key}` : 'file:';
 }
 
+/** Hostname of a browser tab URL, or '' (about:blank, invalid). */
+function browserTabHost(url: string): string {
+  try {
+    const u = new URL(url);
+    return u.protocol === 'http:' || u.protocol === 'https:' ? u.hostname : '';
+  } catch {
+    return '';
+  }
+}
+
 export function chatFileTabBasename(tab: ChatFileTab): string {
+  if (tab.browser) {
+    return tab.browser.title?.trim() || browserTabHost(tab.browser.url) || 'New Tab';
+  }
   if (tab.turnDiff) {
     const n = normalizePathSlashes(tab.turnDiff.relativePath);
     const i = n.lastIndexOf('/');
@@ -77,7 +116,7 @@ export function chatFileTabBasename(tab: ChatFileTab): string {
 }
 
 export function openEditorFileRefFromTab(tab: ChatFileTab): OpenEditorFileRef | null {
-  if (tab.turnDiff) {
+  if (tab.turnDiff || tab.browser) {
     return null;
   }
   const modelKey = chatFileTabModelKey(tab);
@@ -269,6 +308,13 @@ export function toPersistedOpenTab(tab: ChatFileTab): WorkspacePersistedOpenTab 
   if (tab.buildPlanId || tab.previewOnly || tab.turnDiff) {
     return null;
   }
+  if (tab.browser) {
+    if (tab.browser.ephemeral) {
+      return null;
+    }
+    const title = sanitizeBrowserTitle(tab.browser.title);
+    return { browser: title ? { id: tab.browser.id, url: tab.browser.url, title } : { id: tab.browser.id, url: tab.browser.url } };
+  }
   if (tab.outsideWorkspace && tab.absolutePath?.trim()) {
     return {
       absolutePath: normalizePathSlashes(tab.absolutePath.trim()),
@@ -283,6 +329,9 @@ export function toPersistedOpenTab(tab: ChatFileTab): WorkspacePersistedOpenTab 
 }
 
 export function chatFileTabFromPersisted(tab: WorkspacePersistedOpenTab): ChatFileTab | null {
+  if (tab.browser) {
+    return browserChatFileTab({ id: tab.browser.id, url: tab.browser.url, ...(tab.browser.title ? { title: tab.browser.title } : {}) });
+  }
   if (tab.outsideWorkspace && tab.absolutePath?.trim()) {
     return {
       absolutePath: normalizePathSlashes(tab.absolutePath.trim()),

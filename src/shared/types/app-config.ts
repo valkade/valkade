@@ -6,6 +6,9 @@ import type { ClaudeCliSettings } from '../claude-cli-ipc';
 import type { Workspace } from './workspace';
 import type { TutorialProgress } from './tutorial';
 import type { ScreenshotRetentionSettings } from '../screenshot-retention';
+import type { BrowserSettings } from '../browser/browser-settings';
+import { isBrowserTabUuid } from '../browser/browser-tab-id';
+import { normalizeBrowserUrl, sanitizeBrowserTitle } from '../browser/browser-url';
 import {
   QWEN_REASONING_EFFORT_VALUES,
   type ChatTemplateReasoningCaps,
@@ -700,6 +703,11 @@ export interface WorkspaceToolsConfig {
    * Default false. Search works out of the box with the built-in metasearch engine.
    */
   allowWebAccess?: boolean;
+  /**
+   * When true, bind the `browser_*` agent tools that drive the integrated browser (shared profile:
+   * the agent acts with the user's logins). Default false; independent of {@link allowWebAccess}.
+   */
+  allowBrowserControl?: boolean;
   /** Base URL of a SearXNG instance (e.g. `http://127.0.0.1:8080`). Empty until configured. */
   searxngBaseUrl?: string;
   /**
@@ -1113,11 +1121,21 @@ export function normalizeWorkspaceMonacoScrollByWorkspaceId(raw: unknown): {
   return { scrollByWorkspaceId, migrated };
 }
 
+/** A persisted integrated-browser tab (ephemeral/private tabs are never persisted). */
+export interface WorkspacePersistedBrowserTab {
+  /** Tab uuid; the grid id is `browser:<id>`. */
+  id: string;
+  url: string;
+  title?: string;
+}
+
 /** One persisted editor tab (no ephemeral build-plan / preview-only fields). */
 export interface WorkspacePersistedOpenTab {
   relativePath?: string;
   absolutePath?: string;
   outsideWorkspace?: boolean;
+  /** Set for browser tabs; the path fields are then absent. */
+  browser?: WorkspacePersistedBrowserTab;
 }
 
 /** One tab group inside the persisted editor grid; `tabIds` reference entries in `tabs`. */
@@ -1158,8 +1176,11 @@ export type WorkspaceOpenTabsByWorkspaceId = Record<string, WorkspaceOpenTabsSta
 
 const MAX_WORKSPACE_OPEN_TABS = 100;
 
-/** Stable tab id matching renderer `chatFileTabId` (`file:rel:…` / `file:abs:…`). */
+/** Stable tab id matching renderer `chatFileTabId` (`file:rel:…` / `file:abs:…` / `browser:<uuid>`). */
 export function persistedWorkspaceOpenTabId(tab: WorkspacePersistedOpenTab): string {
+  if (tab.browser) {
+    return isBrowserTabUuid(tab.browser.id) ? `browser:${tab.browser.id}` : '';
+  }
   if (tab.outsideWorkspace) {
     const abs = (tab.absolutePath ?? '').replace(/\\/g, '/').trim();
     return abs ? `file:abs:${abs}` : '';
@@ -1168,9 +1189,51 @@ export function persistedWorkspaceOpenTabId(tab: WorkspacePersistedOpenTab): str
   return rel ? `file:rel:${rel}` : '';
 }
 
+/**
+ * The URL a persisted browser tab reopens: the normalized URL, else (an over-long http(s) URL) its
+ * origin, else null. Renderer tab sync uses it too, so only URLs that survive a reload get saved.
+ */
+export function persistableBrowserTabUrl(raw: unknown): string | null {
+  const url = normalizeBrowserUrl(raw, { stripHash: true });
+  if (url || typeof raw !== 'string') {
+    return url;
+  }
+  try {
+    const parsed = new URL(raw.trim());
+    return parsed.username || parsed.password ? null : normalizeBrowserUrl(parsed.origin);
+  } catch {
+    return null;
+  }
+}
+
+function normalizePersistedBrowserTab(raw: unknown): { tab: WorkspacePersistedOpenTab; migrated: boolean } | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return null;
+  }
+  const o = raw as { id?: unknown; url?: unknown; title?: unknown };
+  if (!isBrowserTabUuid(o.id)) {
+    return null;
+  }
+  const url = persistableBrowserTabUrl(o.url);
+  if (!url) {
+    return null;
+  }
+  const title = sanitizeBrowserTitle(o.title);
+  const browser: WorkspacePersistedBrowserTab = title ? { id: o.id, url, title } : { id: o.id, url };
+  return { tab: { browser }, migrated: url !== o.url || (o.title != null && title !== o.title) };
+}
+
 function normalizePersistedOpenTab(raw: unknown): { tab: WorkspacePersistedOpenTab; migrated: boolean } | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return null;
+  }
+  if ((raw as { browser?: unknown }).browser !== undefined) {
+    const normalized = normalizePersistedBrowserTab((raw as { browser?: unknown }).browser);
+    if (!normalized) {
+      return null;
+    }
+    const extra = Object.keys(raw).some((k) => k !== 'browser');
+    return { tab: normalized.tab, migrated: normalized.migrated || extra };
   }
   const o = raw as {
     relativePath?: unknown;
@@ -1591,6 +1654,8 @@ export interface AppConfig {
   llmProviders: LlmProviderConfig[];
   audioTranscription: AudioTranscriptionConfig;
   workspaceTools: WorkspaceToolsConfig;
+  /** Integrated browser (homepage, rendering, recording). Missing on older files; migration fills defaults. */
+  browser?: BrowserSettings;
   /**
    * Global MCP servers the agent can call. Missing on older files; migration fills `[]`.
    * Secrets (env, headers, OAuth tokens) use {@link SecretValue}.

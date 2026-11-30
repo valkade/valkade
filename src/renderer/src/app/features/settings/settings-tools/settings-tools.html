@@ -42,8 +42,8 @@
                   spellcheck='false'
                 />
                 <p class='settings-field-hint'>
-                  Sent with built-in search and screenshot requests. Leave empty for the default browser string.
-                  Shown on the approval card when Auto Run is off. Screenshot requests reject email addresses in this header.
+                  Sent with built-in search requests. Leave empty for the default browser string.
+                  Shown on the approval card when Auto Run is off.
                 </p>
               </div>
               <div class='field field--hint'>
@@ -75,6 +75,7 @@
           <section class='form-section screenshot-retention' aria-labelledby='screenshot-retention-title'>
             <h3 id='screenshot-retention-title'>Screenshot retention</h3>
             <p class='settings-field-hint'>
+              Applies to screenshots the agent takes in the integrated browser (<code>browser_screenshot</code>).
               Cleanup runs automatically at startup, daily, and after screenshot captures.
               Screenshots older than {{ s.screenshotRetention().downscaleAfterDays }} days are reduced to at most
               {{ s.screenshotRetention().maxWidth }} px wide when this saves space; screenshots are deleted after
@@ -246,9 +247,24 @@
                   <span>Allow web access</span>
                 </label>
                 <p class='settings-field-hint'>
-                  When on, the agent may use <code>web_search</code>, <code>fetch_url</code>, and
-                  <code>screenshot_webpage</code>. When Auto Run is off, each call asks for confirmation.
-                  Screenshots use isolated Chromium with scripts disabled. Search uses built-in metasearch or SearXNG.
+                  When on, the agent may use <code>web_search</code> and <code>fetch_url</code>. When Auto Run
+                  is off, each call asks for confirmation. Search uses built-in metasearch or SearXNG.
+                </p>
+              </div>
+              <div class='field field--hint'>
+                <label class='toggle-row'>
+                  <input
+                    type='checkbox'
+                    [ngModel]='s.allowBrowserControl()'
+                    (ngModelChange)='s.onAllowBrowserControlChange($event)'
+                  />
+                  <span>Allow agent to use the browser</span>
+                </label>
+                <p class='settings-field-hint'>
+                  When on, the agent may read and drive the integrated browser with the <code>browser_*</code> tools.
+                  It is signed in as you (the browser profile is shared) and may open public sites and localhost only.
+                  Navigating, clicking and typing need Editor mode and ask first unless Auto Run is on; it never types
+                  into password, one-time-code or card fields. Click into the page at any time to take over.
                 </p>
               </div>
               <div class='field field--hint field--full'>

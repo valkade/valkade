@@ -374,10 +374,10 @@ def test_agent_subprocess_env_drops_sidecar_wiring(monkeypatch, tmp_path: Path) 
     monkeypatch.setenv('CLARA_LOG_DIR', str(tmp_path / 'logs'))
     monkeypatch.setenv('CLARA_WORKSPACE_INDEX_DIR', str(tmp_path / 'idx'))
     monkeypatch.setenv('CLARA_SIDECAR_TOKEN', 'secret')
-    monkeypatch.setenv('CLARA_SCREENSHOT_TOKEN', 'secret')
+    monkeypatch.setenv('CLARA_BROWSER_TOKEN', 'secret')
     monkeypatch.setenv('VALKADE_SIDECAR_TOKEN', 'secret')
-    monkeypatch.setenv('VALKADE_SCREENSHOT_URL', 'http://127.0.0.1:1/capture')
-    monkeypatch.setenv('VALKADE_SCREENSHOT_TOKEN', 'secret')
+    monkeypatch.setenv('VALKADE_BROWSER_URL', 'http://127.0.0.1:1/browser')
+    monkeypatch.setenv('VALKADE_BROWSER_TOKEN', 'secret')
     monkeypatch.setenv('VALKADE_CHECKPOINT_DB', str(tmp_path / 'live.sqlite'))
     monkeypatch.setenv('CLARA_RUNTIME_DIR', str(tmp_path / 'runtime'))
     monkeypatch.setenv('VALKADE_RUNTIME_BIN_DIR', str(tmp_path / 'bin'))
@@ -396,10 +396,10 @@ def test_agent_subprocess_env_drops_sidecar_wiring(monkeypatch, tmp_path: Path) 
             'CLARA_LOG_DIR',
             'CLARA_WORKSPACE_INDEX_DIR',
             'CLARA_SIDECAR_TOKEN',
-            'CLARA_SCREENSHOT_TOKEN',
+            'CLARA_BROWSER_TOKEN',
             'VALKADE_SIDECAR_TOKEN',
-            'VALKADE_SCREENSHOT_URL',
-            'VALKADE_SCREENSHOT_TOKEN',
+            'VALKADE_BROWSER_URL',
+            'VALKADE_BROWSER_TOKEN',
             'VALKADE_CHECKPOINT_DB',
             # The installed app's dependency dirs: the backend suite would test (and delete) the real installs.
             'CLARA_RUNTIME_DIR',
