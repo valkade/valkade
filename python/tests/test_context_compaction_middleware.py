@@ -2228,7 +2228,8 @@ async def test_a_live_notes_call_does_not_trip_the_stall_watchdog(session: Sessi
     window = small_window(session)
     set_window(window)
     open_during: list[bool] = []
-    slow_notes = text_reply('NEXT STEP: go on with it now. ' * 25, delay=0.05)
+    # ~3.6 s of notes against a 2 s watchdog: the notes outlast it, other gaps on a slow runner don't.
+    slow_notes = text_reply('NEXT STEP: go on with it now. ' * 25, delay=0.15)
     server = MockServer(read_script(10, 6000), n_ctx=window, summaries=[slow_notes])
 
     def on_request(body: dict) -> None:
@@ -2237,7 +2238,7 @@ async def test_a_live_notes_call_does_not_trip_the_stall_watchdog(session: Sessi
     server.on_request = on_request
     outcome = LangGraphWorkerOutcome()
 
-    with patch.object(graph_module, '_stream_watchdog_timeout_sec', lambda: 0.5):
+    with patch.object(graph_module, '_stream_watchdog_timeout_sec', lambda: 2.0):
         await composer_turn(server, 'go', outcome=outcome)
 
     assert outcome.state == AgentLoopOutcome.COMPLETED
