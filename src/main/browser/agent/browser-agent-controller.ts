@@ -114,17 +114,18 @@ export class BrowserAgentController {
       tabId = opened.value.tabId;
     }
     session.tabId = tabId;
-    return this.withTab(tabId, async (host) => {
-      const lease = this.lease(session, tabId!);
-      const page = await host.controller.navigate(lease, verdict.url);
+    // Lease before waking a deloaded host: skipping its history restore is only safe once
+    // the navigate is certain to run (USER_HAS_CONTROL/NO_CONTROL would leave a blank tab).
+    return this.withTab(sessionId, tabId, async (host, lease) => {
+      const page = await host.controller.navigate(lease!, verdict.url);
       await this.assertPagePolicy(host);
       return { tabId: tabId!, ...page };
-    }, { skipInitialLoad: true });
+    }, { skipInitialLoad: true, leaseFirst: true });
   }
 
   async snapshot(sessionId: string, opts: { tabId?: string; maxChars?: number }): Promise<AgentSnapshot> {
     const tabId = this.targetTab(sessionId, opts.tabId);
-    return this.withTab(tabId, async (host) => {
+    return this.withTab(sessionId, tabId, async (host) => {
       await this.waitForInitialLoad(host);
       await this.assertPagePolicy(host);
       const snap = await host.controller.snapshot(opts.maxChars ? { maxChars: opts.maxChars } : {});
@@ -138,7 +139,7 @@ export class BrowserAgentController {
     }
     const hooks = this.screenshotHooks;
     const tabId = this.targetTab(sessionId, opts.tabId);
-    return this.withTab(tabId, async (host) => {
+    return this.withTab(sessionId, tabId, async (host) => {
       await this.waitForInitialLoad(host);
       await this.assertPagePolicy(host);
       const captured = await host.controller.screenshot({ fullPage: opts.fullPage === true });
@@ -172,7 +173,7 @@ export class BrowserAgentController {
   ): Promise<AgentPage> {
     const session = this.session(sessionId);
     const tabId = this.targetTab(sessionId, opts.tabId);
-    return this.withTab(tabId, async (host) => {
+    return this.withTab(sessionId, tabId, async (host) => {
       await this.assertPagePolicy(host);
       const lease = this.lease(session, tabId);
       const page = await host.controller.click(lease, opts.ref, {
@@ -188,7 +189,7 @@ export class BrowserAgentController {
   async hover(sessionId: string, opts: { tabId?: string; ref: string; expectLabel?: string }): Promise<AgentPage> {
     const session = this.session(sessionId);
     const tabId = this.targetTab(sessionId, opts.tabId);
-    return this.withTab(tabId, async (host) => {
+    return this.withTab(sessionId, tabId, async (host) => {
       await this.assertPagePolicy(host);
       const lease = this.lease(session, tabId);
       const page = await host.controller.hover(lease, opts.ref, opts.expectLabel ? { expectLabel: opts.expectLabel } : {});
@@ -202,7 +203,7 @@ export class BrowserAgentController {
   ): Promise<AgentPage> {
     const session = this.session(sessionId);
     const tabId = this.targetTab(sessionId, opts.tabId);
-    return this.withTab(tabId, async (host) => {
+    return this.withTab(sessionId, tabId, async (host) => {
       await this.assertPagePolicy(host);
       const lease = this.lease(session, tabId);
       const page = await host.controller.scroll(lease, {
@@ -221,7 +222,7 @@ export class BrowserAgentController {
   ): Promise<AgentPage> {
     const session = this.session(sessionId);
     const tabId = this.targetTab(sessionId, opts.tabId);
-    return this.withTab(tabId, async (host) => {
+    return this.withTab(sessionId, tabId, async (host) => {
       await this.assertPagePolicy(host);
       const lease = this.lease(session, tabId);
       const page = await host.controller.pressKey(lease, opts.key, opts.modifiers ?? []);
@@ -233,7 +234,7 @@ export class BrowserAgentController {
   async history(sessionId: string, opts: { tabId?: string; action: AgentHistoryAction }): Promise<AgentPage> {
     const session = this.session(sessionId);
     const tabId = this.targetTab(sessionId, opts.tabId);
-    return this.withTab(tabId, async (host) => {
+    return this.withTab(sessionId, tabId, async (host) => {
       await this.assertPagePolicy(host);
       const lease = this.lease(session, tabId);
       const page = await host.controller.history(lease, opts.action);
@@ -247,7 +248,7 @@ export class BrowserAgentController {
     opts: { tabId?: string; text?: string; urlContains?: string; timeoutMs?: number },
   ): Promise<AgentWait> {
     const tabId = this.targetTab(sessionId, opts.tabId);
-    return this.withTab(tabId, async (host) => {
+    return this.withTab(sessionId, tabId, async (host) => {
       const result = await host.controller.waitFor(
         {
           ...(opts.text !== undefined ? { text: opts.text } : {}),
@@ -263,7 +264,7 @@ export class BrowserAgentController {
   async type(sessionId: string, opts: { tabId?: string; ref: string; text: string; submit?: boolean; expectLabel?: string }): Promise<AgentPage> {
     const session = this.session(sessionId);
     const tabId = this.targetTab(sessionId, opts.tabId);
-    return this.withTab(tabId, async (host) => {
+    return this.withTab(sessionId, tabId, async (host) => {
       await this.assertPagePolicy(host);
       const lease = this.lease(session, tabId);
       const page = await host.controller.type(lease, opts.ref, opts.text, {
@@ -310,25 +311,43 @@ export class BrowserAgentController {
   /** The session's lease on a tab, acquired on first use and released after a quiet period. */
   private lease(session: AgentSession, tabId: string): ControlLease {
     const lease = this.manager.arbiter.acquire(tabId, { id: session.id, label: AGENT_LABEL });
-    const previous = session.idle.get(tabId);
-    if (previous) clearTimeout(previous);
-    session.idle.set(tabId, setTimeout(() => {
-      session.idle.delete(tabId);
-      this.manager.arbiter.release(tabId, session.id);
-    }, LEASE_IDLE_MS));
+    this.armIdle(session, tabId);
     return lease;
   }
 
+  /** (Re)start the quiet period; it never ends a lease while an action holds the tab's lock. */
+  private armIdle(session: AgentSession, tabId: string): void {
+    const previous = session.idle.get(tabId);
+    if (previous) clearTimeout(previous);
+    session.idle.set(tabId, setTimeout(() => {
+      if (this.locks.has(tabId)) return this.armIdle(session, tabId);
+      session.idle.delete(tabId);
+      this.manager.arbiter.release(tabId, session.id);
+    }, LEASE_IDLE_MS));
+  }
+
   /** One agent action per tab at a time; the lock is held until the action really ends. */
-  private async withTab<T>(tabId: string, action: (host: BrowserTabHost) => Promise<T>, opts: { skipInitialLoad?: boolean } = {}): Promise<T> {
+  private async withTab<T>(
+    sessionId: string,
+    tabId: string,
+    action: (host: BrowserTabHost, lease: ControlLease | null) => Promise<T>,
+    opts: { skipInitialLoad?: boolean; leaseFirst?: boolean } = {},
+  ): Promise<T> {
     const previous = this.locks.get(tabId) ?? Promise.resolve();
     const run = previous.catch(() => undefined).then(async () => {
       this.manager.setAgentBusy(tabId, true);
       try {
-        const host = this.manager.ensureHost(tabId, opts);
+        if (!this.manager.has(tabId)) throw new BrowserAgentError('TAB_NOT_FOUND', 'That browser tab was closed.');
+        const lease = opts.leaseFirst ? this.lease(this.session(sessionId), tabId) : null;
+        const host = this.manager.ensureHost(tabId, opts.skipInitialLoad ? { skipInitialLoad: true } : {});
         if (!host) throw new BrowserAgentError('TAB_NOT_FOUND', 'That browser tab was closed.');
-        return await action(host);
+        return await action(host, lease);
       } finally {
+        // The quiet period counts from when the action ended, not when it started.
+        const session = this.sessions.get(sessionId);
+        if (session?.idle.has(tabId) && this.manager.arbiter.lease(tabId)?.sessionId === sessionId) {
+          this.armIdle(session, tabId);
+        }
         this.manager.setAgentBusy(tabId, false);
       }
     });

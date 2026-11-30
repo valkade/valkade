@@ -4,6 +4,7 @@ import { DEFAULT_BROWSER_SETTINGS, type BrowserSettings } from '../../shared/bro
 import { BROWSER_IPC } from '../../shared/browser/browser-ipc';
 import { sanitizeSavedHistory, type BrowserTabHost, type BrowserTabHostDeps, type SavedNavigationHistory } from './browser-tab-host';
 import { BrowserTabManager } from './browser-tab-manager';
+import { BrowserAgentController } from './agent/browser-agent-controller';
 import { NOOP_RECORDER_FACTORY } from './recording/recorder';
 import { resetGpuSharedTextureSupportForTests } from './browser-host-window';
 
@@ -162,6 +163,7 @@ function makeFakeHost(deps: BrowserTabHostDeps): FakeHostHandle {
     isAudible: () => handle.audible,
     isLoading: () => false,
     controlChanged: vi.fn(),
+    controller: { navigate: vi.fn(async () => ({ url: handle.url, title: handle.title })) },
     destroy: () => {
       if (destroyed) return;
       destroyed = true;
@@ -418,6 +420,100 @@ describe('BrowserTabManager deloading, LRU, throttling, GPU fallback, and epheme
     expect(second.deps.useSharedTexture).toBe(false);
     expect(gpuManager.getState(T1)!.renderMode).toBe('cpu');
     gpuManager.destroyAll();
+  });
+
+  it('defers a display-scale rebuild while an agent action runs, then redoes it', () => {
+    manager.createTab({ tabId: T1, url: 'https://a.example/' });
+    const viewer = { postMessage: vi.fn(), mainFrame: { isDestroyed: () => false } as any };
+    manager.attachView(T1, viewer, { width: 800, height: 600, scaleFactor: 1 }, true);
+    const h1 = hostsByTab.get(T1)![0]!;
+
+    manager.setAgentBusy(T1, true);
+    manager.attachView(T1, viewer, { width: 800, height: 600, scaleFactor: 2 }, true);
+    expect(hostsByTab.get(T1)).toHaveLength(1);
+    expect(h1.destroy).not.toHaveBeenCalled();
+    expect(manager.getState(T1)!.viewport.scaleFactor).toBe(1);
+
+    // The action ends: the host is dropped and the viewer told to reattach at its own scale.
+    manager.setAgentBusy(T1, false);
+    expect(h1.destroy).toHaveBeenCalledTimes(1);
+    expect(h1.notifyUnloaded).toHaveBeenCalledTimes(1);
+    manager.attachView(T1, viewer, { width: 800, height: 600, scaleFactor: 2 }, true);
+    expect(hostsByTab.get(T1)![1]!.deps.viewport.scaleFactor).toBe(2);
+  });
+
+  it('defers a GPU fallback rebuild while an agent action runs', () => {
+    manager.createTab({ tabId: T1, url: 'https://gpu.example/' });
+    const viewer = { postMessage: vi.fn(), mainFrame: { isDestroyed: () => false } as any };
+    manager.attachView(T1, viewer, { width: 800, height: 600, scaleFactor: 1 }, true, { supportsSharedTexture: true });
+    const h1 = hostsByTab.get(T1)![0]!;
+    manager.setAgentBusy(T1, true);
+    h1.deps.onGpuError?.();
+    expect(h1.destroy).not.toHaveBeenCalled();
+    manager.setAgentBusy(T1, false);
+    expect(h1.destroy).toHaveBeenCalledTimes(1);
+    expect(manager.getState(T1)!.unloaded).toBe(true);
+  });
+
+  it('keeps one ref table per tab across deload and wake so ref numbers never restart', () => {
+    manager.createTab({ tabId: T1, url: 'https://a.example/' });
+    manager.ensureHost(T1);
+    const first = hostsByTab.get(T1)![0]!.deps.refs;
+    expect(first.refFor(11, 'Link')).toBe('e1');
+    expect(manager.unloadTab(T1)).toBe(true);
+    manager.ensureHost(T1);
+    const second = hostsByTab.get(T1)![1]!.deps.refs;
+    expect(second).toBe(first);
+    second.invalidate();
+    expect(() => second.resolve('e1')).toThrow(expect.objectContaining({ code: 'STALE_REF' }));
+    expect(second.refFor(11, 'Link')).toBe('e2');
+  });
+
+  it('checks the agent lease before waking a deloaded tab for navigate', async () => {
+    manager.createTab({ tabId: T1, url: 'https://a.example/2' });
+    manager.ensureHost(T1);
+    hostsByTab.get(T1)![0]!.savedHistory = {
+      index: 1,
+      entries: [
+        { url: 'https://a.example/1', title: 'One' },
+        { url: 'https://a.example/2', title: 'Two' },
+      ],
+    };
+    expect(manager.unloadTab(T1)).toBe(true);
+    manager.arbiter.acquire(T1, { id: 'other', label: 'Agent' });
+    manager.arbiter.takeOver(T1, 'user-button');
+
+    const agent = new BrowserAgentController(manager, () => ({ width: 800, height: 600 }));
+    await expect(agent.navigate('s1', { tabId: T1, url: 'http://127.0.0.1:5555/' })).rejects.toMatchObject({ code: 'USER_HAS_CONTROL' });
+    expect(hostsByTab.get(T1)).toHaveLength(1);
+
+    // The tab still wakes with its history instead of a blank page.
+    manager.ensureHost(T1);
+    expect(hostsByTab.get(T1)![1]!.restoredHistories).toHaveLength(1);
+  });
+
+  it('never lets the agent lease idle out mid-action and counts the quiet period from the action end', async () => {
+    manager.createTab({ tabId: T1, url: 'http://127.0.0.1:5555/' });
+    manager.ensureHost(T1);
+    let finish!: () => void;
+    const gate = new Promise<void>((resolve) => { finish = resolve; });
+    (hostsByTab.get(T1)![0]!.host.controller as any).navigate = vi.fn(async () => {
+      await gate;
+      return { url: 'http://127.0.0.1:5555/', title: '' };
+    });
+
+    const agent = new BrowserAgentController(manager, () => ({ width: 800, height: 600 }));
+    const navigating = agent.navigate('s1', { tabId: T1, url: 'http://127.0.0.1:5555/' });
+    await vi.advanceTimersByTimeAsync(45_000);
+    expect(manager.arbiter.state(T1).mode).toBe('agent');
+
+    finish();
+    await navigating;
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(manager.arbiter.state(T1).mode).toBe('agent');
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(manager.arbiter.state(T1).mode).toBe('user');
+    agent.endSession('s1');
   });
 
   it('registers lazy restored tabs with their saved title without spawning a host window', () => {

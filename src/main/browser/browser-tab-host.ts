@@ -18,7 +18,7 @@ import { BROWSER_BLANK_URL, sanitizeBrowserTitle } from '../../shared/browser/br
 import { createBrowserHostWindow } from './browser-host-window';
 import { CdpController, type CdpControllerHost } from './cdp/cdp-controller';
 import { CdpSession } from './cdp/cdp-session';
-import { RefTable } from './cdp/element-refs';
+import type { RefTable } from './cdp/element-refs';
 import { fetchFaviconDataUrl } from './favicon';
 import { CpuBitmapFrameTransport } from './frame/cpu-bitmap-transport';
 import type { FrameTransport } from './frame/frame-transport';
@@ -26,7 +26,7 @@ import { PaintScheduler } from './frame/paint-scheduler';
 import { SharedTextureFrameTransport } from './frame/shared-texture-transport';
 import type { ControlArbiter } from './input/control-arbiter';
 import type { InputRouter, InputTarget } from './input/input-router';
-import { checkNavigationSync } from './navigation-policy';
+import { checkNavigation, checkNavigationSync } from './navigation-policy';
 import type { BrowserRecorder } from './recording/recorder';
 
 /** Up to 8K: a tab must fill an editor panel on ultrawide and HiDPI displays. */
@@ -90,6 +90,8 @@ export interface BrowserTabHostDeps {
   initialTitle?: string;
   initialFaviconDataUrl?: string | null;
   viewport: BrowserViewport;
+  /** The tab's ref table; it outlives this host so refs keep numbering across deload/rebuild. */
+  refs: RefTable;
   useSharedTexture: boolean;
   frameRate(): number;
   recordingFrameIntervalMs(): number;
@@ -119,7 +121,7 @@ export class BrowserTabHost implements CdpControllerHost {
   readonly transport: FrameTransport;
   readonly paint: PaintScheduler;
   readonly cdp: CdpSession;
-  readonly refs = new RefTable();
+  readonly refs: RefTable;
   readonly controller: CdpController;
   readonly platform: NodeJS.Platform;
   readonly input: InputTarget;
@@ -143,6 +145,9 @@ export class BrowserTabHost implements CdpControllerHost {
     this.tabId = deps.tabId;
     this.platform = deps.platform;
     this.viewport = deps.viewport;
+    this.refs = deps.refs;
+    // Refs from the previous host's document are retired (STALE_REF), never re-pointed.
+    this.refs.invalidate();
     this.useSharedTexture = deps.useSharedTexture;
     this.renderMode = deps.useSharedTexture ? 'gpu' : 'cpu';
     this.window = createBrowserHostWindow({
@@ -486,10 +491,19 @@ export class BrowserTabHost implements CdpControllerHost {
     wc.setWindowOpenHandler(({ url, disposition }) => {
       const now = Date.now();
       this.windowOpens = this.windowOpens.filter((t) => now - t < WINDOW_OPEN_LIMIT.windowMs);
-      const verdict = checkNavigationSync(url, this.actor());
-      if (verdict.allowed === true && this.windowOpens.length < WINDOW_OPEN_LIMIT.count) {
+      if (this.windowOpens.length >= WINDOW_OPEN_LIMIT.count) return { action: 'deny' };
+      const actor = this.actor();
+      const foreground = disposition === 'foreground-tab' || disposition === 'new-window';
+      const verdict = checkNavigationSync(url, actor);
+      if (verdict.allowed === true) {
         this.windowOpens.push(now);
-        this.deps.onWindowOpen(verdict.url, disposition === 'foreground-tab' || disposition === 'new-window');
+        this.deps.onWindowOpen(verdict.url, foreground);
+      } else if (verdict.allowed === 'needs-dns') {
+        // Agent tabs resolve hostnames first: deny the native window, open the tab once DNS passes.
+        this.windowOpens.push(now);
+        void checkNavigation(url, actor).then((resolved) => {
+          if (resolved.allowed && !this.destroyed) this.deps.onWindowOpen(resolved.url, foreground);
+        }, () => undefined);
       }
       return { action: 'deny' };
     });

@@ -6,7 +6,7 @@ import { BrowserFramePortBroker } from './browser-frame-port-broker';
 import { BrowserTabStore } from './browser-tab-store';
 import { BrowserViewComponent } from './browser-view/browser-view';
 import { PortFrameSource } from './browser-view/frame-source';
-import { bgraToRgba, WebGl2FramePainter, type FramePainter } from './browser-view/frame-painter';
+import { bgraToRgba, createFramePainter, WebGl2FramePainter, type FramePainter } from './browser-view/frame-painter';
 import {
   browserChatFileTab,
   chatFileTabBasename,
@@ -25,6 +25,7 @@ import {
   ClickCounter,
   cssCursor,
   heldButtons,
+  isAppAccelerator,
   keyToBrowserInput,
   pointerToBrowserInput,
   toPagePoint,
@@ -32,6 +33,7 @@ import {
 } from './browser-view/browser-input-capture';
 
 const ID = '0f8fad5b-d9cb-469f-a165-70867728950e';
+const ID2 = '1b4e28ba-2fa1-4d3b-a3f5-ef19b5a7633b';
 const NO_MODS = { shiftKey: false, ctrlKey: false, altKey: false, metaKey: false };
 
 describe('browser tabs in the editor grid', () => {
@@ -63,6 +65,19 @@ describe('browser tabs in the editor grid', () => {
     expect(next.columns[0]!.slots[0]!.tabs[0]!.browser).toEqual({ id: ID, url: 'https://example.com/', title: 'Hello' });
     expect(syncBrowserTabMeta(next, new Map([[ID, { url: 'https://example.com/', title: 'Hello' }]]))).toBe(next);
     expect(browserTabIdsIn(next)).toEqual(new Set([ID]));
+  });
+
+  it('only syncs URLs that survive a reload (keeps the last good URL, or the origin)', () => {
+    const tab = browserChatFileTab({ id: ID, url: 'https://example.com/a' });
+    const layout = singleSlotLayout([tab], chatFileTabId(tab));
+    const browserOf = (l: typeof layout) => l.columns[0]!.slots[0]!.tabs[0]!.browser;
+    // A page that is not http(s) (error page, data: URL) keeps the last good URL.
+    expect(syncBrowserTabMeta(layout, new Map([[ID, { url: 'chrome-error://chromewebdata/', title: '' }]]))).toBe(layout);
+    const titled = syncBrowserTabMeta(layout, new Map([[ID, { url: 'data:text/html,hi', title: 'Hi' }]]));
+    expect(browserOf(titled)).toEqual({ id: ID, url: 'https://example.com/a', title: 'Hi' });
+    // An over-long URL falls back to its origin rather than being dropped on the next load.
+    const long = syncBrowserTabMeta(layout, new Map([[ID, { url: `https://example.org/q?${'x'.repeat(2100)}`, title: '' }]]));
+    expect(browserOf(long)).toEqual({ id: ID, url: 'https://example.org/' });
   });
 
   it('inserts background tabs after their opener without activating them', () => {
@@ -127,6 +142,26 @@ describe('browser input capture', () => {
     expect(browserShortcutFor({ key: 'Escape', ...NO_MODS }, 'other', true)).toBe('stop');
     expect(browserShortcutFor({ key: 'Escape', ...NO_MODS }, 'other', false)).toBeNull();
     expect(browserShortcutFor({ key: 'a', ...NO_MODS }, 'other', false)).toBeNull();
+  });
+
+  it('leaves app-menu accelerators to Electron and keeps editing keys for the page', () => {
+    const key = (k: string, code: string, mods: Partial<typeof NO_MODS> = {}) => ({ key: k, code, ...NO_MODS, ...mods });
+    expect(isAppAccelerator(key('o', 'KeyO', { ctrlKey: true }), 'other')).toBe(true);
+    expect(isAppAccelerator(key('n', 'KeyN', { ctrlKey: true }), 'other')).toBe(true);
+    expect(isAppAccelerator(key(',', 'Comma', { ctrlKey: true }), 'other')).toBe(true);
+    expect(isAppAccelerator(key('~', 'Backquote', { ctrlKey: true, shiftKey: true }), 'other')).toBe(true);
+    expect(isAppAccelerator(key('w', 'KeyW', { ctrlKey: true }), 'other')).toBe(true);
+    expect(isAppAccelerator(key('F11', 'F11'), 'other')).toBe(true);
+    expect(isAppAccelerator(key('o', 'KeyO', { metaKey: true }), 'mac')).toBe(true);
+    expect(isAppAccelerator(key('q', 'KeyQ', { metaKey: true }), 'mac')).toBe(true);
+    for (const k of ['c', 'v', 'x', 'a', 'z', 'y', 'f']) {
+      expect(isAppAccelerator(key(k, `Key${k.toUpperCase()}`, { ctrlKey: true }), 'other')).toBe(false);
+    }
+    expect(isAppAccelerator(key('Z', 'KeyZ', { ctrlKey: true, shiftKey: true }), 'other')).toBe(false);
+    expect(isAppAccelerator(key('ArrowLeft', 'ArrowLeft', { ctrlKey: true }), 'other')).toBe(false);
+    expect(isAppAccelerator(key('o', 'KeyO'), 'other')).toBe(false);
+    expect(isAppAccelerator(key('o', 'KeyO', { ctrlKey: true }), 'mac')).toBe(false);
+    expect(isAppAccelerator(key('Escape', 'Escape'), 'other')).toBe(false);
   });
 
   it('maps cursors (including Electron 45 text/nodrop types) and swizzles BGRA', () => {
@@ -292,7 +327,43 @@ describe('GPU shared-texture frame pipeline & cleanup', () => {
     expect(gl.deleteProgram).toHaveBeenCalledTimes(1);
     expect(loseContext).toHaveBeenCalledTimes(1);
   });
+
+  it('createFramePainter throws when GL claimed the canvas but failed, and paints 2D when told to', () => {
+    const ctx2d = { drawImage: vi.fn(), putImageData: vi.fn() };
+    const brokenGl = fakeGl({ linkOk: false });
+    const glCanvas = {
+      width: 0, height: 0,
+      getContext: vi.fn((kind: string) => (kind === 'webgl2' ? brokenGl : null)),
+      addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    } as unknown as HTMLCanvasElement;
+    expect(() => createFramePainter(glCanvas, vi.fn())).toThrow();
+
+    const fresh = { width: 0, height: 0, getContext: vi.fn(() => ctx2d) } as unknown as HTMLCanvasElement;
+    const painter = createFramePainter(fresh, vi.fn(), { webgl: false });
+    expect(painter.kind).toBe('canvas2d');
+    expect(fresh.getContext).toHaveBeenCalledTimes(1);
+    expect(fresh.getContext).toHaveBeenCalledWith('2d', { alpha: false });
+  });
 });
+
+/** Minimal WebGL2 stand-in: every call succeeds unless told otherwise. */
+function fakeGl(opts: { linkOk?: boolean } = {}): WebGL2RenderingContext {
+  let lost = false;
+  return new Proxy({}, {
+    get: (_target, prop) => {
+      if (prop === 'isContextLost') return () => lost;
+      if (prop === 'loseForTest') return () => { lost = true; };
+      if (prop === 'getShaderParameter') return () => true;
+      if (prop === 'getProgramParameter') return () => opts.linkOk !== false;
+      if (prop === 'getProgramInfoLog' || prop === 'getShaderInfoLog') return () => 'failed';
+      if (prop === 'getAttribLocation') return () => 0;
+      if (prop === 'getExtension') return () => null;
+      if (typeof prop === 'string' && /^[A-Z0-9_]+$/.test(prop)) return 1;
+      if (prop === 'then') return undefined;
+      return () => ({});
+    },
+  }) as unknown as WebGL2RenderingContext;
+}
 
 describe('BrowserViewComponent address bar & hover cursor', () => {
   const origResizeObserver = globalThis.ResizeObserver;
@@ -502,5 +573,264 @@ describe('BrowserViewComponent address bar & hover cursor', () => {
     );
     fixture.detectChanges();
     expect(root.querySelector('.browser-agent-pointer')).toBeNull();
+  });
+
+  describe('connection, focus and input', () => {
+    type AttachResult = { ok: true; epoch: number } | { ok: false; error: string };
+    interface Deferred<T> { promise: Promise<T>; resolve: (v: T) => void }
+    function deferred<T>(): Deferred<T> {
+      let resolve!: (v: T) => void;
+      return { promise: new Promise<T>((r) => { resolve = r; }), resolve };
+    }
+    const flush = async () => {
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+    };
+    function fakePort() {
+      return { onmessage: null as ((e: MessageEvent) => void) | null, start: vi.fn(), postMessage: vi.fn(), close: vi.fn() };
+    }
+
+    beforeEach(() => {
+      vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(
+        { left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600, x: 0, y: 0, toJSON: () => ({}) } as DOMRect,
+      );
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    function setup(opts: { autoAttach?: boolean } = {}) {
+      TestBed.configureTestingModule({ imports: [BrowserViewComponent], providers: [...lucideAppProviders] });
+      const store = TestBed.inject(BrowserTabStore);
+      const broker = TestBed.inject(BrowserFramePortBroker);
+      const attaches: (Deferred<AttachResult> & { tabId: string })[] = [];
+      let nextEpoch = 1;
+      const api = {
+        attachBrowserView: vi.fn((req: { tabId: string }) => {
+          if (opts.autoAttach) return Promise.resolve<AttachResult>({ ok: true, epoch: nextEpoch++ });
+          const d = deferred<AttachResult>();
+          attaches.push({ ...d, tabId: req.tabId });
+          return d.promise;
+        }),
+        detachBrowserView: vi.fn(async () => undefined),
+        setBrowserVisible: vi.fn(),
+        setBrowserViewport: vi.fn(),
+        setBrowserFocus: vi.fn(),
+        sendBrowserInput: vi.fn(),
+        browserSupportsSharedTexture: true,
+      };
+      Object.defineProperty(store, 'api', { get: () => api, configurable: true });
+      vi.spyOn(store, 'ensureTab').mockImplementation(async (req) => ({ ok: true, tab: tabState({ tabId: req.tabId }) }));
+      const claims: (Deferred<MessagePort | null> & { tabId: string; epoch: number; port: ReturnType<typeof fakePort> })[] = [];
+      vi.spyOn(broker, 'claim').mockImplementation((tabId, epoch) => {
+        const d = deferred<MessagePort | null>();
+        const port = fakePort();
+        claims.push({ ...d, tabId, epoch, port });
+        if (opts.autoAttach) d.resolve(port as unknown as MessagePort);
+        return d.promise;
+      });
+      const shared: ((msg: any) => void)[] = [];
+      const unsubShared = vi.fn();
+      vi.spyOn(broker, 'subscribeSharedFrames').mockImplementation((_tabId, _epoch, listener) => {
+        shared.push(listener);
+        return unsubShared;
+      });
+      const fixture = TestBed.createComponent(BrowserViewComponent);
+      const root = fixture.nativeElement as HTMLElement;
+      const sink = root.querySelector('.browser-key-sink') as HTMLTextAreaElement;
+      return { store, broker, api, attaches, claims, shared, unsubShared, fixture, root, sink };
+    }
+
+    it('gives back what a connect acquired when the view is destroyed mid-connect', async () => {
+      const h = setup();
+      h.fixture.componentRef.setInput('tab', { id: ID, url: 'https://example.com/' });
+      h.fixture.componentRef.setInput('visible', true);
+      h.fixture.detectChanges();
+      await flush();
+      expect(h.api.attachBrowserView).toHaveBeenCalledTimes(1);
+      h.attaches[0]!.resolve({ ok: true, epoch: 4 });
+      await flush();
+      expect(h.claims).toHaveLength(1);
+
+      h.fixture.destroy();
+      h.claims[0]!.resolve(h.claims[0]!.port as unknown as MessagePort);
+      await flush();
+      expect(h.claims[0]!.port.close).toHaveBeenCalledTimes(1);
+      expect(h.api.detachBrowserView).toHaveBeenCalledWith(ID, 4);
+      expect(h.broker.subscribeSharedFrames).not.toHaveBeenCalled();
+    });
+
+    it('never re-creates the tab or attaches once destroyed before the first await settles', async () => {
+      const h = setup();
+      h.fixture.componentRef.setInput('tab', { id: ID, url: 'https://example.com/' });
+      h.fixture.componentRef.setInput('visible', true);
+      h.fixture.detectChanges();
+      h.fixture.destroy();
+      await flush();
+      expect(h.store.ensureTab).not.toHaveBeenCalled();
+      expect(h.api.attachBrowserView).not.toHaveBeenCalled();
+    });
+
+    it('lets only the latest of overlapping connects (A→B→A) attach or clear the in-flight state', async () => {
+      const h = setup();
+      const show = async (id: string) => {
+        h.fixture.componentRef.setInput('tab', { id, url: 'https://example.com/' });
+        h.fixture.detectChanges();
+        await flush();
+      };
+      h.fixture.componentRef.setInput('visible', true);
+      await show(ID);
+      await show(ID2);
+      await show(ID);
+      expect(h.attaches.map((a) => a.tabId)).toEqual([ID, ID2, ID]);
+
+      // The superseded calls finish first: they detach what they got and leave `connecting` alone.
+      h.attaches[0]!.resolve({ ok: true, epoch: 1 });
+      h.attaches[1]!.resolve({ ok: true, epoch: 2 });
+      await flush();
+      expect(h.api.detachBrowserView).toHaveBeenCalledWith(ID, 1);
+      expect(h.api.detachBrowserView).toHaveBeenCalledWith(ID2, 2);
+      expect(h.claims).toHaveLength(0);
+      h.fixture.componentRef.setInput('visible', false);
+      h.fixture.detectChanges();
+      h.fixture.componentRef.setInput('visible', true);
+      h.fixture.detectChanges();
+      await flush();
+      expect(h.api.attachBrowserView).toHaveBeenCalledTimes(3);
+
+      h.attaches[2]!.resolve({ ok: true, epoch: 3 });
+      await flush();
+      expect(h.claims.map((c) => [c.tabId, c.epoch])).toEqual([[ID, 3]]);
+      h.claims[0]!.resolve(h.claims[0]!.port as unknown as MessagePort);
+      await flush();
+      expect(h.broker.subscribeSharedFrames).toHaveBeenCalledTimes(1);
+      expect(h.claims[0]!.port.close).not.toHaveBeenCalled();
+      expect(h.api.detachBrowserView).toHaveBeenCalledTimes(2);
+    });
+
+    it('tells tabs about page focus on attach and disconnect', async () => {
+      const h = setup({ autoAttach: true });
+      h.fixture.componentRef.setInput('tab', { id: ID, url: 'https://example.com/' });
+      h.fixture.componentRef.setInput('visible', true);
+      h.fixture.detectChanges();
+      await flush();
+      expect(h.api.setBrowserFocus).toHaveBeenLastCalledWith(ID, false);
+      h.sink.focus();
+      expect(h.api.setBrowserFocus).toHaveBeenLastCalledWith(ID, true);
+
+      // Switching tabs while the page has focus: the old tab blurs, the new one is focused.
+      h.fixture.componentRef.setInput('tab', { id: ID2, url: 'https://example.com/' });
+      h.fixture.detectChanges();
+      await flush();
+      expect(h.api.setBrowserFocus).toHaveBeenCalledWith(ID, false);
+      expect(h.api.setBrowserFocus).toHaveBeenLastCalledWith(ID2, true);
+      h.sink.blur();
+    });
+
+    it('lets app accelerators and Escape through while forwarding editing keys to the page', async () => {
+      const h = setup({ autoAttach: true });
+      h.fixture.componentRef.setInput('tab', { id: ID, url: 'https://example.com/' });
+      h.fixture.componentRef.setInput('visible', true);
+      h.fixture.detectChanges();
+      await flush();
+      const seenByDocument: string[] = [];
+      const onDocKey = (e: KeyboardEvent) => seenByDocument.push(e.key);
+      document.addEventListener('keydown', onDocKey);
+      const press = (init: KeyboardEventInit) => {
+        const e = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init });
+        h.sink.dispatchEvent(e);
+        return e;
+      };
+      try {
+        const open = press({ key: 'o', code: 'KeyO', ctrlKey: true });
+        expect(open.defaultPrevented).toBe(false);
+        expect(h.api.sendBrowserInput).not.toHaveBeenCalled();
+        expect(press({ key: '~', code: 'Backquote', ctrlKey: true, shiftKey: true }).defaultPrevented).toBe(false);
+
+        const copy = press({ key: 'c', code: 'KeyC', ctrlKey: true });
+        expect(copy.defaultPrevented).toBe(true);
+        expect(h.api.sendBrowserInput).toHaveBeenLastCalledWith(ID, expect.objectContaining({ kind: 'key', key: 'c', modifiers: ['control'] }));
+
+        press({ key: 'Escape', code: 'Escape' });
+        expect(h.api.sendBrowserInput).toHaveBeenLastCalledWith(ID, expect.objectContaining({ kind: 'key', key: 'Escape' }));
+        expect(seenByDocument).toEqual(['o', '~', 'Escape']);
+      } finally {
+        document.removeEventListener('keydown', onDocKey);
+      }
+    });
+
+    it('releases a held mouse button when the pointer is cancelled', async () => {
+      const h = setup({ autoAttach: true });
+      h.fixture.componentRef.setInput('tab', { id: ID, url: 'https://example.com/' });
+      h.fixture.componentRef.setInput('visible', true);
+      h.fixture.detectChanges();
+      await flush();
+      const stage = h.root.querySelector('.browser-stage') as HTMLElement;
+      let captured = false;
+      Object.assign(stage, {
+        setPointerCapture: () => { captured = true; },
+        releasePointerCapture: () => { captured = false; },
+        hasPointerCapture: () => captured,
+      });
+      const canvas = h.root.querySelector('canvas') as HTMLCanvasElement;
+      const mouse = () => h.api.sendBrowserInput.mock.calls
+        .map((c) => (c as unknown[])[1] as { kind: string; type?: string; button?: string; buttons?: string[] })
+        .filter((e) => e.kind === 'mouse' && (e.type === 'down' || e.type === 'up'));
+
+      canvas.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerId: 1, button: 2, buttons: 2, clientX: 5, clientY: 5 }));
+      stage.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true, pointerId: 1 }));
+      stage.dispatchEvent(new PointerEvent('lostpointercapture', { bubbles: true, pointerId: 1 }));
+      expect(mouse().map((e) => [e.type, e.button, e.buttons])).toEqual([['down', 'right', ['right']], ['up', 'right', []]]);
+
+      // A normal click's own lostpointercapture sends nothing extra.
+      canvas.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerId: 2, button: 0, buttons: 1 }));
+      canvas.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 2, button: 0, buttons: 0 }));
+      stage.dispatchEvent(new PointerEvent('lostpointercapture', { bubbles: true, pointerId: 2 }));
+      expect(mouse().map((e) => e.type)).toEqual(['down', 'up', 'down', 'up']);
+    });
+
+    it('swaps in a fresh Canvas2D canvas after the GL context is lost', async () => {
+      const ctx2d = { drawImage: vi.fn(), putImageData: vi.fn() };
+      const kinds = new WeakMap<HTMLCanvasElement, string>();
+      const getContext = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (this: HTMLCanvasElement, kind: string) {
+        const had = kinds.get(this);
+        if (had && had !== kind) return null; // a canvas keeps the first kind of context it hands out
+        kinds.set(this, kind);
+        return (kind === 'webgl2' ? fakeGl() : ctx2d) as unknown as RenderingContext;
+      } as unknown as HTMLCanvasElement['getContext']);
+      const h = setup({ autoAttach: true });
+      h.fixture.componentRef.setInput('tab', { id: ID, url: 'https://example.com/' });
+      h.fixture.componentRef.setInput('visible', true);
+      h.fixture.detectChanges();
+      await flush();
+      const frame = () => ({ codedWidth: 100, codedHeight: 50, visibleRect: { width: 100, height: 50 }, close: vi.fn() });
+      const deliver = () => {
+        const f = frame();
+        h.shared[0]!({ tabId: ID, epoch: 1, seq: 1, fw: 100, fh: 50, scale: 1, frame: f });
+        return f;
+      };
+
+      deliver();
+      const first = h.root.querySelector('canvas') as HTMLCanvasElement;
+      expect(kinds.get(first)).toBe('webgl2');
+
+      first.dispatchEvent(new Event('webglcontextlost'));
+      // Until the new canvas renders, frames are dropped (and still closed) instead of throwing.
+      const dropped = deliver();
+      expect(dropped.close).toHaveBeenCalledTimes(1);
+      expect(ctx2d.drawImage).not.toHaveBeenCalled();
+
+      h.fixture.detectChanges();
+      await flush();
+      const second = h.root.querySelector('canvas') as HTMLCanvasElement;
+      expect(second).not.toBe(first);
+      expect(h.root.querySelectorAll('canvas')).toHaveLength(1);
+      expect(h.claims[0]!.port.postMessage).toHaveBeenCalledWith({ t: 'full' });
+
+      deliver();
+      expect(kinds.get(second)).toBe('2d');
+      expect(ctx2d.drawImage).toHaveBeenCalledTimes(1);
+      expect(getContext.mock.contexts.filter((c) => c === second)).toHaveLength(1);
+    });
   });
 });

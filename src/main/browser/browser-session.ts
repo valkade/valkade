@@ -8,7 +8,7 @@ import { session, type Session } from 'electron';
 import type { BrowserPermissionRequest, BrowserDownloadEvent, BrowserNotice, BrowserActor } from '../../shared/browser/browser-ipc';
 import type { BrowserTabLookup } from './browser-tab-lookup';
 import { DownloadController } from './browser-downloads';
-import { PermissionBroker } from './browser-permissions';
+import { MemoryPermissionStore, PermissionBroker, type PermissionStore } from './browser-permissions';
 import { RequestPipeline } from './request-pipeline';
 import type { BrowserRecorder } from './recording/recorder';
 
@@ -28,12 +28,13 @@ export interface BrowserSessionDeps {
   onTabActivityChange?(tabId: string): void;
 }
 
-/** Install every browser-session hook on `ses` (once per session). */
+/** Install every browser-session hook on `ses` (once per session); `store` keeps its permission answers. */
 export function configureBrowserSession(
   ses: Session,
   deps: BrowserSessionDeps,
   permissions: PermissionBroker,
   downloads: DownloadController,
+  store?: PermissionStore,
 ): void {
   if (ses === session.defaultSession) throw new Error('Browser tabs must not use the default session.');
   ses.setPermissionRequestHandler((contents, permission, callback, details) => {
@@ -41,9 +42,14 @@ export function configureBrowserSession(
     permissions.handleRequest(contents, permission, callback, {
       ...(media.requestingUrl ? { requestingUrl: media.requestingUrl } : {}),
       ...(media.mediaTypes ? { mediaTypes: media.mediaTypes } : {}),
-    });
+    }, store);
   });
-  ses.setPermissionCheckHandler((contents, permission, origin) => permissions.handleCheck(contents, permission, origin));
+  ses.setPermissionCheckHandler((contents, permission, origin, details) =>
+    permissions.handleCheck(contents, permission, origin, {
+      ...(details?.mediaType ? { mediaType: details.mediaType } : {}),
+      ...(store ? { store } : {}),
+    }),
+  );
   ses.setDevicePermissionHandler(() => false);
   ses.setDisplayMediaRequestHandler((_request, callback) => callback({}));
   ses.on('select-hid-device', (event, _details, callback) => { event.preventDefault(); callback(); });
@@ -93,7 +99,8 @@ export class BrowserSessionRegistry {
     let entry = this.ephemeral.get(id);
     if (!entry) {
       const ses = session.fromPartition(`${EPHEMERAL_PARTITION_PREFIX}${id}`, { cache: false });
-      configureBrowserSession(ses, this.deps, this.permissions, this.downloads);
+      // Private profiles never share (or leak into) the normal profile's remembered permissions.
+      configureBrowserSession(ses, this.deps, this.permissions, this.downloads, new MemoryPermissionStore());
       entry = { ses, refs: 0 };
       this.ephemeral.set(id, entry);
     }

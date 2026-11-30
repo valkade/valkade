@@ -121,6 +121,11 @@ export function getBrowserAgentController(): BrowserAgentController {
   return agent;
 }
 
+/** A chat conversation (the agent's session id) was deleted: drop its leases and per-session state. */
+export function endBrowserAgentSession(sessionId: string): void {
+  agent?.endSession(sessionId);
+}
+
 setBrowserAgentControllerFactory(getBrowserAgentController);
 if (DEV_SERVER_URL) {
   // The dev renderer is the app itself; the agent has no business loading it.

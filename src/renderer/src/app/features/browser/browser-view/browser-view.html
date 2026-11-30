@@ -68,14 +68,17 @@
   }
 
   <div #stage class='browser-stage' [style.cursor]='cursor()'>
-    <canvas
-      #canvas
-      class='browser-canvas'
-      [class.is-hidden]='!connected()'
-      [class.is-pixel-exact]='frameMatchesDisplay()'
-      [style.width.px]='frameCssSize()?.width ?? null'
-      [style.height.px]='frameCssSize()?.height ?? null'
-    ></canvas>
+    <!-- Keyed by generation so a lost GL context gets a fresh canvas (see retireCanvas). -->
+    @for (generation of canvasGenerations(); track generation) {
+      <canvas
+        #canvas
+        class='browser-canvas'
+        [class.is-hidden]='!connected()'
+        [class.is-pixel-exact]='frameMatchesDisplay()'
+        [style.width.px]='frameCssSize()?.width ?? null'
+        [style.height.px]='frameCssSize()?.height ?? null'
+      ></canvas>
+    }
     <textarea #keySink class='browser-key-sink' aria-label='Page keyboard input' tabindex='-1'></textarea>
 
     @if (agentDriving()) {

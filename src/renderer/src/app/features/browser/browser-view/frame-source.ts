@@ -30,7 +30,8 @@ function isUnloaded(data: unknown): data is BrowserFrameUnloadedMessage {
 
 export interface PortFrameSourceOptions {
   port: MessagePort;
-  painter: () => FramePainter;
+  /** Null while the view has no paintable canvas (e.g. mid canvas swap): the frame is dropped. */
+  painter: () => FramePainter | null;
   epoch: number;
   onGeometry: (geometry: FrameGeometry) => void;
   onUnloaded?: () => void;
@@ -59,7 +60,7 @@ export class PortFrameSource implements FrameSource {
             const fh = msg.frame.visibleRect?.height || msg.frame.codedHeight || msg.fh;
             if (fw > 0 && fh > 0) {
               opts.onGeometry({ fw, fh, scale: msg.scale });
-              opts.painter().drawVideoFrame(msg.frame);
+              opts.painter()?.drawVideoFrame(msg.frame);
             }
           } finally {
             try {
@@ -81,7 +82,7 @@ export class PortFrameSource implements FrameSource {
       if (!isFrame(data) || data.epoch !== opts.epoch) return;
       try {
         opts.onGeometry({ fw: data.fw, fh: data.fh, scale: data.scale });
-        opts.painter().paint(data);
+        opts.painter()?.paint(data);
       } finally {
         opts.port.postMessage({ t: 'ack', seq: data.seq });
       }
@@ -114,7 +115,7 @@ export class SnapshotPollFrameSource implements FrameSource {
 
   constructor(
     private readonly capture: () => Promise<string | null>,
-    private readonly painter: () => FramePainter,
+    private readonly painter: () => FramePainter | null,
     private readonly onGeometry: (geometry: FrameGeometry) => void,
     /** Page CSS width, to derive the capture's scale. */
     private readonly pageWidth: () => number,
@@ -156,7 +157,7 @@ export class SnapshotPollFrameSource implements FrameSource {
         const bitmap = await createImageBitmap(blob);
         const width = this.pageWidth();
         this.onGeometry({ fw: bitmap.width, fh: bitmap.height, scale: width > 0 ? bitmap.width / width : 1 });
-        this.painter().drawBitmap(bitmap);
+        this.painter()?.drawBitmap(bitmap);
         bitmap.close();
       }
     } catch {

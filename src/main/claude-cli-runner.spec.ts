@@ -507,7 +507,7 @@ describe('claude-cli-runner', () => {
   it('streams text, tool pills, approval cards, AskUserQuestion, and token usage end-to-end', async () => {
     const fake = createFakeChildProcess();
     configureClaudeCliStatusForTests({ resolveExe: async () => '/usr/local/bin/claude' });
-    setClaudeCliSpawnForTests((() => fake.child) as unknown as typeof import('child_process').spawn);
+    const spawned = attachFakeSpawn(fake);
 
     const emitted: ParsedAgentStreamPayload[] = [];
     const controller = new AbortController();
@@ -541,8 +541,8 @@ describe('claude-cli-runner', () => {
       },
     });
 
-    // Give spawn a tick, then feed NDJSON events from Claude Code.
-    await new Promise((r) => setTimeout(r, 15));
+    // Wait for the spawn, then feed NDJSON events from Claude Code.
+    await spawned;
     fake.stdout.write(`${JSON.stringify({ type: 'system', subtype: 'init', session_id: 'sid-abc' })}\n`);
     fake.stdout.write(
       `${JSON.stringify({
@@ -706,10 +706,9 @@ describe('claude-cli-runner', () => {
     const fake = createFakeChildProcess();
     let capturedArgs: string[] = [];
     configureClaudeCliStatusForTests({ resolveExe: async () => '/usr/local/bin/claude' });
-    setClaudeCliSpawnForTests(((_cmd: string, args: readonly string[]) => {
+    const spawned = attachFakeSpawn(fake, (args) => {
       capturedArgs = [...args];
-      return fake.child;
-    }) as unknown as typeof import('child_process').spawn);
+    });
 
     const mockTheme: ThemeProposalPayload = {
       version: 1,
@@ -757,7 +756,7 @@ describe('claude-cli-runner', () => {
       },
     });
 
-    await new Promise((r) => setTimeout(r, 15));
+    await spawned;
     // Read-only bridge control_request should be auto-allowed WITHOUT emitting accept_command.
     fake.stdout.write(
       `${JSON.stringify({
@@ -885,11 +884,10 @@ describe('claude-cli-runner', () => {
     let capturedArgs: string[] = [];
     let capturedEnv: NodeJS.ProcessEnv | undefined;
     configureClaudeCliStatusForTests({ resolveExe: async () => '/usr/local/bin/claude' });
-    setClaudeCliSpawnForTests(((_cmd: string, args: readonly string[], opts?: { env?: NodeJS.ProcessEnv }) => {
+    const spawned = attachFakeSpawn(fake, (args, opts) => {
       capturedArgs = [...args];
       capturedEnv = opts?.env;
-      return fake.child;
-    }) as unknown as typeof import('child_process').spawn);
+    });
 
     const provider = createPinnedClaudeCliProvider();
     const titlePromise = suggestClaudeCliConversationTitle({
@@ -900,7 +898,7 @@ describe('claude-cli-runner', () => {
       provider,
     });
 
-    await new Promise((r) => setTimeout(r, 15));
+    await spawned;
     fake.stdout.write('"Fix Semantic Search Indexing Timeout"\n');
     fake.finish(0);
 
@@ -916,13 +914,12 @@ describe('claude-cli-runner', () => {
     const fake = createFakeChildProcess();
     let mcpPath = '';
     configureClaudeCliStatusForTests({ resolveExe: async () => '/usr/local/bin/claude' });
-    setClaudeCliSpawnForTests(((_cmd: string, args: readonly string[]) => {
+    const spawned = attachFakeSpawn(fake, (args) => {
       const idx = args.indexOf('--mcp-config');
       if (idx >= 0) {
         mcpPath = args[idx + 1] ?? '';
       }
-      return fake.child;
-    }) as unknown as typeof import('child_process').spawn);
+    });
     setClaudeCliBridgeForTests({
       bridgeUrl: 'http://127.0.0.1:5124/claude-bridge/mcp',
       sidecarToken: 'tok-abort-test',
@@ -955,7 +952,7 @@ describe('claude-cli-runner', () => {
       },
     });
 
-    await new Promise((r) => setTimeout(r, 15));
+    await spawned;
     fake.stdout.write(
       `${JSON.stringify({
         type: 'control_request',
@@ -982,9 +979,14 @@ async function waitForCondition(predicate: () => boolean, timeoutMs = 3_000): Pr
   }
 }
 
-function attachFakeSpawn(fake: ReturnType<typeof createFakeChildProcess>): Promise<void> {
+/** Resolves once the runner has spawned the fake and attached its listeners (writing earlier races slow CI). */
+function attachFakeSpawn(
+  fake: ReturnType<typeof createFakeChildProcess>,
+  onSpawn?: (args: readonly string[], opts?: { env?: NodeJS.ProcessEnv }) => void,
+): Promise<void> {
   return new Promise<void>((resolve) => {
-    setClaudeCliSpawnForTests((() => {
+    setClaudeCliSpawnForTests(((_cmd: string, args: readonly string[], opts?: { env?: NodeJS.ProcessEnv }) => {
+      onSpawn?.(args, opts);
       setImmediate(resolve);
       return fake.child;
     }) as unknown as typeof import('child_process').spawn);
@@ -1745,6 +1747,68 @@ function attachFakeSpawn(fake: ReturnType<typeof createFakeChildProcess>): Promi
       name: 'Explore: Find banana',
     });
     expect(controlDecision(fake.stdinLines, 'req-sub-grep')['behavior']).toBe('allow');
+  });
+
+  it("denies browser actions from Claude Code's own sub-agents and asks for the main agent's", async () => {
+    const fake = createFakeChildProcess();
+    configureClaudeCliStatusForTests({ resolveExe: async () => '/usr/local/bin/claude' });
+    const spawned = attachFakeSpawn(fake);
+    const provider = createPinnedClaudeCliProvider();
+    provider.claudeCli = { ...DEFAULT_CLAUDE_CLI_SETTINGS, captureTurnDiffs: false, bridgeWorkspaceTools: false };
+    const cards: string[] = [];
+
+    const turn = runClaudeCliChatTurn({
+      conversationId: 'conv-native-browser',
+      userMessageId: 'msg-native-browser',
+      message: 'Check the dashboard',
+      provider,
+      applyMode: true,
+      autoApplyMode: false,
+      composerMode: 'agent',
+      allowWebAccess: false,
+      allowBrowserControl: true,
+      workspaceRoot: null,
+      workspaceNotes: [],
+      signal: new AbortController().signal,
+      emit: (p) => {
+        if (p.type === 'accept_command') {
+          cards.push(p.acceptCommand.requestId);
+          resolveClaudeCliApproval('conv-native-browser', p.acceptCommand.requestId, 'confirm', '');
+        }
+      },
+      relaySubagent: () => undefined,
+    });
+    await spawned;
+    const write = (line: Record<string, unknown>): void => void fake.stdout.write(`${JSON.stringify(line)}\n`);
+    write({
+      type: 'assistant',
+      message: {
+        content: [{ type: 'tool_use', id: 'tu-agent', name: 'Agent', input: { subagent_type: 'general-purpose', description: 'Click', prompt: 'Click it' } }],
+      },
+    });
+    write({
+      type: 'assistant',
+      parent_tool_use_id: 'tu-agent',
+      message: { content: [{ type: 'tool_use', id: 'tu-sub-click', name: 'mcp__valkade__browser_click', input: { ref: 'e2' } }] },
+    });
+    write({
+      type: 'control_request',
+      request_id: 'req-sub-click',
+      request: { subtype: 'can_use_tool', tool_name: 'mcp__valkade__browser_click', tool_use_id: 'tu-sub-click', agent_id: 'a1', input: { ref: 'e2' } },
+    });
+    write({
+      type: 'control_request',
+      request_id: 'req-main-click',
+      request: { subtype: 'can_use_tool', tool_name: 'mcp__valkade__browser_click', tool_use_id: 'tu-main-click', input: { ref: 'e2' } },
+    });
+    write({ type: 'result', result: 'Done.', is_error: false });
+    await waitForCondition(() => fake.stdinLines.some((l) => l.includes('req-main-click')));
+    fake.finish(0);
+    expect(await turn).toBe('completed');
+
+    expect(controlDecision(fake.stdinLines, 'req-sub-click')['behavior']).toBe('deny');
+    expect(cards).toEqual(['req-main-click']);
+    expect(controlDecision(fake.stdinLines, 'req-main-click')['behavior']).toBe('allow');
   });
 
   it('keeps input open while the reply to finished background agents waits on a question card', async () => {

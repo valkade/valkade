@@ -155,6 +155,16 @@ describe('InputRouter', () => {
     expect(sent).toBeLessThan(18);
   });
 
+  it('fails agent input on a torn-down page instead of reporting success', async () => {
+    const arbiter = new ControlArbiter();
+    const router = new InputRouter({ arbiter, platform: 'win32', recorder: () => null, includeTypedText: () => false });
+    const target = { ...fakeTarget(), isDestroyed: () => true };
+    const lease = arbiter.acquire('t1', { id: 's1', label: 'Agent' });
+    await expect(router.dispatchAgent('t1', target, lease, down)).rejects.toMatchObject({ code: 'UNAVAILABLE' });
+    await expect(router.typeText('t1', target, lease, 'abc')).rejects.toMatchObject({ code: 'UNAVAILABLE' });
+    expect(target.events).toHaveLength(0);
+  });
+
   it('records inputs with typed characters masked', async () => {
     const arbiter = new ControlArbiter();
     const record = vi.fn();

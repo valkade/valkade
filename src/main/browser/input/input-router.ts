@@ -4,6 +4,7 @@
  */
 import type { BrowserActor } from '../../../shared/browser/browser-ipc';
 import type { BrowserInputEvent, BrowserModifier } from '../../../shared/browser/browser-input';
+import { BrowserAgentError } from '../browser-errors';
 import type { BrowserRecorder, RecordedInput } from '../recording/recorder';
 import type { ControlArbiter, ControlLease } from './control-arbiter';
 import { translateInput, type ElectronInput } from './input-translate';
@@ -139,7 +140,8 @@ export class InputRouter {
   }
 
   private async apply(tabId: string, target: InputTarget, event: BrowserInputEvent, actor: BrowserActor): Promise<void> {
-    if (target.isDestroyed()) return;
+    // A torn-down page must not let an agent click/type report success.
+    if (target.isDestroyed()) throw new BrowserAgentError('UNAVAILABLE', 'The tab was closed or reloaded; take a new snapshot.');
     for (const step of translateInput(event, this.deps.platform)) {
       if (step.kind === 'event') target.sendInputEvent(step.event);
       else if (step.kind === 'edit') target[step.command]();

@@ -12,6 +12,7 @@ import {
   effect,
   ElementRef,
   inject,
+  Injector,
   input,
   output,
   signal,
@@ -30,6 +31,7 @@ import {
   browserShortcutFor,
   ClickCounter,
   cssCursor,
+  isAppAccelerator,
   keyToBrowserInput,
   pointerToBrowserInput,
   wheelToBrowserInput,
@@ -71,6 +73,7 @@ export class BrowserViewComponent {
   private readonly store = inject(BrowserTabStore);
   private readonly portBroker = inject(BrowserFramePortBroker);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly injector = inject(Injector);
 
   readonly tab = input<ChatFileTabBrowser | null>(null);
   /** The panel is shown (active tab of its slot, chat not covering it). */
@@ -198,12 +201,18 @@ export class BrowserViewComponent {
   protected readonly frameCssSize = signal<{ width: number; height: number } | null>(null);
   /** The tab renders at this display's pixel ratio, so device pixels map 1:1 (no resampling). */
   protected readonly frameMatchesDisplay = signal(true);
+  /** One-element key for the canvas `@for`: bumping it renders a fresh `<canvas>`. */
+  private readonly canvasGeneration = signal(0);
+  protected readonly canvasGenerations = computed(() => [this.canvasGeneration()]);
 
   private readonly platform: 'mac' | 'other' = /mac/i.test(navigator.platform) ? 'mac' : 'other';
   private painter: FramePainter | null = null;
   private source: FrameSource | null = null;
   private attached: { tabId: string; epoch: number } | null = null;
   private connecting: string | null = null;
+  /** Bumped by every connect(); a call that is no longer the latest gives back what it acquired. */
+  private connectSeq = 0;
+  private destroyed = false;
   private dprChangedWhileConnecting = false;
   private viewport: BrowserViewport = { width: 0, height: 0, scaleFactor: 1 };
   private viewportTimer: ReturnType<typeof setTimeout> | null = null;
@@ -213,6 +222,11 @@ export class BrowserViewComponent {
   private composing = false;
   private geometry: FrameGeometry | null = null;
   private dprQuery: MediaQueryList | null = null;
+  /** Canvas whose GL context was lost (or that could not get a painter): never painted again. */
+  private deadCanvas: HTMLCanvasElement | null = null;
+  private canvas2dOnly = false;
+  /** Button of the pointerdown sent to the page, until its pointerup (or cancel). */
+  private heldButton: number | null = null;
   private rippleSeq = 0;
   private lastRippleKey: { tabId: string; clickSeq: number } | null = null;
   private readonly rippleTimers = new Set<ReturnType<typeof setTimeout>>();
@@ -262,6 +276,7 @@ export class BrowserViewComponent {
       document.addEventListener('visibilitychange', this.onDocumentVisibility);
     });
     this.destroyRef.onDestroy(() => {
+      this.destroyed = true;
       this.disconnect();
       if (this.viewportTimer) clearTimeout(this.viewportTimer);
       if (this.moveFrame) cancelAnimationFrame(this.moveFrame);
@@ -489,28 +504,31 @@ export class BrowserViewComponent {
   private async connect(id: string): Promise<void> {
     const api = this.store.api;
     const tab = this.tab();
-    if (!api || !tab) return;
+    if (!api || !tab || this.destroyed) return;
+    const seq = ++this.connectSeq;
+    // Still wanted after an await: not destroyed, not superseded by a newer connect, same tab.
+    const current = () => !this.destroyed && seq === this.connectSeq && this.tabId() === id;
     this.connecting = id;
     this.dprChangedWhileConnecting = false;
     try {
       // A tab opened just now is measured before its panel is laid out; a 0×0 size would create the
       // page at the default size (and scale factor), so give layout a few frames first.
       const viewport = await this.measureWhenSized();
-      if (this.tabId() !== id) return;
+      if (!current()) return;
       const created = await this.store.ensureTab({
         tabId: id,
         url: tab.url,
         ...(tab.ephemeral ? { ephemeral: true } : {}),
         ...(viewport.width > 0 ? { viewport } : {}),
       });
-      if (!created.ok || this.tabId() !== id) return;
+      if (!created.ok || !current()) return;
       const attach = await api.attachBrowserView({
         tabId: id,
         viewport: viewport.width > 0 ? viewport : created.tab.viewport,
         visible: this.effectiveVisible(),
         supportsSharedTexture: api.browserSupportsSharedTexture === true,
       });
-      if (this.tabId() !== id) {
+      if (!current()) {
         if (attach.ok) void api.detachBrowserView(id, attach.epoch);
         return;
       }
@@ -526,11 +544,12 @@ export class BrowserViewComponent {
           this.source.setActive(this.effectiveVisible());
           this.attached = { tabId: id, epoch: 0 };
           this.connected.set(true);
+          this.syncPageFocus();
         }
         return;
       }
       const port = await this.portBroker.claim(id, attach.epoch);
-      if (!port || this.tabId() !== id) {
+      if (!port || !current()) {
         port?.close();
         void api.detachBrowserView(id, attach.epoch);
         return;
@@ -546,7 +565,7 @@ export class BrowserViewComponent {
           if (this.attached?.tabId !== id || this.attached.epoch !== epoch) return;
           this.disconnect(false);
           // If the view is still visible (e.g. runtime GPU→CPU downgrade), reconnect immediately.
-          if (this.tabId() === id && this.effectiveVisible() && this.connecting !== id) {
+          if (!this.destroyed && this.tabId() === id && this.effectiveVisible() && this.connecting !== id) {
             void this.connect(id);
           }
         },
@@ -556,11 +575,14 @@ export class BrowserViewComponent {
       const stillVisible = this.effectiveVisible();
       api.setBrowserVisible?.(id, stillVisible);
       if (!stillVisible) this.painter?.releaseBuffers();
+      this.syncPageFocus();
       // The panel may have changed size while attaching; resize events during that time had no tab.
       this.pushViewport();
     } finally {
-      const reattachForDpr = this.connecting === id && this.dprChangedWhileConnecting;
-      if (this.connecting === id) {
+      // Only the latest call owns `connecting`; an older one must not clear a newer call's state.
+      const latest = seq === this.connectSeq;
+      const reattachForDpr = latest && this.dprChangedWhileConnecting && !this.destroyed;
+      if (latest) {
         this.connecting = null;
         this.dprChangedWhileConnecting = false;
       }
@@ -574,6 +596,8 @@ export class BrowserViewComponent {
   private disconnect(notifyMain = true): void {
     const attached = this.attached;
     this.attached = null;
+    // The sink's blur only reaches the attached tab, so tell the old one it lost focus here.
+    if (attached) this.store.api?.setBrowserFocus?.(attached.tabId, false);
     this.pendingMove = null;
     if (this.moveFrame) {
       cancelAnimationFrame(this.moveFrame);
@@ -589,13 +613,43 @@ export class BrowserViewComponent {
     if (notifyMain && attached && attached.epoch > 0) void this.store.api?.detachBrowserView?.(attached.tabId, attached.epoch);
   }
 
-  private getPainter(): FramePainter {
-    if (!this.painter) {
-      this.painter = createFramePainter(this.canvasRef().nativeElement, () => {
+  /** Tell a freshly attached tab whether the page has keyboard focus (the sink may already have it). */
+  private syncPageFocus(): void {
+    const id = this.attached?.tabId;
+    if (id) this.store.api?.setBrowserFocus?.(id, document.activeElement === this.keySinkRef().nativeElement);
+  }
+
+  /** Null while a dead canvas waits to be replaced: callers drop that frame. */
+  private getPainter(): FramePainter | null {
+    if (this.painter || this.destroyed) return this.painter;
+    const canvas = this.canvasRef().nativeElement;
+    if (canvas === this.deadCanvas) return null;
+    try {
+      const painter: FramePainter = createFramePainter(canvas, () => {
+        if (this.painter !== painter) return;
         this.painter = null;
-      });
+        this.retireCanvas(canvas);
+      }, { webgl: !this.canvas2dOnly });
+      this.painter = painter;
+    } catch {
+      // e.g. GL set up far enough to claim the canvas, then failed: 2D can't share it.
+      this.retireCanvas(canvas);
     }
     return this.painter;
+  }
+
+  /**
+   * Stop painting on `canvas` and render a fresh one (a canvas with a GL context, even a lost one,
+   * can't hand out a new context or a 2D one). The new canvas paints with Canvas2D; if that fails
+   * too, stay blank rather than swapping canvases forever.
+   */
+  private retireCanvas(canvas: HTMLCanvasElement): void {
+    this.deadCanvas = canvas;
+    if (this.canvas2dOnly) return;
+    this.canvas2dOnly = true;
+    this.canvasGeneration.update((n) => n + 1);
+    // Frames are dirty rects: repaint the whole page once the new canvas is in the DOM.
+    afterNextRender(() => this.source?.requestFullFrame(), { injector: this.injector });
   }
 
   private measure(): BrowserViewport {
@@ -610,7 +664,7 @@ export class BrowserViewComponent {
 
   private async measureWhenSized(): Promise<BrowserViewport> {
     let viewport = this.measure();
-    for (let i = 0; i < SIZE_WAIT_FRAMES && (viewport.width === 0 || viewport.height === 0); i++) {
+    for (let i = 0; i < SIZE_WAIT_FRAMES && !this.destroyed && (viewport.width === 0 || viewport.height === 0); i++) {
       await new Promise((resolve) => requestAnimationFrame(resolve));
       viewport = this.measure();
     }
@@ -697,10 +751,10 @@ export class BrowserViewComponent {
 
   private wireStage(): void {
     const stage = this.stageRef().nativeElement;
-    const canvas = this.canvasRef().nativeElement;
     const sink = this.keySinkRef().nativeElement;
     const page = () => this.pageMapping();
-    const onCanvas = (event: Event) => event.target === canvas;
+    // The canvas element is replaced after a lost GL context, so always compare with the current one.
+    const onCanvas = (event: Event) => event.target === this.canvasRef().nativeElement;
 
     const observer = new ResizeObserver(() => this.scheduleViewport());
     observer.observe(stage);
@@ -732,13 +786,27 @@ export class BrowserViewComponent {
       this.store.dismissContextMenu();
       const map = page();
       const count = this.clicks.down(e.button, e.clientX, e.clientY, e.timeStamp);
+      this.heldButton = e.button;
       this.send(pointerToBrowserInput('down', e, map, count));
     };
     const onPointerUp = (e: PointerEvent) => {
-      if (stage.hasPointerCapture(e.pointerId)) stage.releasePointerCapture(e.pointerId);
-      else if (!onCanvas(e)) return;
+      const captured = stage.hasPointerCapture(e.pointerId);
+      if (!captured && !onCanvas(e)) return;
+      // Cleared before releasing capture so the lostpointercapture that follows sends nothing.
+      this.heldButton = null;
+      if (captured) stage.releasePointerCapture(e.pointerId);
       flushPendingMove();
       this.send(pointerToBrowserInput('up', e, page(), this.clicks.current()));
+    };
+    // A cancelled pointer (touch/pen taken over, capture lost to a dialog…) never gets a pointerup:
+    // release the button the page still thinks is held.
+    const onPointerCancel = (e: PointerEvent) => {
+      const button = this.heldButton;
+      if (button === null) return;
+      this.heldButton = null;
+      clearPendingMove();
+      const { clientX, clientY, shiftKey, ctrlKey, altKey, metaKey } = e;
+      this.send(pointerToBrowserInput('up', { clientX, clientY, button, buttons: 0, shiftKey, ctrlKey, altKey, metaKey }, page(), this.clicks.current()));
     };
     const onPointerMove = (e: PointerEvent) => {
       if (!onCanvas(e) && !stage.hasPointerCapture(e.pointerId)) return;
@@ -751,9 +819,12 @@ export class BrowserViewComponent {
         if (move) this.send(pointerToBrowserInput('move', move, page(), 0));
       });
     };
-    const onPointerEnter = (e: PointerEvent) => this.send(pointerToBrowserInput('enter', e, page(), 0));
+    // pointerenter/leave don't bubble; the stage sees the canvas's in the capture phase.
+    const onPointerEnter = (e: PointerEvent) => {
+      if (onCanvas(e)) this.send(pointerToBrowserInput('enter', e, page(), 0));
+    };
     const onPointerLeave = (e: PointerEvent) => {
-      if (!stage.hasPointerCapture(e.pointerId)) {
+      if (onCanvas(e) && !stage.hasPointerCapture(e.pointerId)) {
         flushPendingMove();
         this.send(pointerToBrowserInput('leave', e, page(), 0));
       }
@@ -769,19 +840,24 @@ export class BrowserViewComponent {
     };
     const onKey = (type: 'down' | 'up') => (e: KeyboardEvent) => {
       if (this.composing || e.isComposing) return;
+      // App-menu accelerators stay un-prevented so Electron's menu runs them; the page never sees them.
+      if (isAppAccelerator(e, this.platform)) return;
+      // Escape still reaches the shell (document:keydown.escape closes its menus).
+      const stop = () => {
+        e.preventDefault();
+        if (e.key !== 'Escape') e.stopPropagation();
+      };
       if (type === 'down') {
         const shortcut = browserShortcutFor(e, this.platform, this.loading());
         if (shortcut) {
-          e.preventDefault();
-          e.stopPropagation();
+          stop();
           this.command(shortcut);
           return;
         }
       }
       const input = keyToBrowserInput(type, e);
       if (!input) return;
-      e.preventDefault();
-      e.stopPropagation();
+      stop();
       this.send(input);
     };
     const onKeyDown = onKey('down');
@@ -808,16 +884,14 @@ export class BrowserViewComponent {
       const id = this.attached?.tabId;
       if (id) this.store.api?.setBrowserFocus?.(id, false);
     };
-    const onContextRestored = () => {
-      this.painter = null;
-      this.source?.requestFullFrame();
-    };
 
     stage.addEventListener('pointerdown', onPointerDown);
     stage.addEventListener('pointerup', onPointerUp);
     stage.addEventListener('pointermove', onPointerMove);
-    canvas.addEventListener('pointerenter', onPointerEnter);
-    canvas.addEventListener('pointerleave', onPointerLeave);
+    stage.addEventListener('pointercancel', onPointerCancel);
+    stage.addEventListener('lostpointercapture', onPointerCancel);
+    stage.addEventListener('pointerenter', onPointerEnter, true);
+    stage.addEventListener('pointerleave', onPointerLeave, true);
     stage.addEventListener('wheel', onWheel, { passive: false });
     stage.addEventListener('contextmenu', onContextMenu);
     sink.addEventListener('keydown', onKeyDown);
@@ -827,14 +901,15 @@ export class BrowserViewComponent {
     sink.addEventListener('input', onSinkInput);
     sink.addEventListener('focus', onFocus);
     sink.addEventListener('blur', onBlur);
-    canvas.addEventListener('webglcontextrestored', onContextRestored);
     this.destroyRef.onDestroy(() => {
       observer.disconnect();
       stage.removeEventListener('pointerdown', onPointerDown);
       stage.removeEventListener('pointerup', onPointerUp);
       stage.removeEventListener('pointermove', onPointerMove);
-      canvas.removeEventListener('pointerenter', onPointerEnter);
-      canvas.removeEventListener('pointerleave', onPointerLeave);
+      stage.removeEventListener('pointercancel', onPointerCancel);
+      stage.removeEventListener('lostpointercapture', onPointerCancel);
+      stage.removeEventListener('pointerenter', onPointerEnter, true);
+      stage.removeEventListener('pointerleave', onPointerLeave, true);
       stage.removeEventListener('wheel', onWheel);
       stage.removeEventListener('contextmenu', onContextMenu);
       sink.removeEventListener('keydown', onKeyDown);
@@ -844,7 +919,6 @@ export class BrowserViewComponent {
       sink.removeEventListener('input', onSinkInput);
       sink.removeEventListener('focus', onFocus);
       sink.removeEventListener('blur', onBlur);
-      canvas.removeEventListener('webglcontextrestored', onContextRestored);
     });
   }
 }

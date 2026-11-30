@@ -93,7 +93,7 @@ export interface ClaudeCliTurnOptions {
   autoApplyMode: boolean;
   composerMode: string;
   allowWebAccess: boolean;
-  /** Settings → Allow agent to use the browser (main turns only; sub-agents never get the browser). */
+  /** Settings → Allow agent to use the browser (main turns only; ValkAde sub-agents never get the browser). */
   allowBrowserControl?: boolean;
   /** Whether Settings → Subagents allows the main agent to spawn ValkAde sub-agents. */
   subagentsEnabled?: boolean;
@@ -2297,6 +2297,16 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
         writeControlResponse(spawnedChild, requestId, {
           behavior: 'deny',
           message: 'Browser actions are available once the user approves your plan.',
+        });
+        return;
+      }
+
+      // The integrated browser is shared with the user and signed in as them: Claude Code's own
+      // sub-agents (which inherit this turn's MCP server) may not drive it.
+      if (CLAUDE_CLI_BRIDGE_BROWSER_ACTION_TOOLS.includes(toolName) && nativeAgentAsking(req)) {
+        writeControlResponse(spawnedChild, requestId, {
+          behavior: 'deny',
+          message: 'Only the main agent may act in the integrated browser; return what you need it to do.',
         });
         return;
       }

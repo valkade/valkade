@@ -259,7 +259,9 @@ makes a path count as touched.
 
 Settings → Tools → **Allow agent to use the browser** binds the browser tools; it is
 independent of **Allow web access**. The browser profile is shared with the user, so
-the agent acts with the user's logins. Sub-agents never get these tools.
+the agent acts with the user's logins. ValkAde sub-agents never get these tools. On the
+Claude Code bridge, Claude Code's own sub-agents inherit the main turn's tools: the runner
+denies their browser actions when they ask for approval, but with Auto Run on nothing asks.
 
 | Tool | Kind | Bound |
 |---|---|---|
@@ -267,8 +269,7 @@ the agent acts with the user's logins. Sub-agents never get these tools.
 | `browser_navigate`, `browser_click`, `browser_hover`, `browser_type`, `browser_scroll`, `browser_press_key`, `browser_history` | action | Editor mode only; accept-command card unless Auto Run is on |
 
 `tools/browser_tools.py` talks to Electron's private browser broker
-(`VALKADE_BROWSER_URL` / `VALKADE_BROWSER_TOKEN`, separate from the screenshot broker)
-with the same loopback rules: bearer auth, no proxies or redirects, capped responses.
+(`VALKADE_BROWSER_URL` / `VALKADE_BROWSER_TOKEN`) with the usual loopback rules: bearer auth, no proxies or redirects, capped responses.
 Electron is authoritative: it re-reads the setting on every request, applies the
 navigation policy (public sites and localhost only; LAN, `file:`, app schemes and
 ValkAde's own loopback ports are blocked), holds per-tab control leases (user input

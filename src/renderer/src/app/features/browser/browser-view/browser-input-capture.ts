@@ -131,6 +131,24 @@ export function browserShortcutFor(
   return null;
 }
 
+/**
+ * App-menu accelerators (src/main/menu/application-menu.ts, incl. the Electron window-role defaults):
+ * the view leaves these un-prevented so the native menu fires them, and never sends them to the page.
+ */
+export function isAppAccelerator(
+  e: Pick<KeyboardEvent, 'key' | 'code' | 'shiftKey' | 'ctrlKey' | 'altKey' | 'metaKey'>,
+  platform: 'mac' | 'other',
+): boolean {
+  if (platform !== 'mac' && e.key === 'F11' && !e.ctrlKey && !e.altKey && !e.metaKey) return true; // togglefullscreen
+  const primary = platform === 'mac' ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+  if (!primary || e.altKey) return false;
+  const key = e.key.toLowerCase();
+  if (e.shiftKey) return e.code === 'Backquote' || e.key === '`' || e.key === '~'; // New Terminal
+  if (key === 'o' || key === 'n' || e.key === ',' || e.code === 'Comma') return true; // Open Folder, New File, Settings
+  if (key === 'm') return true; // minimize
+  return platform === 'mac' ? key === 'q' || key === 'h' : key === 'w'; // quit / hide : close
+}
+
 const CURSORS: Record<string, string> = {
   default: 'default', pointer: 'default', hand: 'pointer', ibeam: 'text', text: 'text', 'vertical-text': 'vertical-text',
   crosshair: 'crosshair', wait: 'wait', progress: 'progress', help: 'help', move: 'move', cell: 'cell',

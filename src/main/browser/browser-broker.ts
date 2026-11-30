@@ -1,6 +1,6 @@
 /**
- * Private loopback API the Python sidecar's `browser_*` tools call. Separate port and token from
- * the screenshot broker (a leaked screenshot token must not drive the logged-in browser).
+ * Private loopback API the Python sidecar's `browser_*` tools call, on its own port and token
+ * (no other loopback service's token can drive the logged-in browser).
  *
  * Every request: bearer auth → known route → `allowBrowserControl` re-read from config → body
  * cap → validation → the agent controller (which applies the navigation policy and leases).

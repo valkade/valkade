@@ -32,6 +32,21 @@ interface PendingPrompt {
   request: BrowserPermissionRequest;
   callback: (granted: boolean) => void;
   timer: ReturnType<typeof setTimeout>;
+  store: PermissionStore;
+}
+
+/** Remembered-decision keys: media is per device type, so allowing the mic never grants the camera. */
+function decisionKeys(permission: string, mediaTypes: readonly string[] = []): string[] {
+  if (permission !== 'media') return [permission];
+  const types = mediaTypes.filter((t) => t === 'audio' || t === 'video');
+  return [...new Set(types.length ? types : ['audio', 'video'])].map((t) => `media:${t}`);
+}
+
+/** A remembered denial of any key denies; only all keys remembered as allowed grants. */
+function recall(store: PermissionStore, origin: string, keys: readonly string[]): boolean | undefined {
+  const answers = keys.map((key) => store.get(origin, key));
+  if (answers.includes(false)) return false;
+  return answers.every((a) => a === true) ? true : undefined;
 }
 
 function originOf(url: string): string {
@@ -60,18 +75,19 @@ export class PermissionBroker {
     return false;
   }
 
-  /** `session.setPermissionRequestHandler` body. */
+  /** `session.setPermissionRequestHandler` body; `store` is the requesting profile's memory. */
   handleRequest(
     contents: WebContents,
     permission: string,
     callback: (granted: boolean) => void,
     details: { requestingUrl?: string; mediaTypes?: string[] },
+    store: PermissionStore = this.store,
   ): void {
     if (ALWAYS_ALLOWED.has(permission)) return callback(true);
     const tab = this.tabs.tabForWebContents(contents);
     const origin = originOf(details.requestingUrl ?? contents.getURL());
     if (!tab || !origin || !PROMPTED.has(permission) || tab.actor === 'agent') return callback(false);
-    const remembered = this.store.get(origin, permission);
+    const remembered = recall(store, origin, decisionKeys(permission, details.mediaTypes));
     if (remembered !== undefined) return callback(remembered);
     const request: BrowserPermissionRequest = {
       requestId: randomUUID(),
@@ -81,17 +97,23 @@ export class PermissionBroker {
       ...(details.mediaTypes?.length ? { mediaTypes: details.mediaTypes.slice(0, 4) } : {}),
     };
     const timer = setTimeout(() => this.respond(request.requestId, false, false), PROMPT_TIMEOUT_MS);
-    this.pending.set(request.requestId, { request, callback, timer });
+    this.pending.set(request.requestId, { request, callback, timer, store });
     this.onActivityChange?.(tab.tabId);
     this.push(request);
   }
 
   /** `session.setPermissionCheckHandler` body (synchronous queries such as `navigator.permissions`). */
-  handleCheck(contents: WebContents | null, permission: string, origin: string): boolean {
+  handleCheck(
+    contents: WebContents | null,
+    permission: string,
+    origin: string,
+    opts: { mediaType?: string; store?: PermissionStore } = {},
+  ): boolean {
     if (ALWAYS_ALLOWED.has(permission)) return true;
     const tab = this.tabs.tabForWebContents(contents);
     if (!tab || tab.actor === 'agent' || !PROMPTED.has(permission)) return false;
-    return this.store.get(originOf(origin) || origin, permission) === true;
+    const keys = decisionKeys(permission, opts.mediaType ? [opts.mediaType] : []);
+    return recall(opts.store ?? this.store, originOf(origin) || origin, keys) === true;
   }
 
   respond(requestId: string, allow: boolean, remember: boolean): boolean {
@@ -99,7 +121,11 @@ export class PermissionBroker {
     if (!entry) return false;
     this.pending.delete(requestId);
     clearTimeout(entry.timer);
-    if (remember) this.store.set(entry.request.origin, entry.request.permission, allow);
+    if (remember) {
+      for (const key of decisionKeys(entry.request.permission, entry.request.mediaTypes)) {
+        entry.store.set(entry.request.origin, key, allow);
+      }
+    }
     entry.callback(allow);
     this.onActivityChange?.(entry.request.tabId);
     return true;

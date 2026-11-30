@@ -226,8 +226,8 @@ export class WebGl2FramePainter implements FramePainter {
     }
   }
 
-  private readonly lost = (event: Event): void => {
-    event.preventDefault();
+  private readonly lost = (): void => {
+    // No preventDefault: the view swaps in a new canvas instead of waiting for a restore.
     this.disposed = true;
     if (this.drawRafId) {
       cancelAnimationFrame(this.drawRafId);
@@ -279,11 +279,18 @@ export class WebGl2FramePainter implements FramePainter {
   }
 }
 
-/** WebGL2 when available, else Canvas2D. A lost GL context degrades to Canvas2D on a new canvas. */
-export function createFramePainter(canvas: HTMLCanvasElement, onContextLost: () => void): FramePainter {
-  try {
-    return new WebGl2FramePainter(canvas, onContextLost);
-  } catch {
-    return new Canvas2dFramePainter(canvas);
+/**
+ * WebGL2 when available (and `webgl` is not false), else Canvas2D. Throws when neither works, e.g.
+ * on a canvas that already holds a (lost or half-set-up) GL context: a lost GL context degrades to
+ * Canvas2D on a new canvas, which the caller swaps in and paints with `{ webgl: false }`.
+ */
+export function createFramePainter(canvas: HTMLCanvasElement, onContextLost: () => void, opts: { webgl?: boolean } = {}): FramePainter {
+  if (opts.webgl !== false) {
+    try {
+      return new WebGl2FramePainter(canvas, onContextLost);
+    } catch {
+      // fall through to Canvas2D
+    }
   }
+  return new Canvas2dFramePainter(canvas);
 }

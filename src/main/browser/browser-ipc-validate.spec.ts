@@ -8,8 +8,8 @@ import {
   parseHistoryAction,
   parseViewport,
 } from './browser-ipc-validate';
-import { PermissionBroker } from './browser-permissions';
-import { safeDownloadName, uniqueDownloadPath } from './browser-downloads';
+import { MemoryPermissionStore, PermissionBroker } from './browser-permissions';
+import { DownloadController, safeDownloadName, uniqueDownloadPath } from './browser-downloads';
 import { fetchFaviconDataUrl } from './favicon';
 import { stripEmbedderTokens } from './user-agent';
 
@@ -91,6 +91,38 @@ describe('PermissionBroker', () => {
     expect(cb).toHaveBeenCalledWith(true);
   });
 
+  it('remembers media per device type and keeps private-profile answers apart', () => {
+    const pushed: Array<{ requestId: string }> = [];
+    const broker = new PermissionBroker({ tabForWebContents: () => ({ tabId: TAB, actor: 'user' }) }, (r) => pushed.push(r));
+    broker.handleRequest(contents('https://a.example/'), 'media', vi.fn(), { mediaTypes: ['audio'] });
+    broker.respond(pushed[0]!.requestId, true, true);
+    // Allowing the mic must not silently grant the camera (or mic + camera).
+    const camera = vi.fn();
+    broker.handleRequest(contents('https://a.example/'), 'media', camera, { mediaTypes: ['video'] });
+    expect(camera).not.toHaveBeenCalled();
+    expect(pushed).toHaveLength(2);
+    const both = vi.fn();
+    broker.handleRequest(contents('https://a.example/'), 'media', both, { mediaTypes: ['audio', 'video'] });
+    expect(both).not.toHaveBeenCalled();
+    const mic = vi.fn();
+    broker.handleRequest(contents('https://a.example/'), 'media', mic, { mediaTypes: ['audio'] });
+    expect(mic).toHaveBeenCalledWith(true);
+    expect(broker.handleCheck(contents('https://a.example/'), 'media', 'https://a.example', { mediaType: 'audio' })).toBe(true);
+    expect(broker.handleCheck(contents('https://a.example/'), 'media', 'https://a.example', { mediaType: 'video' })).toBe(false);
+
+    // A private profile has its own store: the normal profile's answer does not carry over.
+    const privateStore = new MemoryPermissionStore();
+    const privateMic = vi.fn();
+    broker.handleRequest(contents('https://a.example/'), 'media', privateMic, { mediaTypes: ['audio'] }, privateStore);
+    expect(privateMic).not.toHaveBeenCalled();
+    broker.respond(pushed[pushed.length - 1]!.requestId, false, true);
+    expect(privateMic).toHaveBeenCalledWith(false);
+    expect(privateStore.get('https://a.example', 'media:audio')).toBe(false);
+    const normalMic = vi.fn();
+    broker.handleRequest(contents('https://a.example/'), 'media', normalMic, { mediaTypes: ['audio'] });
+    expect(normalMic).toHaveBeenCalledWith(true);
+  });
+
   it('denies open prompts when the tab closes', () => {
     const broker = new PermissionBroker({ tabForWebContents: () => ({ tabId: TAB, actor: 'user' }) }, vi.fn());
     const cb = vi.fn();
@@ -109,6 +141,36 @@ describe('download names', () => {
     const taken = new Set(['/d/report.pdf', '/d/report (1).pdf'].map((p) => p.replace(/\//g, path.sep)));
     const result = uniqueDownloadPath('/d', 'report.pdf', (p) => taken.has(p));
     expect(result.endsWith('report (2).pdf')).toBe(true);
+  });
+});
+
+describe('DownloadController', () => {
+  it('gives concurrent same-name downloads distinct save paths until one is done', () => {
+    const controller = new DownloadController({ tabForWebContents: () => ({ tabId: TAB, actor: 'user' }) }, vi.fn(), vi.fn());
+    const fakeItem = () => {
+      const handlers = new Map<string, (...args: unknown[]) => void>();
+      return {
+        savePath: '',
+        getFilename: () => 'report.pdf',
+        setSavePath(p: string) { this.savePath = p; },
+        getReceivedBytes: () => 0,
+        getTotalBytes: () => 0,
+        cancel: vi.fn(),
+        on: vi.fn(),
+        once: (event: string, fn: (...args: unknown[]) => void) => handlers.set(event, fn),
+        finish: () => handlers.get('done')?.({}, 'completed'),
+      };
+    };
+    const a = fakeItem();
+    const b = fakeItem();
+    controller.handle(a as never, {} as never);
+    controller.handle(b as never, {} as never);
+    expect(path.basename(a.savePath)).toBe('report.pdf');
+    expect(path.basename(b.savePath)).toBe('report (1).pdf');
+    a.finish();
+    const c = fakeItem();
+    controller.handle(c as never, {} as never);
+    expect(path.basename(c.savePath)).toBe('report.pdf');
   });
 });
 

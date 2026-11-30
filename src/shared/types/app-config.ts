@@ -1189,6 +1189,23 @@ export function persistedWorkspaceOpenTabId(tab: WorkspacePersistedOpenTab): str
   return rel ? `file:rel:${rel}` : '';
 }
 
+/**
+ * The URL a persisted browser tab reopens: the normalized URL, else (an over-long http(s) URL) its
+ * origin, else null. Renderer tab sync uses it too, so only URLs that survive a reload get saved.
+ */
+export function persistableBrowserTabUrl(raw: unknown): string | null {
+  const url = normalizeBrowserUrl(raw, { stripHash: true });
+  if (url || typeof raw !== 'string') {
+    return url;
+  }
+  try {
+    const parsed = new URL(raw.trim());
+    return parsed.username || parsed.password ? null : normalizeBrowserUrl(parsed.origin);
+  } catch {
+    return null;
+  }
+}
+
 function normalizePersistedBrowserTab(raw: unknown): { tab: WorkspacePersistedOpenTab; migrated: boolean } | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return null;
@@ -1197,7 +1214,7 @@ function normalizePersistedBrowserTab(raw: unknown): { tab: WorkspacePersistedOp
   if (!isBrowserTabUuid(o.id)) {
     return null;
   }
-  const url = normalizeBrowserUrl(o.url, { stripHash: true });
+  const url = persistableBrowserTabUrl(o.url);
   if (!url) {
     return null;
   }

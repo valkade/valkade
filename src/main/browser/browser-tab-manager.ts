@@ -24,6 +24,7 @@ import { disableGpuSharedTextureForSession, isGpuSharedTextureSupported } from '
 import { BrowserSessionRegistry } from './browser-session';
 import type { BrowserTabLookup, BrowserTabRef } from './browser-tab-lookup';
 import { BrowserTabHost, clampViewport, type BrowserTabHostDeps, type SavedNavigationHistory } from './browser-tab-host';
+import { RefTable } from './cdp/element-refs';
 import { ControlArbiter } from './input/control-arbiter';
 import { InputRouter } from './input/input-router';
 import { checkNavigationSync } from './navigation-policy';
@@ -69,6 +70,10 @@ interface TabRecord {
   lastActiveAt: number;
   idleTimer: ReturnType<typeof setTimeout> | null;
   recorder: BrowserRecorder;
+  /** Agent element refs outlive hosts so a ref from before a deload/rebuild can never alias. */
+  refs: RefTable;
+  /** A scale/GPU rebuild was deferred because an agent action was running; redo it when idle. */
+  rebuildPending: boolean;
 }
 
 export type BrowserManagerResult<T = unknown> = { ok: true; value: T } | { ok: false; error: string };
@@ -180,6 +185,7 @@ export class BrowserTabManager implements BrowserTabLookup {
     const record = this.tabs.get(tabId);
     if (record) {
       if (busy) record.lastActiveAt = this.now();
+      if (next === 0 && record.rebuildPending) this.runDeferredRebuild(record);
       this.syncHostActivity(record);
     }
   }
@@ -210,6 +216,8 @@ export class BrowserTabManager implements BrowserTabLookup {
       lastActiveAt: this.now(),
       idleTimer: null,
       recorder: NOOP_RECORDER,
+      refs: new RefTable(),
+      rebuildPending: false,
       ...(extra.openerTabId ? { openerTabId: extra.openerTabId } : {}),
       ...(extra.familyId ? { desiredFamilyId: extra.familyId } : {}),
     };
@@ -323,6 +331,7 @@ export class BrowserTabManager implements BrowserTabLookup {
       initialTitle: record.title,
       initialFaviconDataUrl: record.faviconDataUrl,
       viewport: record.viewport,
+      refs: record.refs,
       useSharedTexture,
       frameRate: () => this.deps.settings().frameRate,
       recordingFrameIntervalMs: () => this.deps.settings().recording.frameIntervalMs,
@@ -398,11 +407,13 @@ export class BrowserTabManager implements BrowserTabLookup {
 
     // Offscreen rendering fixes scaleFactor and useSharedTexture when the host is created, so a
     // display scale change or GPU/CPU viewer mismatch recreates the host while preserving history.
+    // Never mid agent action: that would silently replace the page it is acting on.
     if (record.host && !record.host.isDestroyed) {
       const scaleChanged = Math.abs(record.host.scaleFactor - wanted.scaleFactor) > 0.01;
       const gpuMismatch = record.host.renderMode === 'gpu' && !wantSharedTexture;
       if (scaleChanged || gpuMismatch) {
-        this.dropHost(record, { notifyViewer: false });
+        if (this.isAgentBusy(tabId)) record.rebuildPending = true;
+        else this.dropHost(record, { notifyViewer: false });
       }
     }
     if (!record.host) record.viewport = wanted;
@@ -568,7 +579,7 @@ export class BrowserTabManager implements BrowserTabLookup {
     if (!host || host.isDestroyed) return false;
     if (record.visible) return false;
     if (this.arbiter.state(record.tabId).mode === 'agent') return false;
-    if ((this.agentBusyCounts.get(record.tabId) ?? 0) > 0) return false;
+    if (this.isAgentBusy(record.tabId)) return false;
     if (record.recorder.active) return false;
     if (host.isAudible()) return false;
     if (this.sessions.downloads.hasActiveForTab(record.tabId)) return false;
@@ -583,7 +594,7 @@ export class BrowserTabManager implements BrowserTabLookup {
       return;
     }
     const agentDriving = this.arbiter.state(record.tabId).mode === 'agent';
-    const agentBusy = (this.agentBusyCounts.get(record.tabId) ?? 0) > 0;
+    const agentBusy = this.isAgentBusy(record.tabId);
     const active = record.visible || agentDriving || agentBusy || record.recorder.active;
     host.setBackgroundThrottling(!active);
     this.scheduleIdleUnload(record);
@@ -629,6 +640,23 @@ export class BrowserTabManager implements BrowserTabLookup {
     disableGpuSharedTextureForSession();
     const record = this.tabs.get(tabId);
     if (!record || record.host !== failingHost) return;
+    if (this.isAgentBusy(tabId)) {
+      record.rebuildPending = true;
+      return;
+    }
+    this.dropHost(record, { notifyViewer: true });
+    this.pushState(record);
+  }
+
+  private isAgentBusy(tabId: string): boolean {
+    return (this.agentBusyCounts.get(tabId) ?? 0) > 0;
+  }
+
+  /** The agent action that blocked a rebuild ended: drop the host so the viewer reattaches at its scale/mode. */
+  private runDeferredRebuild(record: TabRecord): void {
+    record.rebuildPending = false;
+    // Without a viewer, the next attachView sees the mismatch and rebuilds by itself.
+    if (!record.host || record.host.isDestroyed || record.viewEpoch === 0) return;
     this.dropHost(record, { notifyViewer: true });
     this.pushState(record);
   }
@@ -637,6 +665,7 @@ export class BrowserTabManager implements BrowserTabLookup {
   private dropHost(record: TabRecord, opts: { notifyViewer: boolean }): void {
     const host = record.host;
     this.clearIdleTimer(record);
+    record.rebuildPending = false;
     if (!host) return;
     record.url = host.currentUrl() || record.url;
     record.title = host.title() || record.title;

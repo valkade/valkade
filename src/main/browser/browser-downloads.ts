@@ -34,6 +34,8 @@ export function uniqueDownloadPath(dir: string, name: string, exists: (p: string
 
 export class DownloadController {
   private readonly paths = new Map<string, string>();
+  /** Save paths of in-progress downloads: Chromium writes a temp file until done, so the name is not on disk yet. */
+  private readonly reserved = new Set<string>();
   private readonly activeByTab = new Map<string, number>();
 
   constructor(
@@ -61,7 +63,12 @@ export class DownloadController {
       return;
     }
     const downloadId = randomUUID();
-    const savePath = uniqueDownloadPath(app.getPath('downloads'), safeDownloadName(item.getFilename()));
+    const savePath = uniqueDownloadPath(
+      app.getPath('downloads'),
+      safeDownloadName(item.getFilename()),
+      (p) => this.reserved.has(p) || existsSync(p),
+    );
+    this.reserved.add(savePath);
     item.setSavePath(savePath);
     this.paths.set(downloadId, savePath);
     if (this.paths.size > MAX_TRACKED) this.paths.delete(this.paths.keys().next().value as string);
@@ -85,6 +92,7 @@ export class DownloadController {
       emit('progressing');
     });
     item.once('done', (_event, state) => {
+      this.reserved.delete(savePath);
       const remaining = (this.activeByTab.get(tab.tabId) ?? 1) - 1;
       if (remaining > 0) this.activeByTab.set(tab.tabId, remaining);
       else this.activeByTab.delete(tab.tabId);

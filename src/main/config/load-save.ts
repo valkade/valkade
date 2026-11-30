@@ -2588,8 +2588,8 @@ export function mergeSettingsConfigSave(disk: AppConfig, client: AppConfig): App
     ...clientMigrated,
     llmProviders: keepDiskClaudeModel(disk.llmProviders, clientMigrated.llmProviders),
     workspaceTools: { ...clientMigrated.workspaceTools, screenshotRetention },
-    // Settings has no browser section yet; a client that omits it must not reset the disk value.
-    browser: normalizeBrowserSettings(client.browser ?? disk.browser),
+    // Settings has no browser section yet; its stale copy must never reset the disk value.
+    browser: normalizeBrowserSettings(disk.browser),
     // Tutorial transitions have their own revision-checked IPC; a stale Settings draft
     // must never resurrect dismissed phases or move the committed cursor backwards.
     tutorial: isTutorialProgressSupported(disk.tutorial) ? normalizeTutorialProgress(disk.tutorial) : disk.tutorial,

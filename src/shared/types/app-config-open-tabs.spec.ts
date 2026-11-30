@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   normalizeWorkspaceOpenTabsByWorkspaceId,
   normalizeWorkspaceOpenTabsState,
+  persistableBrowserTabUrl,
   persistedWorkspaceOpenTabId,
   pruneRemovedWorkspaceClientState,
   retainRendererWorkspaceOpenTabs,
@@ -306,6 +307,27 @@ describe('browser tabs in persisted open tabs', () => {
     const { state, migrated } = normalizeWorkspaceOpenTabsState({ tabs: [tab], activeTabId: null });
     expect(state).toBeNull();
     expect(migrated).toBe(true);
+  });
+
+  it('keeps a tab whose saved http(s) URL is too long, reopening its origin', () => {
+    const long = `https://example.com/search?q=${'x'.repeat(2100)}`;
+    const { state, migrated } = normalizeWorkspaceOpenTabsState({
+      tabs: [{ browser: { id, url: long, title: 'Results' } }],
+      activeTabId: `browser:${id}`,
+    });
+    expect(migrated).toBe(true);
+    expect(state?.tabs).toEqual([{ browser: { id, url: 'https://example.com/', title: 'Results' } }]);
+    expect(state?.activeTabId).toBe(`browser:${id}`);
+  });
+
+  it('persistableBrowserTabUrl only returns URLs that survive a reload', () => {
+    expect(persistableBrowserTabUrl('https://example.com/a#b')).toBe('https://example.com/a');
+    expect(persistableBrowserTabUrl('about:blank')).toBe('about:blank');
+    expect(persistableBrowserTabUrl(`http://localhost:4200/${'y'.repeat(2100)}`)).toBe('http://localhost:4200/');
+    expect(persistableBrowserTabUrl('chrome-error://chromewebdata/')).toBeNull();
+    expect(persistableBrowserTabUrl('data:text/html,hi')).toBeNull();
+    expect(persistableBrowserTabUrl(`https://user:pw@example.com/${'z'.repeat(2100)}`)).toBeNull();
+    expect(persistableBrowserTabUrl(42)).toBeNull();
   });
 
   it('drops the layout when it references a dropped browser tab', () => {
