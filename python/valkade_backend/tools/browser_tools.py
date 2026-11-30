@@ -24,9 +24,15 @@ from langchain_core.tools import tool
 from valkade_backend.config import env_valkade
 from valkade_backend.session.state import current_session_id, get_session, mutation_tools_blocked_reason, runtime_config
 from valkade_backend.tools.tool_conventions import describe, tool_output_cap
+from valkade_backend.tools.workspace_image import (
+    VisionImagePayload,
+    _server_reports_no_vision,
+    vision_payload_from_data_url,
+)
 
 BROWSER_TABS_NAME = 'browser_tabs'
 BROWSER_SNAPSHOT_NAME = 'browser_snapshot'
+BROWSER_SCREENSHOT_NAME = 'browser_screenshot'
 BROWSER_WAIT_NAME = 'browser_wait'
 BROWSER_NAVIGATE_NAME = 'browser_navigate'
 BROWSER_CLICK_NAME = 'browser_click'
@@ -52,11 +58,14 @@ BROWSER_READ_TOOL_NAMES: frozenset[str] = frozenset(
     {
         BROWSER_TABS_NAME,
         BROWSER_SNAPSHOT_NAME,
+        BROWSER_SCREENSHOT_NAME,
         BROWSER_WAIT_NAME,
     }
 )
 
-_OPS = frozenset({'tabs', 'snapshot', 'wait', 'navigate', 'click', 'hover', 'type', 'scroll', 'key', 'history'})
+_OPS = frozenset(
+    {'tabs', 'snapshot', 'screenshot', 'wait', 'navigate', 'click', 'hover', 'type', 'scroll', 'key', 'history'}
+)
 _MOUSE_BUTTONS = frozenset({'left', 'right', 'middle'})
 _SCROLL_DIRECTIONS = frozenset({'down', 'up', 'left', 'right'})
 _HISTORY_ACTIONS = frozenset({'back', 'forward', 'reload'})
@@ -122,6 +131,13 @@ _TAB_ID_RE = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-
 _REF_RE = re.compile(r'e[0-9]{1,7}')
 _CONTROLS_RE = re.compile(r'[\x00-\x1f\x7f-\x9f]')
 _MAX_RESPONSE_BYTES = 256 * 1024
+_MAX_SCREENSHOT_RESPONSE_BYTES = 4 * 1024 * 1024
+_SCREENSHOT_ASSET_URL_RE = re.compile(r'nemo-asset://capture/[0-9a-f]{32}\.png')
+_SCREENSHOT_MIME_TYPES = frozenset({'image/jpeg', 'image/png'})
+_SCREENSHOT_MAX_DIM = 8192
+_SCREENSHOT_FOCUS_MAX = 300
+_SCREENSHOT_ALT_MAX = 80
+_SCREENSHOT_ALT_UNSAFE_RE = re.compile(r'[\[\]\\]')
 _NAVIGATE_TIMEOUT_SEC = 45.0
 _ACTION_TIMEOUT_SEC = 20.0
 _SNAPSHOT_MAX_CHARS = 20_000
@@ -145,6 +161,7 @@ __all__ = [
     'BROWSER_ACTION_TOOLS',
     'BROWSER_READ_TOOL_NAMES',
     'BROWSER_READ_TOOLS',
+    'BROWSER_SCREENSHOT_NAME',
     'browser_url_error',
     'browser_click_tool',
     'browser_history_tool',
@@ -152,11 +169,13 @@ __all__ = [
     'browser_navigate_tool',
     'browser_presentation',
     'browser_press_key_tool',
+    'browser_screenshot_tool',
     'browser_scroll_tool',
     'browser_snapshot_tool',
     'browser_tabs_tool',
     'browser_type_tool',
     'browser_wait_tool',
+    'capture_browser_screenshot',
 ]
 
 
@@ -169,7 +188,7 @@ def _reserved_ports() -> set[int]:
         raw = env_valkade(name)
         if raw.isdigit():
             ports.add(int(raw))
-    for name in ('BROWSER_URL', 'SCREENSHOT_URL'):
+    for name in ('BROWSER_URL',):
         match = re.fullmatch(r'http://127\.0\.0\.1:([0-9]{1,5})/[a-z]+', env_valkade(name, strip=False))
         if match:
             ports.add(int(match.group(1)))
@@ -346,7 +365,13 @@ def _failure(payload: Any, token: str, status: int | None) -> str:
     return f'Tool error: browser broker{suffix}: {code or "request failed"}.'
 
 
-def _broker_call(op: str, body: dict[str, Any], timeout: float) -> tuple[dict[str, Any] | None, str | None]:
+def _broker_call(
+    op: str,
+    body: dict[str, Any],
+    timeout: float,
+    *,
+    max_response_bytes: int = _MAX_RESPONSE_BYTES,
+) -> tuple[dict[str, Any] | None, str | None]:
     """POST one broker op; returns ``(payload, None)`` or ``(None, model-facing error)``."""
 
     if op not in _OPS:
@@ -367,16 +392,16 @@ def _broker_call(op: str, body: dict[str, Any], timeout: float) -> tuple[dict[st
     try:
         try:
             with opener.open(request, timeout=timeout) as response:
-                raw = response.read(_MAX_RESPONSE_BYTES + 1)
+                raw = response.read(max_response_bytes + 1)
         except urllib.error.HTTPError as exc:
             status = exc.code
             with exc:
-                raw = exc.read(_MAX_RESPONSE_BYTES + 1)
+                raw = exc.read(max_response_bytes + 1)
     except TimeoutError:
         return None, 'Tool error: the browser did not answer in time.'
     except (OSError, ValueError):
         return None, 'Tool error: the browser broker request failed.'
-    if len(raw) > _MAX_RESPONSE_BYTES:
+    if len(raw) > max_response_bytes:
         return None, 'Tool error: the browser result was too large.'
     try:
         payload = json.loads(raw.decode('utf-8'))
@@ -569,6 +594,115 @@ async def browser_snapshot_tool(tab_id: Annotated[str, _TAB_ID_HINT] = '') -> st
     header = f'Tab {tab} · {url or "about:blank"} · {_clean(payload.get("title"), 120) or "(untitled)"}'
     body_text = tool_output_cap(text.replace(_UNTRUSTED_CLOSE, ''), _SNAPSHOT_MAX_CHARS)
     return f'{header}\n{_UNTRUSTED_OPEN}\n{body_text or "(empty page)"}\n{_UNTRUSTED_CLOSE}'
+
+
+async def capture_browser_screenshot(
+    *,
+    tab_id: str = '',
+    full_page: bool = False,
+    focus: str = '',
+    assume_vision: bool = False,
+) -> tuple[str, VisionImagePayload | None]:
+    """Capture a screenshot of a live integrated browser tab and prepare its vision payload."""
+
+    if not isinstance(full_page, bool):
+        return 'Tool error: `full_page` must be a boolean.', None
+    clean_focus = _clean(focus, _SCREENSHOT_FOCUS_MAX) if focus else ''
+    gated = _gate(BROWSER_SCREENSHOT_NAME, {'tab_id': tab_id, 'full_page': full_page, 'focus': clean_focus})
+    if gated:
+        return gated, None
+    sid = (current_session_id.get() or '').strip()
+    tab, error = _resolve_tab(sid, tab_id)
+    if error:
+        return error, None
+    body: dict[str, Any] = {'full_page': full_page}
+    if tab:
+        body['tab_id'] = tab
+    payload, error = await asyncio.to_thread(
+        _broker_call,
+        'screenshot',
+        body,
+        _ACTION_TIMEOUT_SEC,
+        max_response_bytes=_MAX_SCREENSHOT_RESPONSE_BYTES,
+    )
+    if error or payload is None:
+        return error or 'Tool error: browser unavailable.', None
+    tab = _tab_id(payload.get('tab_id')) or tab
+    url = _display_url(payload.get('url'))
+    title = _clean(payload.get('title'), 120) or '(untitled)'
+    _remember(sid, tab, url=url)
+
+    asset_url = payload.get('image_url')
+    if not isinstance(asset_url, str) or not _SCREENSHOT_ASSET_URL_RE.fullmatch(asset_url):
+        return 'Tool error: browser broker returned an invalid screenshot asset URL.', None
+    width, height = payload.get('width'), payload.get('height')
+    if (
+        not isinstance(width, int)
+        or isinstance(width, bool)
+        or not 1 <= width <= _SCREENSHOT_MAX_DIM
+        or not isinstance(height, int)
+        or isinstance(height, bool)
+        or not 1 <= height <= _SCREENSHOT_MAX_DIM
+    ):
+        return 'Tool error: browser broker returned invalid screenshot dimensions.', None
+    mime_type = payload.get('mime_type')
+    data_b64 = payload.get('data_base64')
+    if (
+        not isinstance(mime_type, str)
+        or mime_type not in _SCREENSHOT_MIME_TYPES
+        or not isinstance(data_b64, str)
+        or not data_b64
+    ):
+        return 'Tool error: browser broker returned invalid screenshot image data.', None
+
+    vision_payload: VisionImagePayload | None = None
+    vision_note: str
+    if not assume_vision and _server_reports_no_vision():
+        vision_note = (
+            'Note: the running model does not report vision support, so pixels were not attached. '
+            'It is not shown to the user unless you embed the Markdown image above in your reply.'
+        )
+    else:
+        vision_payload = vision_payload_from_data_url(
+            f'data:{mime_type};base64,{data_b64}',
+            relative_path=url or f'browser-tab-{tab}',
+            focus=clean_focus,
+        )
+        if vision_payload is None:
+            return 'Tool error: browser screenshot image could not be decoded.', None
+        vision_note = (
+            'The screenshot is attached for visual inspection. '
+            'It is not shown to the user unless you embed the Markdown image above in your reply.'
+        )
+
+    scope = 'full page' if payload.get('full_page') is True else 'viewport'
+    # The alt text is the image's caption in chat; a page title must not break the Markdown.
+    alt = _SCREENSHOT_ALT_UNSAFE_RE.sub('', title)[:_SCREENSHOT_ALT_MAX].strip() if title != '(untitled)' else ''
+    summary = (
+        f'Browser screenshot captured ({width} × {height}, {scope}) · Tab {tab} · {url or "about:blank"} — {title}\n\n'
+        f'![{f"Screenshot: {alt}" if alt else "Browser screenshot"}]({asset_url})\n\n'
+        f'{vision_note} You may reword its alt text (shown as the caption). Put several screenshot images on '
+        'consecutive lines, with no text between them, to show them side by side in a grid.'
+    )
+    return summary, vision_payload
+
+
+@tool(
+    BROWSER_SCREENSHOT_NAME,
+    response_format='content_and_artifact',
+    description=describe(
+        'Capture a visual screenshot of a live integrated browser tab.',
+        when='inspecting visual layout, charts, images, canvases, or showing the live page in your reply.',
+        not_='a replacement for browser_snapshot refs (use browser_snapshot to get refs before clicking/typing).',
+        shape='optional tab_id (default: your current tab), full_page (default false, capped at 4096px tall), focus (optional visual hint).',
+    ),
+)
+async def browser_screenshot_tool(
+    tab_id: Annotated[str, _TAB_ID_HINT] = '',
+    full_page: Annotated[bool, 'capture the full scrollable page (capped at 4096px tall) instead of just the visible viewport'] = False,
+    focus: Annotated[str, 'optional short visual focus hint (what to check in the screenshot)'] = '',
+) -> tuple[str, VisionImagePayload | None]:
+    return await capture_browser_screenshot(tab_id=tab_id, full_page=full_page, focus=focus)
 
 
 @tool(
@@ -940,7 +1074,12 @@ async def browser_type_tool(
     return f'Typed {len(value)} characters into {what}{enter}; now at {final or "about:blank"}.'
 
 
-BROWSER_READ_TOOLS: list[Any] = [browser_tabs_tool, browser_snapshot_tool, browser_wait_tool]
+BROWSER_READ_TOOLS: list[Any] = [
+    browser_tabs_tool,
+    browser_snapshot_tool,
+    browser_screenshot_tool,
+    browser_wait_tool,
+]
 BROWSER_ACTION_TOOLS: list[Any] = [
     browser_navigate_tool,
     browser_click_tool,

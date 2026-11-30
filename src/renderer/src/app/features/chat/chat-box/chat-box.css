@@ -299,6 +299,13 @@ app-chat-box .assistant-md .capture-image-placeholder {
   overflow-wrap: anywhere;
 }
 
+/* Inside a screenshot figure the figure already draws the frame. */
+app-chat-box .assistant-md .md-image > .capture-image-placeholder {
+  margin: 0;
+  border: none;
+  border-radius: 0;
+}
+
 app-chat-box .assistant-md .capture-image-placeholder__heading {
   color: var(--t-secondary);
   font-weight: 600;

@@ -176,6 +176,17 @@ export interface BrowserNotice {
   message: string;
 }
 
+export interface BrowserAgentPointerEvent {
+  tabId: string;
+  /** Exact rounded page DIP (CSS px) coordinate sent to Chromium. */
+  x: number;
+  y: number;
+  /** True while an agent mouse button is currently held down. */
+  pressed: boolean;
+  /** Monotonic per-tab counter incremented on each agent mouse-down. */
+  clickSeq: number;
+}
+
 export interface BrowserTabOpenedEvent {
   tab: BrowserTabState;
   openerTabId?: string;

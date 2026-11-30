@@ -239,17 +239,111 @@ app-browser-view .browser-agent-frame {
   pointer-events: none;
 }
 
-app-browser-view .browser-agent-pointer {
+app-browser-view .browser-agent-ripple {
   position: absolute;
+  left: 0;
+  top: 0;
   z-index: 2;
-  width: 14px;
-  height: 14px;
-  margin: -7px 0 0 -7px;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+  will-change: transform;
+}
+
+app-browser-view .browser-agent-ripple::after {
+  content: '';
+  position: absolute;
+  left: -15px;
+  top: -15px;
+  width: 30px;
+  height: 30px;
   border-radius: 50%;
   border: 2px solid var(--t-primary);
-  background: color-mix(in srgb, var(--t-primary) 35%, transparent);
+  background: color-mix(in srgb, var(--t-primary) 22%, transparent);
+  animation: browser-agent-ripple 0.38s cubic-bezier(0.2, 0.8, 0.3, 1) forwards;
+}
+
+@keyframes browser-agent-ripple {
+  0% {
+    transform: scale(0.25);
+    opacity: 0.9;
+  }
+  100% {
+    transform: scale(1.25);
+    opacity: 0;
+  }
+}
+
+/* Pixel-exact simulated cursor: positioned via transform with zero transition lag so the hotspot
+   at (0, 0) stays locked to the exact page DIP coordinate sent to Chromium. */
+app-browser-view .browser-agent-pointer {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 3;
+  width: 0;
+  height: 0;
   pointer-events: none;
-  transition: left 0.12s ease-out, top 0.12s ease-out;
+  will-change: transform;
+}
+
+app-browser-view .browser-agent-pointer__svg {
+  position: absolute;
+  display: block;
+  overflow: visible;
+  filter: drop-shadow(0 1.5px 2.5px rgb(0 0 0 / 0.45));
+  transition: transform 0.05s ease-out;
+}
+
+app-browser-view .browser-agent-pointer__svg--arrow {
+  left: -1px;
+  top: -1px;
+  transform-origin: 1px 1px;
+}
+
+app-browser-view .browser-agent-pointer__svg--hand {
+  left: -7.5px;
+  top: -1.5px;
+  transform-origin: 7.5px 1.5px;
+}
+
+app-browser-view .browser-agent-pointer__svg--text {
+  left: -7px;
+  top: -10px;
+  transform-origin: 7px 10px;
+}
+
+app-browser-view .browser-agent-pointer__body {
+  fill: var(--t-primary);
+  stroke: #ffffff;
+}
+
+app-browser-view .browser-agent-pointer__ibeam-halo {
+  stroke: #ffffff;
+}
+
+app-browser-view .browser-agent-pointer__ibeam {
+  stroke: var(--t-primary);
+}
+
+app-browser-view .browser-agent-pointer.is-pressed .browser-agent-pointer__svg {
+  transform: scale(0.88);
+}
+
+app-browser-view .browser-agent-pointer__tag {
+  position: absolute;
+  left: 14px;
+  top: 16px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--t-primary);
+  color: #ffffff;
+  font-size: 0.65rem;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.35);
 }
 
 app-browser-view .browser-overlay {

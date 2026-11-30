@@ -41,6 +41,8 @@ import { PortFrameSource, SnapshotPollFrameSource, type FrameGeometry, type Fram
 const VIEWPORT_THROTTLE_MS = 50;
 /** Animation frames to wait for a just-shown panel to get a real size before attaching. */
 const SIZE_WAIT_FRAMES = 30;
+const AGENT_RIPPLE_TTL_MS = 420;
+const MAX_AGENT_RIPPLES = 4;
 const PERMISSION_LABELS: Record<BrowserPermissionKind, string> = {
   media: 'your camera or microphone',
   geolocation: 'your location',
@@ -103,6 +105,14 @@ export class BrowserViewComponent {
     const id = this.tabId();
     return id && this.agentDriving() ? this.store.agentPointers().get(id) ?? null : null;
   });
+  protected readonly agentCursorKind = computed<'default' | 'pointer' | 'text'>(() => {
+    const id = this.tabId();
+    const mapped = cssCursor(id ? this.store.cursors().get(id) : undefined);
+    if (mapped === 'pointer') return 'pointer';
+    if (mapped === 'text') return 'text';
+    return 'default';
+  });
+  protected readonly agentRipples = signal<readonly { id: number; x: number; y: number }[]>([]);
   protected readonly permission = computed(() => {
     const id = this.tabId();
     return this.store.permissionRequests().find((r) => r.tabId === id) ?? null;
@@ -203,6 +213,9 @@ export class BrowserViewComponent {
   private composing = false;
   private geometry: FrameGeometry | null = null;
   private dprQuery: MediaQueryList | null = null;
+  private rippleSeq = 0;
+  private lastRippleKey: { tabId: string; clickSeq: number } | null = null;
+  private readonly rippleTimers = new Set<ReturnType<typeof setTimeout>>();
 
   private readonly onDocumentVisibility = (): void => {
     this.documentHidden.set(document.visibilityState === 'hidden');
@@ -233,6 +246,11 @@ export class BrowserViewComponent {
       }
     });
     effect(() => {
+      const id = this.tabId();
+      const pointer = this.agentPointer();
+      untracked(() => this.syncAgentRipple(id, pointer));
+    });
+    effect(() => {
       const editing = this.addressEditing();
       const text = this.addressText();
       const el = this.addressRef()?.nativeElement;
@@ -247,6 +265,7 @@ export class BrowserViewComponent {
       this.disconnect();
       if (this.viewportTimer) clearTimeout(this.viewportTimer);
       if (this.moveFrame) cancelAnimationFrame(this.moveFrame);
+      this.clearAgentRipples();
       this.dprQuery?.removeEventListener('change', this.onDprChange);
       document.removeEventListener('visibilitychange', this.onDocumentVisibility);
       this.painter?.dispose();
@@ -261,6 +280,43 @@ export class BrowserViewComponent {
       el?.focus();
       el?.select();
     });
+  }
+
+  private syncAgentRipple(tabId: string | null, pointer: { x: number; y: number; clickSeq: number; at: number } | null): void {
+    if (!tabId || !pointer) {
+      if (this.lastRippleKey && this.lastRippleKey.tabId !== tabId) {
+        this.lastRippleKey = null;
+        this.clearAgentRipples();
+      }
+      return;
+    }
+    if (!this.lastRippleKey || this.lastRippleKey.tabId !== tabId) {
+      this.lastRippleKey = { tabId, clickSeq: pointer.clickSeq };
+      if (pointer.clickSeq > 0 && Date.now() - pointer.at < 250) {
+        this.spawnAgentRipple(pointer.x, pointer.y);
+      }
+      return;
+    }
+    if (pointer.clickSeq > this.lastRippleKey.clickSeq) {
+      this.lastRippleKey = { tabId, clickSeq: pointer.clickSeq };
+      this.spawnAgentRipple(pointer.x, pointer.y);
+    }
+  }
+
+  private spawnAgentRipple(x: number, y: number): void {
+    const id = ++this.rippleSeq;
+    this.agentRipples.update((list) => [...list, { id, x, y }].slice(-MAX_AGENT_RIPPLES));
+    const timer = setTimeout(() => {
+      this.rippleTimers.delete(timer);
+      this.agentRipples.update((list) => list.filter((r) => r.id !== id));
+    }, AGENT_RIPPLE_TTL_MS);
+    this.rippleTimers.add(timer);
+  }
+
+  private clearAgentRipples(): void {
+    for (const timer of this.rippleTimers) clearTimeout(timer);
+    this.rippleTimers.clear();
+    if (this.agentRipples().length > 0) this.agentRipples.set([]);
   }
 
   // ---- toolbar ------------------------------------------------------------------------------

@@ -3,11 +3,14 @@
  * the agent controller the loopback broker calls.
  */
 import * as path from 'node:path';
-import { app, clipboard } from 'electron';
+import { app, clipboard, nativeImage } from 'electron';
 import { normalizeBrowserSettings, type BrowserSettings } from '../../shared/browser/browser-settings';
 import { loadConfigSync } from '../config/load-save';
+import { broadcastToAppWindows } from '../ipc/handlers/theme-broadcast';
 import { mainState } from '../state';
+import { saveCaptureAsset } from '../web/screenshot-assets';
 import { BrowserAgentController } from './agent/browser-agent-controller';
+import { BrowserAgentError } from './browser-errors';
 import { disableGpuSharedTextureForSession } from './browser-host-window';
 import { BrowserTabManager } from './browser-tab-manager';
 import { JsonlRecorderFactory } from './recording/jsonl-recorder';
@@ -80,8 +83,41 @@ export function getBrowserTabManager(): BrowserTabManager {
   return manager;
 }
 
+const VISION_MAX_EDGE_PX = 1568;
+const VISION_JPEG_QUALITY = 82;
+
+function encodeBrowserScreenshotForVision(png: Buffer): { mimeType: 'image/jpeg' | 'image/png'; dataBase64: string } {
+  const image = nativeImage.createFromBuffer(png);
+  if (image.isEmpty()) {
+    throw new BrowserAgentError('CDP_ERROR', 'Browser screenshot could not be decoded.');
+  }
+  const size = image.getSize();
+  const longest = Math.max(size.width, size.height);
+  const resized =
+    longest > VISION_MAX_EDGE_PX
+      ? size.width >= size.height
+        ? image.resize({ width: VISION_MAX_EDGE_PX, quality: 'good' })
+        : image.resize({ height: VISION_MAX_EDGE_PX, quality: 'good' })
+      : image;
+  const jpeg = resized.toJPEG(VISION_JPEG_QUALITY);
+  if (jpeg.length > 0 && jpeg.length < png.length) {
+    return { mimeType: 'image/jpeg', dataBase64: jpeg.toString('base64') };
+  }
+  const outPng = resized === image ? png : resized.toPNG();
+  return { mimeType: 'image/png', dataBase64: outPng.toString('base64') };
+}
+
 export function getBrowserAgentController(): BrowserAgentController {
-  if (!agent) agent = new BrowserAgentController(getBrowserTabManager(), () => browserSettings().agentViewport);
+  if (!agent) {
+    agent = new BrowserAgentController(getBrowserTabManager(), () => browserSettings().agentViewport, {
+      saveAsset: async (png) => {
+        const url = await saveCaptureAsset(png);
+        broadcastToAppWindows('screenshot-assets-changed', undefined);
+        return url;
+      },
+      encodeForVision: encodeBrowserScreenshotForVision,
+    });
+  }
   return agent;
 }
 

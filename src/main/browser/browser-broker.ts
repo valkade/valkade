@@ -38,6 +38,7 @@ import {
 export const BROWSER_BROKER_OPS = [
   'tabs',
   'snapshot',
+  'screenshot',
   'wait',
   'navigate',
   'click',
@@ -52,6 +53,7 @@ export type BrowserBrokerOp = (typeof BROWSER_BROKER_OPS)[number];
 const BODY_LIMITS: Record<BrowserBrokerOp, number> = {
   tabs: 2048,
   snapshot: 2048,
+  screenshot: 2048,
   wait: 2048,
   navigate: 4096,
   click: 2048,
@@ -64,6 +66,7 @@ const BODY_LIMITS: Record<BrowserBrokerOp, number> = {
 const RESPONSE_LIMITS: Record<BrowserBrokerOp, number> = {
   tabs: 16_384,
   snapshot: 262_144,
+  screenshot: 4 * 1024 * 1024,
   wait: 16_384,
   navigate: 16_384,
   click: 16_384,
@@ -190,6 +193,27 @@ async function run(op: BrowserBrokerOp, sessionId: string, body: Record<string, 
       return {
         tab_id: snap.tabId, url: snap.url, title: snap.title, text: snap.text, refs: snap.refs,
         ref_count: snap.refCount, truncated: snap.truncated, generation: snap.generation,
+      };
+    }
+    case 'screenshot': {
+      const rawFullPage = body['full_page'];
+      if (rawFullPage !== undefined && typeof rawFullPage !== 'boolean') {
+        throw new BadRequest('full_page must be a boolean.');
+      }
+      const shot = await agent.screenshot(sessionId, {
+        ...tab,
+        ...(rawFullPage === true ? { fullPage: true } : {}),
+      });
+      return {
+        tab_id: shot.tabId,
+        url: shot.url,
+        title: shot.title,
+        width: shot.width,
+        height: shot.height,
+        full_page: shot.fullPage,
+        image_url: shot.imageUrl,
+        mime_type: shot.mimeType,
+        data_base64: shot.dataBase64,
       };
     }
     case 'wait': {

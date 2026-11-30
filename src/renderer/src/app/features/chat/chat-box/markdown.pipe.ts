@@ -4,6 +4,7 @@ import { DomSanitizer } from '@angular/platform-browser';
 import { Marked } from 'marked';
 import hljs from 'highlight.js';
 import { diagramLanguage, diagramPlaceholderHtml, isClosedFence } from '../../../core/markdown-diagrams';
+import { groupMarkdownImages, isCaptureImageUrl } from '../../../core/markdown-images';
 import { normalizeLooseAtxHeadings } from './markdown-normalize';
 
 const RUNNABLE_LANGS = ['batch', 'bash', 'powershell', 'ps1', 'bat', 'cmd', 'sh', 'shell'];
@@ -58,10 +59,7 @@ const customRenderer = {
 const markedInstance = new Marked();
 markedInstance.use({ renderer: customRenderer });
 
-/** Only broker-generated capture PNGs may load in assistant markdown (no paths or query strings). */
-const CAPTURE_IMAGE_URL = /^nemo-asset:\/\/capture\/[a-f0-9]{32}\.png$/;
-
-function filterMarkdownImages(html: string, document: Document): string {
+function filterMarkdownImages(html: string, document: Document, group = false): string {
   // A template is inert: parsing must not fetch an unapproved image before we can reject it.
   const template = document.createElement('template');
   template.innerHTML = html;
@@ -70,9 +68,7 @@ function filterMarkdownImages(html: string, document: Document): string {
     element.removeAttribute('poster');
   }
   for (const image of template.content.querySelectorAll('img')) {
-    const src = image.getAttribute('src') ?? '';
-    // Comparing the whole match also rejects the trailing newline JavaScript's `$` accepts.
-    if (CAPTURE_IMAGE_URL.exec(src)?.[0] !== src) {
+    if (!isCaptureImageUrl(image.getAttribute('src') ?? '')) {
       image.replaceWith(document.createTextNode(image.getAttribute('alt') ?? ''));
       continue;
     }
@@ -83,6 +79,8 @@ function filterMarkdownImages(html: string, document: Document): string {
       }
     }
   }
+  // Only images that survived both filter passes are laid out into figures and grids.
+  if (group) groupMarkdownImages(template.content, document);
   return template.innerHTML;
 }
 
@@ -105,6 +103,6 @@ export class MarkdownPipe implements PipeTransform {
     const sanitized = this.sanitizer.sanitize(SecurityContext.HTML, filtered) ?? '';
     // Check again after stripped wrappers/namespace changes. This stays an ordinary string,
     // so Angular's [innerHTML] sanitizer remains enabled as well.
-    return filterMarkdownImages(sanitized, this.document);
+    return filterMarkdownImages(sanitized, this.document, true);
   }
 }

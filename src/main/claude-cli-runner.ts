@@ -196,7 +196,6 @@ export function buildValkadeMcpConfig(opts: {
   effort?: string;
   applyMode: boolean;
   autoApplyMode?: boolean;
-  allowWebAccess: boolean;
   allowBrowserControl?: boolean;
   /** Main Plan-mode turn: `applyMode` only takes effect once the user approves the plan. */
   planMode?: boolean;
@@ -211,7 +210,6 @@ export function buildValkadeMcpConfig(opts: {
     Authorization: `Bearer ${opts.token}`,
     'X-Valkade-Session-Id': opts.sessionId,
     'X-Valkade-Apply-Mode': opts.applyMode ? '1' : '0',
-    'X-Valkade-Allow-Web': opts.allowWebAccess ? '1' : '0',
   };
   if (opts.workspaceRoot?.trim()) {
     headers['X-Valkade-Workspace-Root'] = opts.workspaceRoot.trim();
@@ -277,7 +275,6 @@ async function writeTurnMcpConfigFile(opts: {
   effort?: string;
   applyMode: boolean;
   autoApplyMode?: boolean;
-  allowWebAccess: boolean;
   allowBrowserControl?: boolean;
   planMode?: boolean;
   subagentTools?: boolean;
@@ -302,7 +299,6 @@ async function writeTurnMcpConfigFile(opts: {
     effort: opts.effort,
     applyMode: opts.applyMode,
     autoApplyMode: opts.autoApplyMode,
-    allowWebAccess: opts.allowWebAccess,
     allowBrowserControl: opts.allowBrowserControl,
     planMode: opts.planMode,
     subagentTools: opts.subagentTools,
@@ -684,9 +680,6 @@ export function buildClaudeCliArgs(opts: {
   if (!opts.allowWebAccess || !groupAllowed('web')) {
     disallowed.add('WebSearch');
     disallowed.add('WebFetch');
-    if (bridgeActive) {
-      disallowed.add('mcp__valkade__screenshot_webpage');
-    }
   }
 
   if (isSubagent) {
@@ -831,12 +824,9 @@ export function buildClaudeCliArgs(opts: {
         );
       }
     }
-    if (opts.allowWebAccess && groupAllowed('web')) {
-      bridgeLines.push('- Use `screenshot_webpage` to capture a public HTTP(S) webpage screenshot.');
-    }
     if (browserBridge) {
       bridgeLines.push(
-        "- Use `browser_tabs`, `browser_snapshot`, and `browser_wait` to read ValkAde's integrated browser (shared with the user and signed in as them)" +
+        "- Use `browser_tabs`, `browser_snapshot`, `browser_screenshot`, and `browser_wait` to read ValkAde's integrated browser (shared with the user and signed in as them)" +
           (readOnly
             ? '; acting on pages needs Editor mode.'
             : ', and `browser_navigate` / `browser_click` / `browser_hover` / `browser_type` / `browser_scroll` / `browser_press_key` / `browser_history` to act.') +
@@ -901,12 +891,12 @@ export function formatClaudeToolLabel(toolName: string): string {
       return 'Exit plan mode';
     case 'mcp__valkade__lsp_rename_symbol':
       return 'Rename symbol via LSP';
-    case 'mcp__valkade__screenshot_webpage':
-      return 'Capture webpage screenshot';
     case 'mcp__valkade__browser_tabs':
       return 'List browser tabs';
     case 'mcp__valkade__browser_snapshot':
       return 'Read browser page';
+    case 'mcp__valkade__browser_screenshot':
+      return 'Screenshot browser page';
     case 'mcp__valkade__browser_wait':
       return 'Wait for browser page';
     case 'mcp__valkade__browser_navigate':
@@ -996,6 +986,12 @@ function summarizeToolInput(toolName: string, input: unknown, workspaceRoot: str
   }
   if (toolName === 'mcp__valkade__browser_history' && typeof rec['action'] === 'string') {
     return rec['action'].trim().slice(0, 140);
+  }
+  if (toolName === 'mcp__valkade__browser_screenshot') {
+    const parts: string[] = [];
+    if (rec['full_page'] === true) parts.push('full page');
+    if (typeof rec['focus'] === 'string' && rec['focus'].trim()) parts.push(rec['focus'].trim());
+    return (parts.join(' · ') || 'viewport').slice(0, 140);
   }
   if (toolName === 'mcp__valkade__browser_wait') {
     const parts: string[] = [];
@@ -1668,7 +1664,7 @@ function isToolDisallowedForSubagent(
   if (name === 'LSP' || LSP_READ_BRIDGE_TOOL_SET.has(name)) {
     return !groupAllowed('lsp');
   }
-  if (name === 'WebSearch' || name === 'WebFetch' || name === 'mcp__valkade__screenshot_webpage') {
+  if (name === 'WebSearch' || name === 'WebFetch') {
     return !allowWebAccess || !groupAllowed('web');
   }
   if (name === 'Bash' || name === 'PowerShell') {
@@ -1972,7 +1968,6 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
         ...(isSubagent
           ? {}
           : { subagentTools: opts.subagentsEnabled === true && settings.useValkadeSubagents === true }),
-        allowWebAccess: opts.allowWebAccess && (!role || role.tools.includes('web')),
         ...(!isSubagent && opts.allowBrowserControl ? { allowBrowserControl: true } : {}),
         isSubagent,
         ...(isSubagent && role ? { allowedToolGroups: role.tools } : {}),

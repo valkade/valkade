@@ -31,6 +31,14 @@ export interface BrowserNoticeEntry extends BrowserNotice {
   id: number;
 }
 
+export interface AgentPointerMirror {
+  x: number;
+  y: number;
+  pressed: boolean;
+  clickSeq: number;
+  at: number;
+}
+
 function withEntry<K, V>(map: ReadonlyMap<K, V>, key: K, value: V): ReadonlyMap<K, V> {
   const next = new Map(map);
   next.set(key, value);
@@ -53,7 +61,7 @@ export class BrowserTabStore {
 
   readonly states = this.statesSignal.asReadonly();
   readonly cursors = signal<ReadonlyMap<string, string>>(new Map());
-  readonly agentPointers = signal<ReadonlyMap<string, { x: number; y: number; at: number }>>(new Map());
+  readonly agentPointers = signal<ReadonlyMap<string, AgentPointerMirror>>(new Map());
   readonly findResults = signal<ReadonlyMap<string, BrowserFindResult>>(new Map());
   readonly permissionRequests = signal<readonly BrowserPermissionRequest[]>([]);
   readonly contextMenu = signal<BrowserContextMenuEvent | null>(null);
@@ -81,7 +89,9 @@ export class BrowserTabStore {
     });
     api.onBrowserTabClosed?.(({ tabId }) => this.forget(tabId));
     api.onBrowserCursor?.(({ tabId, cursor }) => this.cursors.update((m) => withEntry(m, tabId, cursor)));
-    api.onBrowserAgentPointer?.(({ tabId, x, y }) => this.agentPointers.update((m) => withEntry(m, tabId, { x, y, at: Date.now() })));
+    api.onBrowserAgentPointer?.(({ tabId, x, y, pressed, clickSeq }) =>
+      this.agentPointers.update((m) => withEntry(m, tabId, { x, y, pressed, clickSeq, at: Date.now() })),
+    );
     api.onBrowserFindResult?.((result) => this.findResults.update((m) => withEntry(m, result.tabId, result)));
     api.onBrowserPermissionRequest?.((request) => this.permissionRequests.update((list) => [...list, request]));
     api.onBrowserContextMenu?.((event) => this.contextMenu.set(event));

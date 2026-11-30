@@ -106,7 +106,7 @@ export class BrowserTabManager implements BrowserTabLookup {
       platform: deps.platform,
       recorder: (tabId) => this.tabs.get(tabId)?.recorder ?? null,
       includeTypedText: () => deps.settings().recording.includeTypedText,
-      onAgentPointer: (tabId, x, y) => deps.push(BROWSER_IPC.agentPointer, { tabId, x, y }),
+      onAgentPointer: (tabId, pointer) => deps.push(BROWSER_IPC.agentPointer, { tabId, ...pointer }),
     });
     this.sessions = new BrowserSessionRegistry({
       tabs: this,
@@ -262,6 +262,7 @@ export class BrowserTabManager implements BrowserTabLookup {
     this.agentBusyCounts.delete(tabId);
     this.sessions.permissions.denyForTab(tabId);
     this.arbiter.forget(tabId);
+    this.router.forgetTab(tabId);
     if (record.host) {
       this.byContentsId.delete(record.host.wc.id);
       record.host.destroy();

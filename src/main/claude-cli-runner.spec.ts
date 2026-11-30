@@ -356,7 +356,6 @@ describe('claude-cli-runner', () => {
       sessionId: 's',
       workspaceRoot: null,
       applyMode: false,
-      allowWebAccess: false,
       isSubagent: true,
       planResearch: true,
     });
@@ -649,12 +648,11 @@ describe('claude-cli-runner', () => {
       workspaceRoot: 'C:\\repo',
       workspaceId: 'ws-1',
       applyMode: true,
-      allowWebAccess: false,
     });
     expect(cfg.mcpServers['valkade']?.type).toBe('http');
     expect(cfg.mcpServers['valkade']?.headers['Authorization']).toBe('Bearer secret-tok');
     expect(cfg.mcpServers['valkade']?.headers['X-Valkade-Apply-Mode']).toBe('1');
-    expect(cfg.mcpServers['valkade']?.headers['X-Valkade-Allow-Web']).toBe('0');
+    expect(cfg.mcpServers['valkade']?.headers['X-Valkade-Allow-Web']).toBeUndefined();
     expect(cfg.mcpServers['valkade']?.headers['X-Valkade-Plan-Mode']).toBeUndefined();
     expect(cfg.mcpServers['valkade']?.headers['X-Valkade-Subagent-Tools']).toBeUndefined();
     const planCfg = buildValkadeMcpConfig({
@@ -663,7 +661,6 @@ describe('claude-cli-runner', () => {
       sessionId: 'conv-mcp',
       workspaceRoot: null,
       applyMode: true,
-      allowWebAccess: false,
       planMode: true,
       subagentTools: false,
     });
@@ -685,7 +682,7 @@ describe('claude-cli-runner', () => {
     expect(diagPill.verb).toBe('Diagnostics');
     expect(diagPill.category).toBe('lsp');
 
-    // Ask mode disallows lsp_rename_symbol & screenshot_webpage; never passes --strict-mcp-config.
+    // Ask mode disallows lsp_rename_symbol and browser actions; never passes --strict-mcp-config.
     const askArgs = buildClaudeCliArgs({
       modelId: 'claude-opus-5-5',
       effort: 'high',
@@ -703,7 +700,7 @@ describe('claude-cli-runner', () => {
     expect(askArgs[askArgs.indexOf('--allowedTools') + 1]).toBe(CLAUDE_CLI_BRIDGE_READ_TOOLS.join(','));
     const askDisallowed = askArgs[askArgs.indexOf('--disallowedTools') + 1] ?? '';
     expect(askDisallowed).toContain('mcp__valkade__lsp_rename_symbol');
-    expect(askDisallowed).toContain('mcp__valkade__screenshot_webpage');
+    expect(askDisallowed).not.toContain('mcp__valkade__screenshot_webpage');
 
     // End-to-end turn with mocked bridge: read-only auto-allowed, mutating prompted, theme drained.
     const fake = createFakeChildProcess();
@@ -2181,18 +2178,18 @@ describe('integrated browser tools on the Claude Code bridge', () => {
   const listAfter = (args: string[], flag: string) => (args.includes(flag) ? args[args.indexOf(flag) + 1]!.split(',') : []);
 
   it('sends the browser header only on main turns that enable it', () => {
-    const on = buildValkadeMcpConfig({ url: 'http://x', token: 't', sessionId: 's', workspaceRoot: null, applyMode: true, allowWebAccess: false, allowBrowserControl: true });
+    const on = buildValkadeMcpConfig({ url: 'http://x', token: 't', sessionId: 's', workspaceRoot: null, applyMode: true, allowBrowserControl: true });
     expect(on.mcpServers['valkade']?.headers['X-Valkade-Allow-Browser']).toBe('1');
-    const off = buildValkadeMcpConfig({ url: 'http://x', token: 't', sessionId: 's', workspaceRoot: null, applyMode: true, allowWebAccess: false });
+    const off = buildValkadeMcpConfig({ url: 'http://x', token: 't', sessionId: 's', workspaceRoot: null, applyMode: true });
     expect(off.mcpServers['valkade']?.headers['X-Valkade-Allow-Browser']).toBeUndefined();
-    const sub = buildValkadeMcpConfig({ url: 'http://x', token: 't', sessionId: 's', workspaceRoot: null, applyMode: true, allowWebAccess: false, allowBrowserControl: true, isSubagent: true });
+    const sub = buildValkadeMcpConfig({ url: 'http://x', token: 't', sessionId: 's', workspaceRoot: null, applyMode: true, allowBrowserControl: true, isSubagent: true });
     expect(sub.mcpServers['valkade']?.headers['X-Valkade-Allow-Browser']).toBeUndefined();
   });
 
   it('auto-allows reads, leaves actions to the approval card, and hides actions in Ask mode', () => {
     const editor = buildClaudeCliArgs({ ...base, applyMode: true, composerMode: 'agent', allowBrowserControl: true });
     expect(listAfter(editor, '--allowedTools')).toEqual(
-      expect.arrayContaining(['mcp__valkade__browser_tabs', 'mcp__valkade__browser_snapshot', 'mcp__valkade__browser_wait']),
+      expect.arrayContaining(['mcp__valkade__browser_tabs', 'mcp__valkade__browser_snapshot', 'mcp__valkade__browser_screenshot', 'mcp__valkade__browser_wait']),
     );
     expect(listAfter(editor, '--allowedTools')).not.toContain('mcp__valkade__browser_click');
     expect(listAfter(editor, '--allowedTools')).not.toContain('mcp__valkade__browser_scroll');
@@ -2202,7 +2199,7 @@ describe('integrated browser tools on the Claude Code bridge', () => {
 
     const ask = buildClaudeCliArgs({ ...base, applyMode: false, composerMode: 'ask', allowBrowserControl: true });
     expect(listAfter(ask, '--allowedTools')).toEqual(
-      expect.arrayContaining(['mcp__valkade__browser_snapshot', 'mcp__valkade__browser_wait']),
+      expect.arrayContaining(['mcp__valkade__browser_snapshot', 'mcp__valkade__browser_screenshot', 'mcp__valkade__browser_wait']),
     );
     expect(listAfter(ask, '--disallowedTools')).toEqual(
       expect.arrayContaining([
@@ -2224,6 +2221,7 @@ describe('integrated browser tools on the Claude Code bridge', () => {
   it('labels browser tools and treats only reads as read-only', () => {
     expect(isReadOnlyValkadeBridgeTool('mcp__valkade__browser_snapshot')).toBe(true);
     expect(isReadOnlyValkadeBridgeTool('mcp__valkade__browser_wait')).toBe(true);
+    expect(isReadOnlyValkadeBridgeTool('mcp__valkade__browser_screenshot')).toBe(true);
     expect(isReadOnlyValkadeBridgeTool('mcp__valkade__browser_click')).toBe(false);
     expect(isReadOnlyValkadeBridgeTool('mcp__valkade__browser_hover')).toBe(false);
     expect(isReadOnlyValkadeBridgeTool('mcp__valkade__browser_scroll')).toBe(false);
@@ -2231,9 +2229,11 @@ describe('integrated browser tools on the Claude Code bridge', () => {
     expect(isReadOnlyValkadeBridgeTool('mcp__valkade__browser_history')).toBe(false);
     expect(formatClaudeToolLabel('mcp__valkade__browser_navigate')).toBe('Open page in browser');
     expect(formatClaudeToolLabel('mcp__valkade__browser_wait')).toBe('Wait for browser page');
+    expect(formatClaudeToolLabel('mcp__valkade__browser_screenshot')).toBe('Screenshot browser page');
     expect(formatClaudeToolLabel('mcp__valkade__browser_scroll')).toBe('Scroll in browser');
     expect(toolPillLabel({ streamTag: 'tool-trail:1', label: 'mcp__valkade__browser_click', text: '', toolTarget: '' }).verb).toBe('Click');
     expect(toolPillLabel({ streamTag: 'tool-trail:1', label: 'mcp__valkade__browser_hover', text: '', toolTarget: '' }).verb).toBe('Hover');
     expect(toolPillLabel({ streamTag: 'tool-trail:1', label: 'mcp__valkade__browser_history', text: '', toolTarget: '' }).verb).toBe('History');
+    expect(toolPillLabel({ streamTag: 'tool-trail:1', label: 'mcp__valkade__browser_screenshot', text: '', toolTarget: '' }).verb).toBe('Screenshot page');
   });
 });

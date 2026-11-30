@@ -67,6 +67,6 @@ def test_set_env_valkade_drops_legacy_spellings(monkeypatch, clean):
 
 
 def test_env_valkade_strip_false_keeps_value_as_set(monkeypatch, clean):
-    clean('SCREENSHOT_URL')
-    monkeypatch.setenv('CLARA_SCREENSHOT_URL', 'http://127.0.0.1:1/capture\n')
-    assert env_valkade('SCREENSHOT_URL', strip=False) == 'http://127.0.0.1:1/capture\n'
+    clean('BROWSER_URL')
+    monkeypatch.setenv('CLARA_BROWSER_URL', 'http://127.0.0.1:1/browser\n')
+    assert env_valkade('BROWSER_URL', strip=False) == 'http://127.0.0.1:1/browser\n'

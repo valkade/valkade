@@ -452,4 +452,55 @@ describe('BrowserViewComponent address bar & hover cursor', () => {
 
     expect(input.value).toBe('https://committed.example/');
   });
+
+  it('renders a pixel-exact simulated agent cursor with shape mirroring, press state, and click ripples', () => {
+    TestBed.configureTestingModule({
+      imports: [BrowserViewComponent],
+      providers: [...lucideAppProviders],
+    });
+    const store = TestBed.inject(BrowserTabStore);
+    (store as unknown as { applyState(s: BrowserTabState): void }).applyState(
+      tabState({ control: { mode: 'agent', agentLabel: 'Agent', userHold: false, since: 1 } }),
+    );
+
+    const fixture = TestBed.createComponent(BrowserViewComponent);
+    fixture.componentRef.setInput('tab', { id: ID, url: 'about:blank' });
+    fixture.componentRef.setInput('visible', false);
+    fixture.detectChanges();
+
+    const root = fixture.nativeElement as HTMLElement;
+    expect(root.querySelector('.browser-agent-pointer')).toBeNull();
+
+    // Move pointer -> default arrow SVG positioned via translate3d at exact DIP coordinates.
+    store.agentPointers.set(new Map([[ID, { x: 142, y: 88, pressed: false, clickSeq: 0, at: Date.now() }]]));
+    fixture.detectChanges();
+    const pointerEl = root.querySelector('.browser-agent-pointer') as HTMLElement;
+    expect(pointerEl).not.toBeNull();
+    expect(pointerEl.style.transform).toBe('translate3d(142px, 88px, 0)');
+    expect(pointerEl.classList.contains('is-pressed')).toBe(false);
+    expect(pointerEl.querySelector('.browser-agent-pointer__svg--arrow')).not.toBeNull();
+    expect(root.querySelectorAll('.browser-agent-ripple')).toHaveLength(0);
+
+    // Chromium reports hand cursor -> simulated cursor switches to hand SVG; mouseDown sets pressed + spawns ripple.
+    store.cursors.set(new Map([[ID, 'hand']]));
+    store.agentPointers.set(new Map([[ID, { x: 142, y: 88, pressed: true, clickSeq: 1, at: Date.now() }]]));
+    fixture.detectChanges();
+    expect(pointerEl.classList.contains('is-pressed')).toBe(true);
+    expect(pointerEl.querySelector('.browser-agent-pointer__svg--hand')).not.toBeNull();
+    expect(root.querySelectorAll('.browser-agent-ripple')).toHaveLength(1);
+
+    // Chromium reports text cursor -> simulated cursor switches to I-beam SVG; mouseUp clears pressed.
+    store.cursors.set(new Map([[ID, 'ibeam']]));
+    store.agentPointers.set(new Map([[ID, { x: 142, y: 88, pressed: false, clickSeq: 1, at: Date.now() }]]));
+    fixture.detectChanges();
+    expect(pointerEl.classList.contains('is-pressed')).toBe(false);
+    expect(pointerEl.querySelector('.browser-agent-pointer__svg--text')).not.toBeNull();
+
+    // Returning control to user hides the simulated cursor overlay.
+    (store as unknown as { applyState(s: BrowserTabState): void }).applyState(
+      tabState({ control: { mode: 'user', userHold: false, since: 2 } }),
+    );
+    fixture.detectChanges();
+    expect(root.querySelector('.browser-agent-pointer')).toBeNull();
+  });
 });

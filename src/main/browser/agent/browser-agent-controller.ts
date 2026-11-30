@@ -44,6 +44,25 @@ export interface AgentSnapshot extends SnapshotResult {
   title: string;
 }
 
+export interface AgentScreenshot {
+  tabId: string;
+  url: string;
+  title: string;
+  width: number;
+  height: number;
+  fullPage: boolean;
+  imageUrl: string;
+  mimeType: 'image/jpeg' | 'image/png';
+  dataBase64: string;
+}
+
+export interface BrowserAgentScreenshotHooks {
+  /** Save the captured PNG to the retention-managed asset store and return its `nemo-asset://capture/<hex>.png` URL. */
+  saveAsset(png: Buffer): Promise<string>;
+  /** Optionally downscale/re-encode the PNG for model vision transfer. */
+  encodeForVision?(png: Buffer): { mimeType: 'image/jpeg' | 'image/png'; dataBase64: string };
+}
+
 interface AgentSession {
   id: string;
   tabId: string | null;
@@ -58,7 +77,11 @@ export class BrowserAgentController {
   private readonly sessions = new Map<string, AgentSession>();
   private readonly locks = new Map<string, Promise<unknown>>();
 
-  constructor(private readonly manager: BrowserTabManager, private readonly agentViewport: () => { width: number; height: number }) {
+  constructor(
+    private readonly manager: BrowserTabManager,
+    private readonly agentViewport: () => { width: number; height: number },
+    private readonly screenshotHooks?: BrowserAgentScreenshotHooks,
+  ) {
     manager.arbiter.onRevoke((lease) => {
       const session = this.sessions.get(lease.sessionId);
       const timer = session?.idle.get(lease.tabId);
@@ -106,6 +129,40 @@ export class BrowserAgentController {
       await this.assertPagePolicy(host);
       const snap = await host.controller.snapshot(opts.maxChars ? { maxChars: opts.maxChars } : {});
       return { tabId, url: host.currentUrl(), title: host.title(), ...snap };
+    });
+  }
+
+  async screenshot(sessionId: string, opts: { tabId?: string; fullPage?: boolean } = {}): Promise<AgentScreenshot> {
+    if (!this.screenshotHooks) {
+      throw new BrowserAgentError('UNAVAILABLE', 'Browser screenshots are unavailable.');
+    }
+    const hooks = this.screenshotHooks;
+    const tabId = this.targetTab(sessionId, opts.tabId);
+    return this.withTab(tabId, async (host) => {
+      await this.waitForInitialLoad(host);
+      await this.assertPagePolicy(host);
+      const captured = await host.controller.screenshot({ fullPage: opts.fullPage === true });
+      const png = Buffer.from(captured.pngBase64, 'base64');
+      let imageUrl: string;
+      try {
+        imageUrl = await hooks.saveAsset(png);
+      } catch {
+        throw new BrowserAgentError('CDP_ERROR', 'Could not store browser screenshot.');
+      }
+      const encoded = hooks.encodeForVision
+        ? hooks.encodeForVision(png)
+        : { mimeType: 'image/png' as const, dataBase64: captured.pngBase64 };
+      return {
+        tabId,
+        url: host.currentUrl(),
+        title: host.title(),
+        width: captured.width,
+        height: captured.height,
+        fullPage: captured.fullPage,
+        imageUrl,
+        mimeType: encoded.mimeType,
+        dataBase64: encoded.dataBase64,
+      };
     });
   }
 

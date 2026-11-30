@@ -4,6 +4,13 @@
  */
 import type { BrowserModifier, BrowserMouseButton } from '../../../shared/browser/browser-input';
 import { BrowserAgentError } from '../browser-errors';
+import {
+  DEFAULT_AGENT_POINTER_MOTION,
+  initialPointerOrigin,
+  planPointerPath,
+  randomDelay,
+  type AgentPointerMotionConfig,
+} from '../input/agent-pointer-motion';
 import type { ControlLease } from '../input/control-arbiter';
 import type { InputRouter, InputTarget } from '../input/input-router';
 import { blockedAgentKeyReason, electronKeyCode, normalizeAgentKey } from '../input/input-translate';
@@ -21,6 +28,8 @@ export interface CdpControllerHost {
   readonly refs: RefTable;
   readonly input: InputTarget;
   readonly platform: NodeJS.Platform;
+  /** Device pixels per CSS pixel the tab renders at. */
+  readonly scaleFactor: number;
   viewportCss(): { width: number; height: number };
   loadURL(url: string): Promise<void>;
   history(action: 'back' | 'forward' | 'reload' | 'reload-hard' | 'stop'): void;
@@ -35,6 +44,8 @@ export interface CdpControllerHost {
   /** Main-frame, same-document navigation completed (hash / pushState / popstate). */
   onInPageNavigation(listener: () => void): () => void;
   onStopLoading(listener: () => void): () => void;
+  /** Keep offscreen painting active while capturing a screenshot. */
+  withCapturePaint?<T>(fn: () => Promise<T>): Promise<T>;
 }
 
 export interface SnapshotResult {
@@ -43,6 +54,14 @@ export interface SnapshotResult {
   truncated: boolean;
   generation: number;
   refs: Record<string, string>;
+}
+
+export interface ScreenshotResult {
+  /** Base64-encoded PNG bytes captured from Chromium. */
+  pngBase64: string;
+  width: number;
+  height: number;
+  fullPage: boolean;
 }
 
 export interface PageResult {
@@ -56,17 +75,42 @@ export interface WaitResult extends PageResult {
   matched: boolean;
 }
 
+export interface CdpControllerOptions {
+  motion?: Partial<AgentPointerMotionConfig>;
+  random?: () => number;
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+}
+
 const SENSITIVE_AUTOCOMPLETE = /(^|\s)(current-password|new-password|one-time-code|cc-[a-z-]+)(\s|$)/i;
 const NAVIGATION_TIMEOUT_MS = 30_000;
 const SETTLE_START_MS = 400;
 const SETTLE_MAX_MS = 5000;
-const HOVER_SETTLE_MS = 150;
-const SCROLL_SETTLE_MS = 150;
 const WAIT_POLL_MS = 200;
 export const WAIT_MIN_MS = 100;
 export const WAIT_MAX_MS = 15_000;
 export const SCROLL_MIN_PX = 1;
 export const SCROLL_MAX_PX = 5000;
+export const SCREENSHOT_MAX_FULL_PAGE_HEIGHT = 4096;
+export const SCREENSHOT_MAX_FULL_PAGE_WIDTH = 4096;
+const SCREENSHOT_TIMEOUT_MS = 15_000;
+const SCREENSHOT_MAX_PNG_BYTES = 12 * 1024 * 1024;
+const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+
+function readPngDimensions(png: Buffer): { width: number; height: number } | null {
+  if (
+    png.length < 33 ||
+    png.length > SCREENSHOT_MAX_PNG_BYTES ||
+    !png.subarray(0, 8).equals(PNG_SIGNATURE) ||
+    png.readUInt32BE(8) !== 13 ||
+    png.toString('ascii', 12, 16) !== 'IHDR'
+  ) {
+    return null;
+  }
+  const width = png.readUInt32BE(16);
+  const height = png.readUInt32BE(20);
+  if (!width || !height || width * height > 64 * 1024 * 1024) return null;
+  return { width, height };
+}
 
 function wait(ms: number, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) {
@@ -86,7 +130,19 @@ function wait(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 export class CdpController {
-  constructor(private readonly host: CdpControllerHost, private readonly router: InputRouter) {}
+  private readonly motion: AgentPointerMotionConfig;
+  private readonly random: () => number;
+  private readonly sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
+
+  constructor(
+    private readonly host: CdpControllerHost,
+    private readonly router: InputRouter,
+    opts: CdpControllerOptions = {},
+  ) {
+    this.motion = { ...DEFAULT_AGENT_POINTER_MOTION, ...opts.motion };
+    this.random = opts.random ?? Math.random;
+    this.sleep = opts.sleep ?? wait;
+  }
 
   async snapshot(opts: { maxChars?: number } = {}): Promise<SnapshotResult> {
     const { nodes } = await this.host.cdp.send<{ nodes: AXNode[] }>('Accessibility.getFullAXTree');
@@ -95,6 +151,52 @@ export class CdpController {
       ...(opts.maxChars ? { maxChars: Math.min(opts.maxChars, DEFAULT_AX_SNAPSHOT_OPTIONS.maxChars) } : {}),
     });
     return { ...snap, generation: this.host.refs.generation };
+  }
+
+  async screenshot(opts: { fullPage?: boolean } = {}): Promise<ScreenshotResult> {
+    const fullPage = opts.fullPage === true;
+    const capture = async (): Promise<ScreenshotResult> => {
+      const params: Record<string, unknown> = { format: 'png', fromSurface: true };
+      if (fullPage) {
+        const viewport = this.host.viewportCss();
+        let width = Math.max(1, Math.min(SCREENSHOT_MAX_FULL_PAGE_WIDTH, Math.round(viewport.width || 1280)));
+        let height = Math.max(1, Math.min(SCREENSHOT_MAX_FULL_PAGE_HEIGHT, Math.round(viewport.height || 800)));
+        try {
+          const metrics = await this.host.cdp.send<{
+            cssContentSize?: { width?: number; height?: number };
+            contentSize?: { width?: number; height?: number };
+          }>('Page.getLayoutMetrics');
+          const content = metrics.cssContentSize ?? metrics.contentSize;
+          if (content?.width && Number.isFinite(content.width) && content.width > 0) {
+            width = Math.max(1, Math.min(SCREENSHOT_MAX_FULL_PAGE_WIDTH, Math.ceil(content.width)));
+          }
+          if (content?.height && Number.isFinite(content.height) && content.height > 0) {
+            height = Math.max(1, Math.min(SCREENSHOT_MAX_FULL_PAGE_HEIGHT, Math.ceil(content.height)));
+          }
+        } catch {
+          // Fall back to viewport dimensions if layout metrics are unavailable.
+        }
+        params['captureBeyondViewport'] = true;
+        // Render the clip at CSS pixels: a 4096px-tall page at 3x DPR would be 12288 device px.
+        const dpr = Number.isFinite(this.host.scaleFactor) && this.host.scaleFactor > 0 ? this.host.scaleFactor : 1;
+        params['clip'] = { x: 0, y: 0, width, height, scale: 1 / dpr };
+      }
+      const { data } = await this.host.cdp.send<{ data?: string }>(
+        'Page.captureScreenshot',
+        params,
+        SCREENSHOT_TIMEOUT_MS,
+      );
+      if (typeof data !== 'string' || !data) {
+        throw new BrowserAgentError('CDP_ERROR', 'Chromium returned an empty screenshot.');
+      }
+      const png = Buffer.from(data, 'base64');
+      const dims = readPngDimensions(png);
+      if (!dims) {
+        throw new BrowserAgentError('CDP_ERROR', 'Chromium returned an invalid PNG screenshot.');
+      }
+      return { pngBase64: data, width: dims.width, height: dims.height, fullPage };
+    };
+    return this.host.withCapturePaint ? this.host.withCapturePaint(capture) : capture();
   }
 
   async navigate(lease: ControlLease, url: string, timeoutMs = NAVIGATION_TIMEOUT_MS): Promise<PageResult> {
@@ -132,12 +234,17 @@ export class CdpController {
     const point = await this.pointFor(node);
     const button = opts.button ?? 'left';
     const clickCount = opts.clickCount ?? 1;
-    const base = { x: point.x, y: point.y, modifiers: [] as BrowserModifier[] };
+    const landed = await this.movePointer(lease, point, button);
+    await this.sleep(randomDelay(this.motion.preClickPauseMs, this.random), lease.signal);
+    const base = { x: landed.x, y: landed.y, modifiers: [] as BrowserModifier[] };
     const nav = this.watchNavigation();
     try {
-      await this.router.dispatchAgent(this.host.tabId, this.host.input, lease, { kind: 'mouse', type: 'move', button, buttons: [], clickCount: 0, ...base });
       for (let count = 1; count <= clickCount; count++) {
+        if (count > 1) {
+          await this.sleep(randomDelay(this.motion.interClickPauseMs, this.random), lease.signal);
+        }
         await this.router.dispatchAgent(this.host.tabId, this.host.input, lease, { kind: 'mouse', type: 'down', button, buttons: [button], clickCount: count, ...base });
+        await this.sleep(randomDelay(this.motion.clickHoldMs, this.random), lease.signal);
         await this.router.dispatchAgent(this.host.tabId, this.host.input, lease, { kind: 'mouse', type: 'up', button, buttons: [], clickCount: count, ...base });
       }
       return { ...this.page(), navigated: await nav.wait(lease.signal) };
@@ -150,17 +257,8 @@ export class CdpController {
     this.assertLive(lease);
     const node = this.resolve(ref, opts.expectLabel);
     const point = await this.pointFor(node);
-    await this.router.dispatchAgent(this.host.tabId, this.host.input, lease, {
-      kind: 'mouse',
-      type: 'move',
-      button: 'left',
-      buttons: [],
-      clickCount: 0,
-      x: point.x,
-      y: point.y,
-      modifiers: [],
-    });
-    await wait(HOVER_SETTLE_MS, lease.signal);
+    await this.movePointer(lease, point);
+    await this.sleep(randomDelay(this.motion.hoverSettleMs, this.random), lease.signal);
     return this.page();
   }
 
@@ -180,25 +278,17 @@ export class CdpController {
     }
     const deltaX = opts.direction === 'right' ? amount : opts.direction === 'left' ? -amount : 0;
     const deltaY = opts.direction === 'down' ? amount : opts.direction === 'up' ? -amount : 0;
-    await this.router.dispatchAgent(this.host.tabId, this.host.input, lease, {
-      kind: 'mouse',
-      type: 'move',
-      button: 'left',
-      buttons: [],
-      clickCount: 0,
-      x: point.x,
-      y: point.y,
-      modifiers: [],
-    });
+    const landed = await this.movePointer(lease, point);
+    await this.sleep(randomDelay(this.motion.preWheelPauseMs, this.random), lease.signal);
     await this.router.dispatchAgent(this.host.tabId, this.host.input, lease, {
       kind: 'wheel',
-      x: point.x,
-      y: point.y,
+      x: landed.x,
+      y: landed.y,
       deltaX,
       deltaY,
       modifiers: [],
     });
-    await wait(SCROLL_SETTLE_MS, lease.signal);
+    await this.sleep(randomDelay(this.motion.scrollSettleMs, this.random), lease.signal);
     return this.page();
   }
 
@@ -342,6 +432,53 @@ export class CdpController {
     } finally {
       nav.dispose();
     }
+  }
+
+  /** Smoothly glide the agent cursor to the exact target DIP pixel along a randomized curve. */
+  private async movePointer(
+    lease: ControlLease,
+    target: { x: number; y: number },
+    button: BrowserMouseButton = 'left',
+  ): Promise<{ x: number; y: number }> {
+    const viewport = this.host.viewportCss();
+    const maxX = Math.max(0, Math.floor(viewport.width) - 1);
+    const maxY = Math.max(0, Math.floor(viewport.height) - 1);
+    const targetX = viewport.width > 0 ? Math.max(0, Math.min(maxX, Math.round(target.x))) : Math.max(0, Math.round(target.x));
+    const targetY = viewport.height > 0 ? Math.max(0, Math.min(maxY, Math.round(target.y))) : Math.max(0, Math.round(target.y));
+    const existing = this.router.agentPointer(this.host.tabId);
+    const origin = existing
+      ? { x: existing.x, y: existing.y }
+      : initialPointerOrigin({ x: targetX, y: targetY }, viewport, this.random);
+
+    const dispatchMove = (x: number, y: number) =>
+      this.router.dispatchAgent(this.host.tabId, this.host.input, lease, {
+        kind: 'mouse',
+        type: 'move',
+        button,
+        buttons: [],
+        clickCount: 0,
+        x,
+        y,
+        modifiers: [],
+      });
+
+    if (!existing) {
+      await dispatchMove(origin.x, origin.y);
+    }
+
+    const steps = planPointerPath(origin, { x: targetX, y: targetY }, viewport, this.motion, this.random);
+    if (steps.length === 0) {
+      if (existing) await dispatchMove(targetX, targetY);
+      return { x: targetX, y: targetY };
+    }
+
+    for (let i = 0; i < steps.length; i++) {
+      const step = steps[i]!;
+      const delayMs = i === 0 && !existing ? randomDelay(this.motion.stepDelayMs, this.random) : step.delayMs;
+      if (delayMs > 0) await this.sleep(delayMs, lease.signal);
+      await dispatchMove(step.x, step.y);
+    }
+    return { x: targetX, y: targetY };
   }
 
   private page(navigated?: boolean): PageResult {

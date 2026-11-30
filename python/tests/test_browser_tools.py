@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import base64
 import io
 import json
 import socket
@@ -11,6 +13,9 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from langchain_core.messages import HumanMessage, ToolMessage
+from langgraph.types import Command
+from PIL import Image
 
 from valkade_backend.domain import RuntimeToolsConfig
 from valkade_backend.hitl.accept_command import execute_pending_accept_command_decision
@@ -22,9 +27,11 @@ from valkade_backend.hitl.tool_registry import (
     worker_tools_and_map,
 )
 from valkade_backend.llm.messages import _browser_control_operational_bullet
+from valkade_backend.middleware.vision_tool_middleware import VisionImageInjectionMiddleware
 from valkade_backend.session.state import current_session_id, get_session, runtime_config
 from valkade_backend.tools import browser_tools as bt
 from valkade_backend.tools.deferred_hitl import deferred_tool_hitl_bypass
+from valkade_backend.tools.workspace_image import VisionImagePayload
 
 _URL = 'http://127.0.0.1:54400/browser'
 _TOKEN = 'browser-broker-secret'
@@ -216,6 +223,7 @@ def test_binding_and_catalog(browser_env, monkeypatch):
     assert {
         'browser_tabs',
         'browser_snapshot',
+        'browser_screenshot',
         'browser_wait',
         'browser_navigate',
         'browser_click',
@@ -226,7 +234,7 @@ def test_binding_and_catalog(browser_env, monkeypatch):
         'browser_history',
     } <= names
     read_only = {t.name for t in worker_tools_and_map(False)[0]}
-    assert {'browser_tabs', 'browser_snapshot', 'browser_wait'} <= read_only
+    assert {'browser_tabs', 'browser_snapshot', 'browser_screenshot', 'browser_wait'} <= read_only
     assert not read_only & bt.BROWSER_ACTION_TOOL_NAMES
     discovery = {t.name for t in planner_discovery_tools_and_map()[0]}
     assert not discovery & bt.BROWSER_ACTION_TOOL_NAMES
@@ -334,3 +342,131 @@ def test_prompt_bullet_follows_the_setting(browser_env, monkeypatch):
     assert 'actions need Editor mode' in _browser_control_operational_bullet(False)
     monkeypatch.setattr(runtime_config.tools, 'allow_browser_control', False)
     assert _browser_control_operational_bullet(True) == ''
+
+
+_ASSET = f'nemo-asset://capture/{"ab" * 16}.png'
+
+
+def _jpeg_b64(width: int = 40, height: int = 30) -> str:
+    buf = io.BytesIO()
+    Image.new('RGB', (width, height), color=(10, 120, 200)).save(buf, format='JPEG')
+    return base64.b64encode(buf.getvalue()).decode('ascii')
+
+
+def _screenshot_payload(**overrides):
+    payload = {
+        'tab_id': _TAB,
+        'url': 'https://example.com/dash',
+        'title': 'Dashboard',
+        'width': 1600,
+        'height': 1000,
+        'full_page': False,
+        'image_url': _ASSET,
+        'mime_type': 'image/jpeg',
+        'data_base64': _jpeg_b64(),
+    }
+    payload.update(overrides)
+    return payload
+
+
+async def _screenshot_call(args: dict) -> ToolMessage:
+    # Invoked as a ToolCall so response_format keeps the artifact on the ToolMessage.
+    return await bt.browser_screenshot_tool.ainvoke(
+        {'name': 'browser_screenshot', 'args': args, 'id': 'call-shot', 'type': 'tool_call'}
+    )
+
+
+@pytest.mark.asyncio
+async def test_screenshot_returns_markdown_image_and_vision_artifact(browser_env):
+    browser_env.responses.append(_screenshot_payload(full_page=True, height=4096))
+    out = await _screenshot_call({'full_page': True, 'focus': 'the revenue chart'})
+    req = browser_env.requests[0]
+    assert req.url == f'{_URL}/screenshot'
+    assert req.body == {'session_id': browser_env.sid, 'full_page': True}
+    text = str(out.content)
+    assert text.startswith(
+        f'Browser screenshot captured (1600 × 4096, full page) · Tab {_TAB} · https://example.com/dash — Dashboard'
+    )
+    assert f'![Screenshot: Dashboard]({_ASSET})' in text
+    assert isinstance(out.artifact, VisionImagePayload)
+    assert out.artifact.mime_type == 'image/jpeg'
+    assert (out.artifact.width, out.artifact.height) == (40, 30)
+    assert out.artifact.focus == 'the revenue chart'
+
+    # A later call with no tab_id reuses the tab the broker reported.
+    browser_env.responses.append(_screenshot_payload())
+    await _screenshot_call({})
+    assert browser_env.requests[1].body == {'session_id': browser_env.sid, 'full_page': False, 'tab_id': _TAB}
+
+
+@pytest.mark.asyncio
+async def test_screenshot_skips_pixels_when_the_model_has_no_vision(browser_env, monkeypatch):
+    monkeypatch.setattr(bt, '_server_reports_no_vision', lambda: True)
+    browser_env.responses.append(_screenshot_payload())
+    out = await _screenshot_call({})
+    assert out.artifact is None
+    assert f'![Screenshot: Dashboard]({_ASSET})' in str(out.content)
+    assert 'does not report vision support' in str(out.content)
+
+    # The Claude bridge passes assume_vision since Claude always reads images.
+    browser_env.responses.append(_screenshot_payload())
+    summary, payload = await bt.capture_browser_screenshot(assume_vision=True)
+    assert payload is not None and 'attached for visual inspection' in summary
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('overrides', 'error'),
+    [
+        ({'image_url': 'file:///C:/secret.png'}, 'invalid screenshot asset URL'),
+        ({'width': 0}, 'invalid screenshot dimensions'),
+        ({'height': True}, 'invalid screenshot dimensions'),
+        ({'mime_type': 'image/gif'}, 'invalid screenshot image data'),
+        ({'data_base64': ''}, 'invalid screenshot image data'),
+        ({'data_base64': base64.b64encode(b'not an image').decode('ascii')}, 'could not be decoded'),
+    ],
+)
+async def test_screenshot_rejects_bad_broker_results(browser_env, overrides, error):
+    browser_env.responses.append(_screenshot_payload(**overrides))
+    out = await _screenshot_call({})
+    assert str(out.content).startswith('Tool error:')
+    assert error in str(out.content)
+    assert out.artifact is None
+
+
+@pytest.mark.asyncio
+async def test_screenshot_is_a_read_that_never_asks(browser_env):
+    browser_env.session.worker_apply_mode = False
+    browser_env.session.auto_apply_mode = False
+    browser_env.responses.append(_screenshot_payload())
+    out = await _screenshot_call({})
+    assert not str(out.content).startswith('Tool error:')
+    assert browser_env.session.pending_accept_command_request is None
+
+
+def test_vision_middleware_injects_browser_screenshots(browser_env):
+    browser_env.responses.append(_screenshot_payload())
+
+    async def handler(_request):
+        return await _screenshot_call({})
+
+    req = SimpleNamespace(tool_call={'name': 'browser_screenshot', 'id': 'call-shot', 'args': {}})
+    result = asyncio.run(VisionImageInjectionMiddleware().awrap_tool_call(req, handler))
+    assert isinstance(result, Command)
+    tool_msg, vision_msg = result.update['messages']
+    assert isinstance(tool_msg, ToolMessage) and tool_msg.artifact is None
+    assert isinstance(vision_msg, HumanMessage)
+    assert 'Vision input from `browser_screenshot`' in vision_msg.content[0]['text']
+    assert vision_msg.content[1]['image_url']['url'].startswith('data:image/jpeg;base64,')
+
+
+@pytest.mark.asyncio
+async def test_screenshot_alt_text_comes_from_a_markdown_safe_page_title(browser_env):
+    browser_env.responses.append(_screenshot_payload(title=r'Docs [beta] \ Home'))
+    out = await _screenshot_call({})
+    assert f'![Screenshot: Docs beta  Home]({_ASSET})' in str(out.content)
+    assert 'side by side in a grid' in str(out.content)
+
+    browser_env.responses.append(_screenshot_payload(title=''))
+    out = await _screenshot_call({})
+    assert f'![Browser screenshot]({_ASSET})' in str(out.content)

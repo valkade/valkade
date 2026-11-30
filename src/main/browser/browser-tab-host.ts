@@ -333,6 +333,16 @@ export class BrowserTabHost implements CdpControllerHost {
     }
   }
 
+  /** Keep offscreen painting active while CDP captures an agent screenshot. */
+  async withCapturePaint<T>(fn: () => Promise<T>): Promise<T> {
+    this.paint.setDemand('capture', 2);
+    try {
+      return await fn();
+    } finally {
+      this.paint.setDemand('capture', 0);
+    }
+  }
+
   find(text: string, forward: boolean, findNext: boolean): void {
     if (!text) return this.stopFind();
     this.wc.findInPage(text.slice(0, 500), { forward, findNext });

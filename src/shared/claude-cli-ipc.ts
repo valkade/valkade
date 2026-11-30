@@ -69,6 +69,7 @@ export const CLAUDE_CLI_BRIDGE_SUBAGENT_TOOLS: readonly string[] = [
 export const CLAUDE_CLI_BRIDGE_BROWSER_READ_TOOLS: readonly string[] = [
   'mcp__valkade__browser_tabs',
   'mcp__valkade__browser_snapshot',
+  'mcp__valkade__browser_screenshot',
   'mcp__valkade__browser_wait',
 ];
 
@@ -86,7 +87,6 @@ export const CLAUDE_CLI_BRIDGE_BROWSER_ACTION_TOOLS: readonly string[] = [
 /** Mutating or network ValkAde MCP bridge tools (prompt on approval card when Auto Run is off). */
 export const CLAUDE_CLI_BRIDGE_MUTATING_TOOLS: readonly string[] = [
   'mcp__valkade__lsp_rename_symbol',
-  'mcp__valkade__screenshot_webpage',
   'mcp__valkade__propose_theme',
   ...CLAUDE_CLI_BRIDGE_BROWSER_ACTION_TOOLS,
 ];

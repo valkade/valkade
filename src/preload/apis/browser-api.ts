@@ -1,6 +1,7 @@
 import type { PreloadIpc } from '../preload-ipc';
 import {
   BROWSER_IPC,
+  type BrowserAgentPointerEvent,
   type BrowserAttachViewRequest,
   type BrowserContextAction,
   type BrowserContextMenuEvent,
@@ -61,7 +62,7 @@ export const createBrowserApi = (ipc: PreloadIpc, supportsSharedTexture = false)
   onBrowserTabOpened: (cb: (event: BrowserTabOpenedEvent) => void) => subscribe(ipc, BROWSER_IPC.tabOpened, cb),
   onBrowserTabClosed: (cb: (event: { tabId: string }) => void) => subscribe(ipc, BROWSER_IPC.tabClosed, cb),
   onBrowserCursor: (cb: (event: { tabId: string; cursor: string }) => void) => subscribe(ipc, BROWSER_IPC.cursor, cb),
-  onBrowserAgentPointer: (cb: (event: { tabId: string; x: number; y: number }) => void) => subscribe(ipc, BROWSER_IPC.agentPointer, cb),
+  onBrowserAgentPointer: (cb: (event: BrowserAgentPointerEvent) => void) => subscribe(ipc, BROWSER_IPC.agentPointer, cb),
   onBrowserContextMenu: (cb: (event: BrowserContextMenuEvent) => void) => subscribe(ipc, BROWSER_IPC.contextMenu, cb),
   onBrowserPermissionRequest: (cb: (event: BrowserPermissionRequest) => void) => subscribe(ipc, BROWSER_IPC.permissionRequest, cb),
   onBrowserFindResult: (cb: (event: BrowserFindResult) => void) => subscribe(ipc, BROWSER_IPC.findResult, cb),

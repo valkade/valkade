@@ -38,20 +38,20 @@ describe('ToolSpinnerComponent', () => {
 });
 
 describe('tool pill glyphs', () => {
-  it('labels webpage screenshots as web tools and draws their camera glyph', () => {
+  it('labels browser screenshots as web tools and draws their camera glyph', () => {
     const streamTag = toolTrailStatusStreamTag('capture');
     const label = toolPillLabel({
       streamTag,
-      label: 'screenshot_webpage',
-      text: 'Screenshot captured',
+      label: 'browser_screenshot',
+      text: 'Browser screenshot captured',
       toolTarget: 'https://example.com',
       toolChainState: 'complete',
     });
     expect(label.category).toBe('web');
-    expect(label.verb).toBe('Screenshot');
-    expect(toolPillVerb('screenshot_webpage')).toBe('Screenshot');
-    expect(toolSpinnerKind('screenshot_webpage', streamTag)).toBe('web');
-    expect(toolGlyph('screenshot_webpage', streamTag)).toBe('screenshot');
+    expect(label.verb).toBe('Screenshot page');
+    expect(toolPillVerb('browser_screenshot')).toBe('Screenshot page');
+    expect(toolSpinnerKind('browser_screenshot', streamTag)).toBe('web');
+    expect(toolGlyph('browser_screenshot', streamTag)).toBe('screenshot');
     expect(renderSpinner('screenshot').querySelector('circle.ts-pulse')).not.toBeNull();
   });
 

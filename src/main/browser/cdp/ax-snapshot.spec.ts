@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { buildAxSnapshot, type AXNode } from './ax-snapshot';
-import { CdpController, type CdpControllerHost } from './cdp-controller';
+import { CdpController, SCREENSHOT_MAX_FULL_PAGE_HEIGHT, type CdpControllerHost, type CdpControllerOptions } from './cdp-controller';
 import { RefTable } from './element-refs';
+import { DEFAULT_AGENT_POINTER_MOTION } from '../input/agent-pointer-motion';
 import { ControlArbiter } from '../input/control-arbiter';
 import { InputRouter } from '../input/input-router';
 
@@ -77,7 +78,7 @@ describe('buildAxSnapshot', () => {
   });
 });
 
-function makeTestHost() {
+function makeTestHost(opts: CdpControllerOptions = {}) {
   const arbiter = new ControlArbiter();
   const router = new InputRouter({ arbiter, platform: 'win32', recorder: () => null, includeTypedText: () => false });
   const navListeners = new Set<() => void>();
@@ -91,6 +92,16 @@ function makeTestHost() {
   let canForward = false;
   let axNodes: AXNode[] = TREE;
   const sentEvents: unknown[] = [];
+  const sleeps: number[] = [];
+  let seed = 42;
+  const deterministicRandom = () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
+  const fastSleep = async (ms: number, signal?: AbortSignal): Promise<void> => {
+    if (signal?.aborted) throw signal.reason;
+    sleeps.push(ms);
+  };
 
   const host: CdpControllerHost = {
     tabId: 't1',
@@ -111,6 +122,7 @@ function makeTestHost() {
       insertText: vi.fn(async () => undefined),
     },
     platform: 'win32',
+    scaleFactor: 2,
     viewportCss: () => ({ width: 800, height: 600 }),
     loadURL: vi.fn(async () => undefined),
     history: vi.fn(),
@@ -128,12 +140,17 @@ function makeTestHost() {
     arbiter,
     router,
     host,
-    controller: new CdpController(host, router),
+    controller: new CdpController(host, router, {
+      random: deterministicRandom,
+      sleep: fastSleep,
+      ...opts,
+    }),
     refs,
     navListeners,
     inPageListeners,
     stopListeners,
     sentEvents,
+    sleeps,
     setUrl: (u: string) => { url = u; },
     setTitle: (t: string) => { title = t; },
     setLoading: (l: boolean) => { loading = l; },
@@ -161,34 +178,58 @@ describe('CdpController actions & cleanup', () => {
     expect(stopListeners.size).toBe(0);
   });
 
-  it('dispatches double-click, right-click, hover, scroll, and pressKey through InputRouter', async () => {
-    const { arbiter, controller, refs, sentEvents } = makeTestHost();
+  it('glides pixel-perfectly with randomized delays on double-click, right-click, hover, scroll, and pressKey', async () => {
+    const { arbiter, controller, refs, sentEvents, sleeps } = makeTestHost();
     const ref = refs.refFor(42, 'button "Go"');
     const lease = arbiter.acquire('t1', { id: 's1', label: 'Agent' });
 
     await controller.click(lease, ref, { clickCount: 2, button: 'left' });
-    expect(sentEvents).toEqual([
-      { type: 'mouseMove', x: 30, y: 20, clickCount: 0, modifiers: [] },
+    const moves = sentEvents.slice(0, -4);
+    expect(moves.length).toBeGreaterThanOrEqual(DEFAULT_AGENT_POINTER_MOTION.minSteps);
+    expect(moves.every((e) => (e as { type: string }).type === 'mouseMove')).toBe(true);
+    expect(moves[moves.length - 1]).toEqual({ type: 'mouseMove', x: 30, y: 20, clickCount: 0, modifiers: [] });
+    expect(sentEvents.slice(-4)).toEqual([
       { type: 'mouseDown', x: 30, y: 20, button: 'left', clickCount: 1, modifiers: ['leftbuttondown'] },
       { type: 'mouseUp', x: 30, y: 20, button: 'left', clickCount: 1, modifiers: [] },
       { type: 'mouseDown', x: 30, y: 20, button: 'left', clickCount: 2, modifiers: ['leftbuttondown'] },
       { type: 'mouseUp', x: 30, y: 20, button: 'left', clickCount: 2, modifiers: [] },
     ]);
+    // Last 4 sleeps are: preClickPause, clickHold #1, interClickPause, clickHold #2.
+    const [preClick, hold1, interClick, hold2] = sleeps.slice(-4);
+    expect(preClick).toBeGreaterThanOrEqual(DEFAULT_AGENT_POINTER_MOTION.preClickPauseMs[0]);
+    expect(preClick).toBeLessThanOrEqual(DEFAULT_AGENT_POINTER_MOTION.preClickPauseMs[1]);
+    expect(hold1).toBeGreaterThanOrEqual(DEFAULT_AGENT_POINTER_MOTION.clickHoldMs[0]);
+    expect(hold1).toBeLessThanOrEqual(DEFAULT_AGENT_POINTER_MOTION.clickHoldMs[1]);
+    expect(interClick).toBeGreaterThanOrEqual(DEFAULT_AGENT_POINTER_MOTION.interClickPauseMs[0]);
+    expect(interClick).toBeLessThanOrEqual(DEFAULT_AGENT_POINTER_MOTION.interClickPauseMs[1]);
+    expect(hold2).toBeGreaterThanOrEqual(DEFAULT_AGENT_POINTER_MOTION.clickHoldMs[0]);
+    expect(hold2).toBeLessThanOrEqual(DEFAULT_AGENT_POINTER_MOTION.clickHoldMs[1]);
 
+    // Cursor is already on (30, 20), so right-clicking the same element refreshes hover without extra glide.
     sentEvents.length = 0;
     await controller.click(lease, ref, { button: 'right' });
-    expect(sentEvents[1]).toMatchObject({ type: 'mouseDown', button: 'right', clickCount: 1 });
+    expect(sentEvents).toEqual([
+      { type: 'mouseMove', x: 30, y: 20, clickCount: 0, modifiers: [] },
+      { type: 'mouseDown', x: 30, y: 20, button: 'right', clickCount: 1, modifiers: ['rightbuttondown'] },
+      { type: 'mouseUp', x: 30, y: 20, button: 'right', clickCount: 1, modifiers: [] },
+    ]);
 
     sentEvents.length = 0;
+    sleeps.length = 0;
     await controller.hover(lease, ref);
     expect(sentEvents).toEqual([{ type: 'mouseMove', x: 30, y: 20, clickCount: 0, modifiers: [] }]);
+    expect(sleeps).toHaveLength(1);
+    expect(sleeps[0]).toBeGreaterThanOrEqual(DEFAULT_AGENT_POINTER_MOTION.hoverSettleMs[0]);
+    expect(sleeps[0]).toBeLessThanOrEqual(DEFAULT_AGENT_POINTER_MOTION.hoverSettleMs[1]);
 
+    // Scrolling viewport center glides smoothly from (30, 20) to (400, 300) before wheeling.
     sentEvents.length = 0;
     await controller.scroll(lease, { direction: 'down', amount: 300 });
-    expect(sentEvents).toEqual([
-      { type: 'mouseMove', x: 400, y: 300, clickCount: 0, modifiers: [] },
+    expect(sentEvents.length).toBeGreaterThan(2);
+    expect(sentEvents[sentEvents.length - 2]).toEqual({ type: 'mouseMove', x: 400, y: 300, clickCount: 0, modifiers: [] });
+    expect(sentEvents[sentEvents.length - 1]).toEqual(
       expect.objectContaining({ type: 'mouseWheel', x: 400, y: 300, deltaX: 0, deltaY: -300, canScroll: true }),
-    ]);
+    );
 
     sentEvents.length = 0;
     await controller.pressKey(lease, 'Escape');
@@ -243,5 +284,45 @@ describe('CdpController actions & cleanup', () => {
       async () => undefined,
     );
     expect(missed.matched).toBe(false);
+  });
+
+  it('captures viewport and CSS-scaled full-page PNG screenshots and rejects bad image data', async () => {
+    const { host, controller } = makeTestHost();
+    const png = (width: number, height: number): string => {
+      const buf = Buffer.alloc(33);
+      Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).copy(buf, 0);
+      buf.writeUInt32BE(13, 8);
+      buf.write('IHDR', 12, 'ascii');
+      buf.writeUInt32BE(width, 16);
+      buf.writeUInt32BE(height, 20);
+      return buf.toString('base64');
+    };
+    const send = host.cdp.send as ReturnType<typeof vi.fn>;
+    send.mockImplementation(async (method: string) => {
+      if (method === 'Page.getLayoutMetrics') return { cssContentSize: { width: 800, height: 9000.4 } };
+      if (method === 'Page.captureScreenshot') return { data: png(1600, 1200) };
+      return {};
+    });
+
+    expect(await controller.screenshot()).toEqual({ pngBase64: png(1600, 1200), width: 1600, height: 1200, fullPage: false });
+    expect(send).toHaveBeenLastCalledWith('Page.captureScreenshot', { format: 'png', fromSurface: true }, 15_000);
+
+    // Full page clips to the content size (capped) and renders at CSS pixels on a 2x tab.
+    await controller.screenshot({ fullPage: true });
+    expect(send).toHaveBeenLastCalledWith(
+      'Page.captureScreenshot',
+      {
+        format: 'png',
+        fromSurface: true,
+        captureBeyondViewport: true,
+        clip: { x: 0, y: 0, width: 800, height: SCREENSHOT_MAX_FULL_PAGE_HEIGHT, scale: 0.5 },
+      },
+      15_000,
+    );
+
+    send.mockImplementation(async () => ({ data: Buffer.from('not a png').toString('base64') }));
+    await expect(controller.screenshot()).rejects.toMatchObject({ code: 'CDP_ERROR' });
+    send.mockImplementation(async () => ({}));
+    await expect(controller.screenshot()).rejects.toMatchObject({ code: 'CDP_ERROR' });
   });
 });

@@ -21,13 +21,20 @@ export interface InputTarget {
   insertText(text: string): Promise<void>;
 }
 
+export interface AgentPointerState {
+  x: number;
+  y: number;
+  pressed: boolean;
+  clickSeq: number;
+}
+
 export interface InputRouterDeps {
   arbiter: ControlArbiter;
   platform: NodeJS.Platform;
   recorder(tabId: string): BrowserRecorder | null;
   includeTypedText(): boolean;
-  /** Agent pointer moved (the view draws a cursor so the user sees where it acts). */
-  onAgentPointer?(tabId: string, x: number, y: number): void;
+  /** Agent pointer moved/clicked (the view draws a simulated cursor so the user sees where it acts). */
+  onAgentPointer?(tabId: string, pointer: AgentPointerState): void;
 }
 
 /** Key presses typed one by one; longer text is inserted in one go after this many characters. */
@@ -46,7 +53,29 @@ function takesOver(event: BrowserInputEvent): boolean {
 }
 
 export class InputRouter {
-  constructor(private readonly deps: InputRouterDeps) {}
+  private readonly agentPointers = new Map<string, AgentPointerState>();
+
+  constructor(private readonly deps: InputRouterDeps) {
+    deps.arbiter.onRevoke((lease) => {
+      const prev = this.agentPointers.get(lease.tabId);
+      if (prev?.pressed) {
+        const next: AgentPointerState = { ...prev, pressed: false };
+        this.agentPointers.set(lease.tabId, next);
+        this.deps.onAgentPointer?.(lease.tabId, { ...next });
+      }
+    });
+  }
+
+  /** Last known agent pointer state for a tab, in rounded page DIP coordinates. */
+  agentPointer(tabId: string): AgentPointerState | null {
+    const state = this.agentPointers.get(tabId);
+    return state ? { ...state } : null;
+  }
+
+  /** Drop per-tab pointer state when a tab closes. */
+  forgetTab(tabId: string): void {
+    this.agentPointers.delete(tabId);
+  }
 
   /** User input from the canvas. While the agent drives, a real action takes over and is swallowed. */
   async dispatchUser(tabId: string, target: InputTarget, event: BrowserInputEvent): Promise<void> {
@@ -60,7 +89,26 @@ export class InputRouter {
   /** Agent input under a live lease (checked before every synthetic event). */
   async dispatchAgent(tabId: string, target: InputTarget, lease: ControlLease, event: BrowserInputEvent): Promise<void> {
     this.deps.arbiter.assertLease(tabId, lease.id);
-    if (event.kind === 'mouse' || event.kind === 'wheel') this.deps.onAgentPointer?.(tabId, event.x, event.y);
+    if (event.kind === 'mouse' || event.kind === 'wheel') {
+      const prev = this.agentPointers.get(tabId);
+      const x = Math.round(event.x);
+      const y = Math.round(event.y);
+      let pressed = prev?.pressed ?? false;
+      let clickSeq = prev?.clickSeq ?? 0;
+      if (event.kind === 'mouse') {
+        if (event.type === 'down') {
+          pressed = true;
+          clickSeq += 1;
+        } else if (event.type === 'up') {
+          pressed = false;
+        } else if (event.type === 'move') {
+          pressed = event.buttons.length > 0;
+        }
+      }
+      const next: AgentPointerState = { x, y, pressed, clickSeq };
+      this.agentPointers.set(tabId, next);
+      this.deps.onAgentPointer?.(tabId, { ...next });
+    }
     await this.apply(tabId, target, event, 'agent');
   }
 

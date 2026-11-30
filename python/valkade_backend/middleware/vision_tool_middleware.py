@@ -11,11 +11,14 @@ from langgraph.prebuilt.tool_node import ToolCallRequest
 from langgraph.types import Command
 
 from valkade_backend.llm.messages import stringify_content
+from valkade_backend.tools.browser_tools import BROWSER_SCREENSHOT_NAME
 from valkade_backend.tools.workspace_image import (
     READ_WORKSPACE_IMAGE_NAME,
     VisionImagePayload,
     load_workspace_image,
 )
+
+_VISION_TOOL_NAMES: frozenset[str] = frozenset({READ_WORKSPACE_IMAGE_NAME, BROWSER_SCREENSHOT_NAME})
 
 
 def vision_human_content_for_payload(
@@ -153,15 +156,15 @@ class VisionImageInjectionMiddleware(AgentMiddleware):
     ) -> ToolMessage | Command:
         result = await handler(request)
         name = str(request.tool_call.get('name') or '')
-        if name != READ_WORKSPACE_IMAGE_NAME:
+        if name not in _VISION_TOOL_NAMES:
             return result
 
         payload = _payload_from_tool_result(result)
-        if payload is None:
+        if payload is None and name == READ_WORKSPACE_IMAGE_NAME:
             payload = _payload_from_tool_args(request, result)
         if payload is None:
             return result
 
         tm = _tool_message_from_result(result, request, name)
-        vision_msg = HumanMessage(content=_vision_human_content(payload))
+        vision_msg = HumanMessage(content=vision_human_content_for_payload(payload, source=name))
         return Command(update={'messages': [tm, vision_msg]})

@@ -11,6 +11,7 @@ const TAB = '0f8fad5b-d9cb-469f-a165-70867728950e';
 const agent = {
   listTabs: vi.fn(),
   snapshot: vi.fn(),
+  screenshot: vi.fn(),
   waitFor: vi.fn(),
   navigate: vi.fn(),
   click: vi.fn(),
@@ -53,7 +54,7 @@ describe('browser broker', () => {
     const env = browserBrokerEnvironment();
     expect((await fetch(`${env.BROWSER_URL}/tabs`, { method: 'POST', body: '{}' })).status).toBe(403);
     expect((await call('tabs', { session_id: 's' }, { Origin: 'https://evil.example' })).status).toBe(403);
-    expect((await call('screenshot', { session_id: 's' })).status).toBe(404);
+    expect((await call('evaluate', { session_id: 's' })).status).toBe(404);
     expect((await fetch(`${env.BROWSER_URL}/tabs`, { headers: { Authorization: `Bearer ${env.BROWSER_TOKEN}` } })).status).toBe(404);
     expect(agent.listTabs).not.toHaveBeenCalled();
   });
@@ -82,8 +83,10 @@ describe('browser broker', () => {
     expect((await call('key', { session_id: 's', key: 'v', modifiers: ['ctrl'] })).status).toBe(403);
     expect((await call('history', { session_id: 's', action: 'close' })).status).toBe(400);
     expect((await call('wait', { session_id: 's', timeout_ms: 99_999 })).status).toBe(400);
+    expect((await call('screenshot', { session_id: 's', full_page: 'yes' })).status).toBe(400);
     expect(agent.click).not.toHaveBeenCalled();
     expect(agent.pressKey).not.toHaveBeenCalled();
+    expect(agent.screenshot).not.toHaveBeenCalled();
   });
 
   it('runs operations and shapes results', async () => {
@@ -115,6 +118,17 @@ describe('browser broker', () => {
     agent.type.mockResolvedValue({ tabId: TAB, url: 'https://a.example/', title: 'A', navigated: true });
     await call('type', { session_id: 's1', tab_id: TAB, ref: 'e3', text: 'hi', submit: true, expect_label: 'textbox "Q"' });
     expect(agent.type).toHaveBeenCalledWith('s1', { tabId: TAB, ref: 'e3', text: 'hi', submit: true, expectLabel: 'textbox "Q"' });
+    agent.screenshot.mockResolvedValue({
+      tabId: TAB, url: 'https://a.example/', title: 'A', width: 800, height: 4096, fullPage: true,
+      imageUrl: `nemo-asset://capture/${'a'.repeat(32)}.png`, mimeType: 'image/jpeg', dataBase64: 'AAAA',
+    });
+    expect(await (await call('screenshot', { session_id: 's1', tab_id: TAB, full_page: true })).json()).toEqual({
+      tab_id: TAB, url: 'https://a.example/', title: 'A', width: 800, height: 4096, full_page: true,
+      image_url: `nemo-asset://capture/${'a'.repeat(32)}.png`, mime_type: 'image/jpeg', data_base64: 'AAAA',
+    });
+    expect(agent.screenshot).toHaveBeenCalledWith('s1', { tabId: TAB, fullPage: true });
+    await call('screenshot', { session_id: 's1' });
+    expect(agent.screenshot).toHaveBeenLastCalledWith('s1', {});
   });
 
   it('maps agent errors to fixed codes', async () => {

@@ -1,7 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { BrowserInputEvent } from '../../../shared/browser/browser-input';
+import {
+  DEFAULT_AGENT_POINTER_MOTION,
+  initialPointerOrigin,
+  planPointerPath,
+  randomDelay,
+} from './agent-pointer-motion';
 import { ControlArbiter } from './control-arbiter';
-import { InputRouter, type InputTarget } from './input-router';
+import { InputRouter, type AgentPointerState, type InputTarget } from './input-router';
 import { blockedAgentKeyReason, electronKeyCode, normalizeAgentKey, normalizeAgentModifiers, translateInput } from './input-translate';
 
 const key = (k: string, mods: string[] = [], type: 'down' | 'up' = 'down', code = ''): BrowserInputEvent =>
@@ -155,5 +161,83 @@ describe('InputRouter', () => {
     const router = new InputRouter({ arbiter, platform: 'win32', recorder: () => ({ active: true, record, sampleFrame: vi.fn(), close: vi.fn() }), includeTypedText: () => false });
     await router.dispatchUser('t1', fakeTarget(), key('x'));
     expect(record).toHaveBeenCalledWith({ kind: 'input', actor: 'user', input: { kind: 'key', type: 'down', key: '•' } });
+  });
+
+  it('tracks rounded agent pointer coordinates, pressed state, clickSeq, revoke reset, and forgetTab', async () => {
+    const arbiter = new ControlArbiter();
+    const emitted: AgentPointerState[] = [];
+    const router = new InputRouter({
+      arbiter,
+      platform: 'win32',
+      recorder: () => null,
+      includeTypedText: () => false,
+      onAgentPointer: (_tabId, pointer) => emitted.push(pointer),
+    });
+    const target = fakeTarget();
+    const lease = arbiter.acquire('t1', { id: 's1', label: 'Agent' });
+
+    await router.dispatchAgent('t1', target, lease, { kind: 'mouse', type: 'move', x: 10.4, y: 20.6, button: 'left', buttons: [], clickCount: 0, modifiers: [] });
+    await router.dispatchAgent('t1', target, lease, { kind: 'mouse', type: 'down', x: 10.4, y: 20.6, button: 'left', buttons: ['left'], clickCount: 1, modifiers: [] });
+    expect(router.agentPointer('t1')).toEqual({ x: 10, y: 21, pressed: true, clickSeq: 1 });
+
+    // Revoking the lease clears the pressed flag so the cursor cannot stay stuck depressed.
+    arbiter.takeOver('t1', 'user-button');
+    expect(router.agentPointer('t1')).toEqual({ x: 10, y: 21, pressed: false, clickSeq: 1 });
+    expect(emitted).toEqual([
+      { x: 10, y: 21, pressed: false, clickSeq: 0 },
+      { x: 10, y: 21, pressed: true, clickSeq: 1 },
+      { x: 10, y: 21, pressed: false, clickSeq: 1 },
+    ]);
+
+    router.forgetTab('t1');
+    expect(router.agentPointer('t1')).toBeNull();
+  });
+});
+
+describe('agent pointer motion', () => {
+  it('picks random delays strictly within inclusive bounds', () => {
+    expect(randomDelay([25, 75], () => 0)).toBe(25);
+    expect(randomDelay([25, 75], () => 0.999999)).toBe(75);
+    expect(randomDelay([45, 110], () => 0.5)).toBe(78);
+    expect(randomDelay([30, 30], () => 0.2)).toBe(30);
+  });
+
+  it('plans curved pixel-exact trajectories clamped inside the viewport with randomized step delays', () => {
+    let seed = 17;
+    const rng = () => {
+      seed = (seed * 16807) % 2147483647;
+      return (seed - 1) / 2147483646;
+    };
+    const viewport = { width: 800, height: 600 };
+    const steps = planPointerPath({ x: 40, y: 50 }, { x: 640, y: 420 }, viewport, DEFAULT_AGENT_POINTER_MOTION, rng);
+
+    expect(steps.length).toBeGreaterThanOrEqual(DEFAULT_AGENT_POINTER_MOTION.minSteps);
+    expect(steps.length).toBeLessThanOrEqual(DEFAULT_AGENT_POINTER_MOTION.maxSteps);
+    expect(steps[0]!.delayMs).toBe(0);
+    expect(steps[steps.length - 1]).toMatchObject({ x: 640, y: 420 });
+
+    for (let i = 0; i < steps.length; i++) {
+      const step = steps[i]!;
+      expect(Number.isInteger(step.x)).toBe(true);
+      expect(Number.isInteger(step.y)).toBe(true);
+      expect(step.x).toBeGreaterThanOrEqual(0);
+      expect(step.x).toBeLessThan(viewport.width);
+      expect(step.y).toBeGreaterThanOrEqual(0);
+      expect(step.y).toBeLessThan(viewport.height);
+      if (i > 0) {
+        expect(step.delayMs).toBeGreaterThanOrEqual(DEFAULT_AGENT_POINTER_MOTION.stepDelayMs[0]);
+        expect(step.delayMs).toBeLessThanOrEqual(DEFAULT_AGENT_POINTER_MOTION.stepDelayMs[1]);
+        expect(step.x === steps[i - 1]!.x && step.y === steps[i - 1]!.y).toBe(false);
+      }
+    }
+
+    // Already on target pixel -> no steps needed.
+    expect(planPointerPath({ x: 100, y: 200 }, { x: 100, y: 200 }, viewport, DEFAULT_AGENT_POINTER_MOTION, rng)).toEqual([]);
+
+    // First-move origin stays inside the viewport and away from a center target.
+    const origin = initialPointerOrigin({ x: 400, y: 300 }, viewport, rng);
+    expect(origin.x).toBeGreaterThanOrEqual(0);
+    expect(origin.x).toBeLessThan(viewport.width);
+    expect(Math.hypot(origin.x - 400, origin.y - 300)).toBeGreaterThanOrEqual(30);
   });
 });
