@@ -91,6 +91,7 @@ describe('buildApplicationMenuTemplate File menu', () => {
       'New Folder',
       'New Agent',
       'New Terminal',
+      'New Browser Tab',
       'Exit',
     ]);
     const submenu = fileMenu().submenu as Electron.MenuItemConstructorOptions[];

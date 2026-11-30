@@ -275,3 +275,27 @@
 .chat-main-tab:hover .chat-main-tab-close--unsaved .chat-main-tab-close-x {
   visibility: visible;
 }
+
+/* Integrated-browser tabs */
+.chat-main-tab-favicon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  border-radius: 2px;
+}
+
+.chat-main-tab-icon--agent {
+  color: var(--t-primary);
+}
+
+.chat-main-tab-icon--loading {
+  animation: chat-main-tab-loading 1.2s linear infinite;
+}
+
+.chat-main-tab-icon--sleeping {
+  opacity: 0.5;
+}
+
+@keyframes chat-main-tab-loading {
+  to { transform: rotate(360deg); }
+}

@@ -277,3 +277,29 @@ Successful results contain only a compact summary and
 `![Webpage screenshot](nemo-asset://capture/<32 lowercase hex>.png)`, never image
 base64. The model must embed that exact Markdown image in its reply; receiving
 the result does not imply the model has visually inspected the image.
+
+## 12. Integrated browser (`browser_*`)
+
+Settings → Tools → **Allow agent to use the browser** binds the browser tools; it is
+independent of **Allow web access**. The browser profile is shared with the user, so
+the agent acts with the user's logins. Sub-agents never get these tools.
+
+| Tool | Kind | Bound |
+|---|---|---|
+| `browser_tabs`, `browser_snapshot`, `browser_wait` | read | always (setting on) |
+| `browser_navigate`, `browser_click`, `browser_hover`, `browser_type`, `browser_scroll`, `browser_press_key`, `browser_history` | action | Editor mode only; accept-command card unless Auto Run is on |
+
+`tools/browser_tools.py` talks to Electron's private browser broker
+(`VALKADE_BROWSER_URL` / `VALKADE_BROWSER_TOKEN`, separate from the screenshot broker)
+with the same loopback rules: bearer auth, no proxies or redirects, capped responses.
+Electron is authoritative: it re-reads the setting on every request, applies the
+navigation policy (public sites and localhost only; LAN, `file:`, app schemes and
+ValkAde's own loopback ports are blocked), holds per-tab control leases (user input
+takes over and fails the agent's calls with `user_control`), and refuses to type into
+password, one-time-code and card fields. Python only pre-checks URLs before the
+approval card (no DNS) and shapes results.
+
+Snapshots are accessibility trees with element refs (`e12`) fenced as untrusted page
+content. Refs stay valid within one document; clicks and types send the ref's label so
+Electron can refuse a ref that now points at a different element. Results never echo
+typed text.

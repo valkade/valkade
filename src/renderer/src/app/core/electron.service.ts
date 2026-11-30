@@ -2,6 +2,7 @@
  * Bridges Angular to `window.electronAPI`: IPC invokes, and RxJS streams for push events from main.
  * Runs listener setup once in the constructor; all methods no-op or resolve empty when not in Electron.
  */
+import type { BrowserApi } from '../../../../preload/apis/browser-api';
 import { Injectable, NgZone } from '@angular/core';
 import type { ScreenshotAssetStatus, ScreenshotStorageStats } from '@shared/screenshot-retention';
 import type {
@@ -144,6 +145,7 @@ const FALLBACK_APP_CONFIG: AppConfig = {
     allowStagingOverlayCommands: false,
     exposeAllWorkspaceFiles: false,
     allowWebAccess: false,
+    allowBrowserControl: false,
     searxngBaseUrl: '',
     webSearchProvider: 'auto',
     extraUserPath: '',
@@ -599,6 +601,11 @@ export class ElectronService {
 
   get isElectron(): boolean {
     return !!this.api;
+  }
+
+  /** Integrated browser IPC (see `features/browser/browser-tab-store.ts`); undefined outside Electron. */
+  get browser(): BrowserApi | undefined {
+    return this.api;
   }
 
   constructor(private zone: NgZone) {

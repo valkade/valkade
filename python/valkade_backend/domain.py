@@ -437,6 +437,8 @@ class RuntimeToolsConfig:
     expose_all_workspace_files: bool = False
     #: When True, bind ``web_search`` / ``fetch_url`` agent tools (Settings → Tools).
     allow_web_access: bool = False
+    #: When True, bind the ``browser_*`` tools that drive the integrated browser (shared profile).
+    allow_browser_control: bool = False
     #: SearXNG instance base URL for ``web_search`` (e.g. ``http://127.0.0.1:8080``).
     searxng_base_url: str = ''
     #: ``web_search`` backend: ``auto`` (SearXNG when a base URL is set, else the built-in

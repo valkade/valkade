@@ -1,0 +1,374 @@
+app-browser-view {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  width: 100%;
+}
+
+app-browser-view .browser-view {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  width: 100%;
+  background: var(--t-bg-deep);
+  color: var(--t-fg);
+}
+
+/* ── Toolbar ─────────────────────────────────────────────────────────────── */
+
+app-browser-view .browser-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.3rem 0.5rem;
+  background: var(--t-panel);
+  border-bottom: 1px solid var(--t-border-subtle);
+  flex-shrink: 0;
+  min-height: 36px;
+}
+
+app-browser-view .browser-toolbar__nav,
+app-browser-view .browser-toolbar__badges {
+  display: flex;
+  align-items: center;
+  gap: 0.2rem;
+  flex-shrink: 0;
+}
+
+app-browser-view .browser-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.3rem;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 0.3rem;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--t-fg);
+  font: inherit;
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+
+app-browser-view .browser-btn:hover:not(:disabled) {
+  background: var(--t-hover-bg);
+}
+
+app-browser-view .browser-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+app-browser-view .browser-btn--text {
+  padding: 0 0.5rem;
+  border: 1px solid var(--t-border-subtle);
+}
+
+app-browser-view .browser-btn--danger {
+  color: var(--t-log-level-error);
+}
+
+app-browser-view .browser-address {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  padding: 0 0.55rem;
+  gap: 0.4rem;
+  border: 1px solid var(--t-border-subtle);
+  border-radius: 14px;
+  background: var(--t-input-bg, var(--t-bg));
+  overflow: hidden;
+}
+
+app-browser-view .browser-address:focus-within {
+  border-color: var(--t-primary);
+}
+
+app-browser-view .browser-address__icon {
+  flex-shrink: 0;
+  color: var(--t-text-muted);
+}
+
+app-browser-view .browser-address__icon.is-secure {
+  color: var(--t-fg);
+}
+
+app-browser-view .browser-address__input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--t-input-fg, var(--t-fg));
+  font: inherit;
+  font-size: 0.8rem;
+}
+
+app-browser-view .browser-address__loading {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2px;
+  width: 30%;
+  background: var(--t-primary);
+  animation: browser-loading 1.1s ease-in-out infinite;
+}
+
+@keyframes browser-loading {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(340%); }
+}
+
+app-browser-view .browser-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.1rem 0.45rem;
+  border-radius: 10px;
+  border: 1px solid var(--t-border-subtle);
+  font-size: 0.72rem;
+  color: var(--t-text-muted);
+  white-space: nowrap;
+}
+
+app-browser-view .browser-badge--agent {
+  border-color: var(--t-primary);
+  color: var(--t-primary);
+}
+
+app-browser-view .browser-badge--recording {
+  color: var(--t-log-level-error);
+}
+
+app-browser-view .browser-rec-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--t-log-level-error);
+}
+
+/* ── Bars ────────────────────────────────────────────────────────────────── */
+
+app-browser-view .browser-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  padding: 0.35rem 0.7rem;
+  font-size: 0.78rem;
+  background: var(--t-panel);
+  border-bottom: 1px solid var(--t-border-subtle);
+}
+
+app-browser-view .browser-bar__actions {
+  display: flex;
+  gap: 0.3rem;
+}
+
+app-browser-view .browser-stage .browser-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  z-index: 3;
+  justify-content: flex-start;
+}
+
+app-browser-view .browser-bar--blocked {
+  color: var(--t-log-level-warning);
+}
+
+/* ── Stage ───────────────────────────────────────────────────────────────── */
+
+app-browser-view .browser-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  background: #fff;
+  touch-action: none;
+}
+
+/* The page at its own size, anchored top-left: never stretched to the stage (that blurs it and
+   skews pointer coordinates). Width/height come from the frame; until then it fills the stage. */
+app-browser-view .browser-canvas {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  cursor: inherit;
+}
+
+/* Device pixels map 1:1: nearest sampling keeps text crisp even on a fractional stage offset. */
+app-browser-view .browser-canvas.is-pixel-exact {
+  image-rendering: pixelated;
+}
+
+app-browser-view .browser-canvas.is-hidden {
+  visibility: hidden;
+}
+
+/* Receives keyboard focus for the page; invisible but focusable (IME needs a real text field). */
+app-browser-view .browser-key-sink {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  resize: none;
+  pointer-events: none;
+}
+
+app-browser-view .browser-agent-frame {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  border: 2px solid var(--t-primary);
+  pointer-events: none;
+}
+
+app-browser-view .browser-agent-pointer {
+  position: absolute;
+  z-index: 2;
+  width: 14px;
+  height: 14px;
+  margin: -7px 0 0 -7px;
+  border-radius: 50%;
+  border: 2px solid var(--t-primary);
+  background: color-mix(in srgb, var(--t-primary) 35%, transparent);
+  pointer-events: none;
+  transition: left 0.12s ease-out, top 0.12s ease-out;
+}
+
+app-browser-view .browser-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  background: var(--t-bg-deep);
+  color: var(--t-fg);
+  font-size: 0.85rem;
+}
+
+app-browser-view .browser-find {
+  position: absolute;
+  top: 0.4rem;
+  right: 0.6rem;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 0.2rem;
+  padding: 0.25rem 0.35rem;
+  border: 1px solid var(--t-border-subtle);
+  border-radius: 8px;
+  background: var(--t-panel);
+  box-shadow: var(--t-elev-shadow, 0 4px 16px rgb(0 0 0 / 0.25));
+}
+
+app-browser-view .browser-find__input {
+  width: 12rem;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--t-fg);
+  font: inherit;
+  font-size: 0.8rem;
+}
+
+app-browser-view .browser-find__count {
+  min-width: 3rem;
+  text-align: right;
+  font-size: 0.72rem;
+  color: var(--t-text-muted);
+}
+
+app-browser-view .browser-menu-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+}
+
+app-browser-view .browser-menu {
+  position: absolute;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  min-width: 11rem;
+  padding: 0.25rem;
+  border: 1px solid var(--t-border-subtle);
+  border-radius: 8px;
+  background: var(--t-panel);
+  box-shadow: var(--t-elev-shadow, 0 4px 16px rgb(0 0 0 / 0.25));
+}
+
+app-browser-view .browser-menu__item {
+  padding: 0.35rem 0.6rem;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--t-fg);
+  font: inherit;
+  font-size: 0.8rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+app-browser-view .browser-menu__item:hover:not(:disabled) {
+  background: var(--t-hover-bg);
+}
+
+app-browser-view .browser-menu__item:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+app-browser-view .browser-toasts {
+  position: absolute;
+  right: 0.6rem;
+  bottom: 0.6rem;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.35rem;
+  pointer-events: none;
+}
+
+app-browser-view .browser-toast {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  max-width: 24rem;
+  padding: 0.35rem 0.5rem;
+  border: 1px solid var(--t-border-subtle);
+  border-radius: 8px;
+  background: var(--t-panel);
+  font-size: 0.78rem;
+  pointer-events: auto;
+}
+
+app-browser-view .browser-toast--warning {
+  border-color: var(--t-log-level-warning);
+}
+
+app-browser-view .browser-toast__text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

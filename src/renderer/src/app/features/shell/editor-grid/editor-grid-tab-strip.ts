@@ -24,6 +24,7 @@ import {
   type CdkDragStart,
 } from '@angular/cdk/drag-drop';
 import { LucideAngularModule } from 'lucide-angular';
+import { BrowserTabStore } from '../../browser/browser-tab-store';
 import {
   applyFileTabStripWheelScroll,
   chatFileTabBasename,
@@ -57,6 +58,7 @@ export interface EditorGridTabStripPointer {
 export class EditorGridTabStripComponent {
   private readonly destroyRef = inject(DestroyRef);
   private readonly inj = inject(Injector);
+  private readonly browserTabs = inject(BrowserTabStore);
 
   readonly slotId = input.required<string>();
   readonly tabs = input<readonly ChatFileTab[]>([]);
@@ -137,6 +139,9 @@ export class EditorGridTabStripComponent {
 
   /** Lower-case extension for the file icon tint (`css`, `ts`, …); empty when there is none. */
   protected extension(tab: ChatFileTab): string {
+    if (tab.browser) {
+      return '';
+    }
     const name = chatFileTabBasename(tab);
     const dot = name.lastIndexOf('.');
     return dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
@@ -150,7 +155,29 @@ export class EditorGridTabStripComponent {
     return this.detachedKeys().has(chatFileTabModelKey(tab));
   }
 
+  protected browserFavicon(id: string): string | null {
+    return this.browserTabs.states().get(id)?.faviconDataUrl ?? null;
+  }
+
+  protected browserLoading(id: string): boolean {
+    return !!this.browserTabs.states().get(id)?.loading;
+  }
+
+  protected browserAgentDriving(id: string): boolean {
+    return this.browserTabs.states().get(id)?.control.mode === 'agent';
+  }
+
+  protected browserUnloaded(id: string): boolean {
+    const state = this.browserTabs.states().get(id);
+    return !state || (state.unloaded && !state.loading);
+  }
+
   protected title(tab: ChatFileTab): string | null {
+    if (tab.browser) {
+      const state = this.browserTabs.states().get(tab.browser.id);
+      const url = state?.url || tab.browser.url;
+      return this.browserUnloaded(tab.browser.id) ? `${url} (sleeping)` : url;
+    }
     if (tab.outsideWorkspace) {
       return 'This file is outside of the workspace.';
     }

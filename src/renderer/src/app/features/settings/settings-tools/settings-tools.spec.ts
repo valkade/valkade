@@ -23,6 +23,7 @@ function setup(subTab = 'webTools') {
     exposeAllWorkspaceFiles: () => false,
     commandLineExplainStep: () => false,
     allowWebAccess: () => false,
+    allowBrowserControl: () => false,
     webSearchProvider: () => 'auto',
     webSearchEngines: () => [],
     webSearchUserAgent: () => '',
@@ -68,6 +69,7 @@ describe('web search Tools settings', () => {
     fixture.detectChanges();
     const text = (fixture.nativeElement as HTMLElement).textContent;
     expect(text).toContain('Allow web access');
+    expect(text).toContain('Allow agent to use the browser');
     expect(text).not.toContain('Web search provider');
     expect(text).not.toContain('SearXNG base URL');
   });

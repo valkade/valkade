@@ -4,6 +4,7 @@ import { normalizeLmStudioSettings } from '../../shared/lm-studio-ipc';
 import { normalizeOpenAiCompatSettings } from '../../shared/openai-compat';
 import { createHash, randomUUID } from 'crypto';
 import { normalizeScreenshotRetention } from '../../shared/screenshot-retention';
+import { normalizeBrowserSettings } from '../../shared/browser/browser-settings';
 import { promises as fs } from 'fs';
 import path = require('path');
 const syncFs = require('fs');
@@ -1970,6 +1971,15 @@ export function migrateConfig(config: AppConfig): AppConfig {
       wt.allowWebAccess = false;
       migrated = true;
     }
+    const allowBrowserRaw = (wt as unknown as { allowBrowserControl?: unknown }).allowBrowserControl;
+    if (typeof allowBrowserRaw === 'string') {
+      const s = allowBrowserRaw.trim().toLowerCase();
+      wt.allowBrowserControl = s === 'true' || s === '1' || s === 'yes' || s === 'on';
+      migrated = true;
+    } else if (typeof allowBrowserRaw !== 'boolean') {
+      wt.allowBrowserControl = false;
+      migrated = true;
+    }
     const searxngRaw = (wt as unknown as { searxngBaseUrl?: unknown }).searxngBaseUrl;
     if (typeof searxngRaw !== 'string') {
       wt.searxngBaseUrl = '';
@@ -2156,6 +2166,12 @@ export function migrateConfig(config: AppConfig): AppConfig {
     migrated = true;
   }
   if (stripLegacyHfTokens(newConfig.llmProviders)) {
+    migrated = true;
+  }
+
+  const browserSettings = normalizeBrowserSettings((newConfig as AppConfig).browser);
+  if (JSON.stringify((newConfig as AppConfig).browser) !== JSON.stringify(browserSettings)) {
+    (newConfig as AppConfig).browser = browserSettings;
     migrated = true;
   }
 
@@ -2572,6 +2588,8 @@ export function mergeSettingsConfigSave(disk: AppConfig, client: AppConfig): App
     ...clientMigrated,
     llmProviders: keepDiskClaudeModel(disk.llmProviders, clientMigrated.llmProviders),
     workspaceTools: { ...clientMigrated.workspaceTools, screenshotRetention },
+    // Settings has no browser section yet; a client that omits it must not reset the disk value.
+    browser: normalizeBrowserSettings(client.browser ?? disk.browser),
     // Tutorial transitions have their own revision-checked IPC; a stale Settings draft
     // must never resurrect dismissed phases or move the committed cursor backwards.
     tutorial: isTutorialProgressSupported(disk.tutorial) ? normalizeTutorialProgress(disk.tutorial) : disk.tutorial,

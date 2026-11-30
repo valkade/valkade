@@ -116,6 +116,11 @@ function buildFileMenuTemplate(): Electron.MenuItemConstructorOptions {
         enabled: hasWorkspace,
         click: () => sendFileMenuCommand('new-terminal'),
       },
+      {
+        label: 'New Browser Tab',
+        enabled: hasWorkspace,
+        click: () => sendFileMenuCommand('new-browser-tab'),
+      },
       { label: 'Exit', role: 'quit' },
     ],
   };

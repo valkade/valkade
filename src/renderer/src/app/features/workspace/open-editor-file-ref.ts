@@ -1,3 +1,4 @@
+import { browserTabId, isBrowserTabId } from '@shared/browser/browser-tab-id';
 import { normalizePathSlashes } from '../../utils/workspace-relative-path';
 
 /** Open file reference for Monaco model lifecycle (workspace or external). */
@@ -18,6 +19,15 @@ export function turnDiffModelKey(userMessageId: string, relativePath: string): s
 
 export function isTurnDiffModelKey(modelKey: string | null | undefined): boolean {
   return !!modelKey?.startsWith(TURN_DIFF_MODEL_KEY_PREFIX);
+}
+
+/** Browser tabs use `browser:<uuid>` as both tab id and model key; they have no Monaco model. */
+export function browserTabModelKey(uuid: string): string {
+  return browserTabId(uuid);
+}
+
+export function isBrowserTabModelKey(modelKey: string | null | undefined): boolean {
+  return !!modelKey && isBrowserTabId(modelKey);
 }
 
 export function editorModelKeyForRelativePath(relativePath: string): string {

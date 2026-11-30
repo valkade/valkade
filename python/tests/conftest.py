@@ -35,6 +35,8 @@ for _suffix in (
     'SIDECAR_TOKEN',
     'SCREENSHOT_URL',
     'SCREENSHOT_TOKEN',
+    'BROWSER_URL',
+    'BROWSER_TOKEN',
     'PYTHON_PORT',
     'JAVA_LSP_CACHE_DIR',
     'RUNTIME_DIR',

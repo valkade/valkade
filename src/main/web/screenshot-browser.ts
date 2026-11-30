@@ -1,9 +1,10 @@
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { app, BrowserWindow, session } from 'electron';
+import { BrowserWindow, session } from 'electron';
 import { loadConfigSync } from '../config/load-save';
 import { broadcastToAppWindows } from '../ipc/handlers/theme-broadcast';
+import { authorizeBrokerRequest, createLoopbackBroker, readBodyText, replyJson } from './loopback-broker';
 import { saveCaptureAsset } from './screenshot-assets';
 import { CaptureNetwork, captureUrl, captureUserAgent } from './screenshot-network';
 
@@ -133,75 +134,52 @@ export async function captureWebpage(input: ScreenshotRequest): Promise<{
   }
 }
 
-let broker: ReturnType<typeof createServer> | undefined;
-let starting: Promise<void> | undefined;
-let token = '';
-let endpoint = '';
 let busy = false;
+
+const broker = createLoopbackBroker('/capture', handleCapture, 'Screenshot unavailable.');
 
 /** Broker wiring for the sidecar, keyed by env suffix (``server.ts`` adds the ``VALKADE_`` prefix). */
 export function screenshotBrokerEnvironment(): Record<string, string> {
-  return { SCREENSHOT_URL: endpoint, SCREENSHOT_TOKEN: token };
+  return { SCREENSHOT_URL: broker.endpoint, SCREENSHOT_TOKEN: broker.token };
 }
 
-function reply(response: ServerResponse, status: number, value: object): void {
-  response.writeHead(status, {
-    'Content-Type': 'application/json', 'Cache-Control': 'no-store',
-    'X-Content-Type-Options': 'nosniff',
-  });
-  response.end(JSON.stringify(value));
+/** Port of the running broker (0 before start); reserved so the browser agent cannot reach it. */
+export function screenshotBrokerPort(): number {
+  return broker.port;
 }
 
 async function handleCapture(request: IncomingMessage, response: ServerResponse): Promise<void> {
-  const expected = Buffer.from(`Bearer ${token}`);
-  const provided = Buffer.from(request.headers.authorization ?? '');
-  if (request.headers.origin || request.headers.host !== new URL(endpoint).host ||
-      provided.length !== expected.length || !timingSafeEqual(provided, expected)) {
-    reply(response, 403, { error: 'Forbidden' });
+  if (!authorizeBrokerRequest(request, broker.token, broker.endpoint)) {
+    replyJson(response, 403, { error: 'Forbidden' });
     return;
   }
   if (request.method !== 'POST' || request.url !== '/capture') {
-    reply(response, 404, { error: 'Not found' });
+    replyJson(response, 404, { error: 'Not found' });
     return;
   }
   if (busy || !loadConfigSync().workspaceTools.allowWebAccess) {
-    reply(response, 429, { error: busy ? 'Another screenshot is in progress.' : 'Web access is disabled.' });
+    replyJson(response, 429, { error: busy ? 'Another screenshot is in progress.' : 'Web access is disabled.' });
     return;
   }
   busy = true;
   try {
-    let text = '';
-    for await (const chunk of request) {
-      text += Buffer.from(chunk).toString('utf8');
-      if (Buffer.byteLength(text) > 8192) throw new Error('Screenshot request is too large.');
+    let text: string;
+    try {
+      text = await readBodyText(request, 8192);
+    } catch {
+      throw new Error('Screenshot request is too large.');
     }
     const input = validateScreenshotRequest(JSON.parse(text));
     const result = await captureWebpage(input);
-    reply(response, 200, result);
+    replyJson(response, 200, result);
   } catch (error) {
     // Do not echo remote HTML, query strings, credentials or server-provided errors.
-    reply(response, 400, { error: error instanceof Error && error.message.startsWith('Screenshot')
+    replyJson(response, 400, { error: error instanceof Error && error.message.startsWith('Screenshot')
       ? error.message : 'Screenshot failed or was blocked by the public-network policy.' });
   } finally { busy = false; }
 }
 
 /** Private authenticated callback for the managed Python sidecar, not a renderer IPC API. */
-export async function startScreenshotBroker(): Promise<void> {
-  if (endpoint) return;
-  if (starting) return starting;
-  starting = (async () => {
-    token = randomBytes(32).toString('hex');
-    broker = createServer((request, response) => {
-      void handleCapture(request, response).catch(() => reply(response, 500, { error: 'Screenshot unavailable.' }));
-    });
-    broker.requestTimeout = 10_000;
-    broker.headersTimeout = 5_000;
-    await new Promise<void>((resolve, reject) => {
-      broker!.once('error', reject);
-      broker!.listen(0, '127.0.0.1', () => resolve());
-    });
-    endpoint = `http://127.0.0.1:${(broker.address() as AddressInfo).port}/capture`;
-    app.once('will-quit', () => { broker?.close(); broker?.closeAllConnections(); });
-  })().finally(() => { starting = undefined; });
-  return starting;
+export function startScreenshotBroker(): Promise<void> {
+  return broker.start();
 }

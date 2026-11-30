@@ -1,0 +1,794 @@
+/**
+ * One integrated-browser tab in an editor-grid slot: toolbar, the canvas the page's frames are
+ * painted on, and the input capture that forwards mouse/wheel/keys to main. The page itself runs
+ * in a hidden offscreen Chromium window in the main process.
+ */
+import {
+  afterNextRender,
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  DestroyRef,
+  effect,
+  ElementRef,
+  inject,
+  input,
+  output,
+  signal,
+  untracked,
+  viewChild,
+  ViewEncapsulation,
+} from '@angular/core';
+import { LucideAngularModule } from 'lucide-angular';
+import type { BrowserContextAction, BrowserPermissionKind, BrowserViewport } from '@shared/browser/browser-ipc';
+import type { BrowserInputEvent } from '@shared/browser/browser-input';
+import { BROWSER_BLANK_URL } from '@shared/browser/browser-url';
+import type { ChatFileTabBrowser } from '../../shell/app-chat-file-tabs';
+import { BrowserFramePortBroker } from '../browser-frame-port-broker';
+import { BrowserTabStore } from '../browser-tab-store';
+import {
+  browserShortcutFor,
+  ClickCounter,
+  cssCursor,
+  keyToBrowserInput,
+  pointerToBrowserInput,
+  wheelToBrowserInput,
+  type BrowserShortcut,
+} from './browser-input-capture';
+import { createFramePainter, type FramePainter } from './frame-painter';
+import { PortFrameSource, SnapshotPollFrameSource, type FrameGeometry, type FrameSource } from './frame-source';
+
+const VIEWPORT_THROTTLE_MS = 50;
+/** Animation frames to wait for a just-shown panel to get a real size before attaching. */
+const SIZE_WAIT_FRAMES = 30;
+const PERMISSION_LABELS: Record<BrowserPermissionKind, string> = {
+  media: 'your camera or microphone',
+  geolocation: 'your location',
+  'clipboard-read': 'your clipboard',
+};
+
+interface MenuItem {
+  action: BrowserContextAction;
+  label: string;
+  disabled?: boolean;
+}
+
+function displayUrl(url: string | undefined): string {
+  return !url || url === BROWSER_BLANK_URL ? '' : url;
+}
+
+@Component({
+  selector: 'app-browser-view',
+  imports: [LucideAngularModule],
+  templateUrl: './browser-view.html',
+  styleUrl: './browser-view.css',
+  encapsulation: ViewEncapsulation.None,
+  changeDetection: ChangeDetectionStrategy.OnPush,
+})
+export class BrowserViewComponent {
+  private readonly store = inject(BrowserTabStore);
+  private readonly portBroker = inject(BrowserFramePortBroker);
+  private readonly destroyRef = inject(DestroyRef);
+
+  readonly tab = input<ChatFileTabBrowser | null>(null);
+  /** The panel is shown (active tab of its slot, chat not covering it). */
+  readonly visible = input(false);
+  /** The slot holding this view has focus. */
+  readonly focused = input(false);
+  /** The user clicked into the page (the shell focuses this slot). */
+  readonly surfaceFocused = output<void>();
+
+  private readonly stageRef = viewChild.required<ElementRef<HTMLElement>>('stage');
+  private readonly canvasRef = viewChild.required<ElementRef<HTMLCanvasElement>>('canvas');
+  private readonly keySinkRef = viewChild.required<ElementRef<HTMLTextAreaElement>>('keySink');
+  private readonly addressRef = viewChild<ElementRef<HTMLInputElement>>('address');
+  private readonly findInputRef = viewChild<ElementRef<HTMLInputElement>>('findInput');
+
+  protected readonly tabId = computed(() => this.tab()?.id ?? null);
+  protected readonly state = computed(() => {
+    const id = this.tabId();
+    return id ? this.store.states().get(id) ?? null : null;
+  });
+  protected readonly url = computed(() => this.state()?.url ?? this.tab()?.url ?? BROWSER_BLANK_URL);
+  protected readonly secure = computed(() => this.url().startsWith('https:'));
+  protected readonly loading = computed(() => !!this.state()?.loading);
+  protected readonly agentDriving = computed(() => this.state()?.control.mode === 'agent');
+  protected readonly userHold = computed(() => !!this.state()?.control.userHold);
+  protected readonly agentLabel = computed(() => this.state()?.control.agentLabel ?? 'Agent');
+  protected readonly cursor = computed(() => {
+    const id = this.tabId();
+    return this.agentDriving() ? 'default' : cssCursor(id ? this.store.cursors().get(id) : undefined);
+  });
+  protected readonly agentPointer = computed(() => {
+    const id = this.tabId();
+    return id && this.agentDriving() ? this.store.agentPointers().get(id) ?? null : null;
+  });
+  protected readonly permission = computed(() => {
+    const id = this.tabId();
+    return this.store.permissionRequests().find((r) => r.tabId === id) ?? null;
+  });
+  protected readonly permissionLabel = computed(() => {
+    const p = this.permission();
+    return p ? PERMISSION_LABELS[p.permission] : '';
+  });
+  protected readonly menu = computed(() => {
+    const m = this.store.contextMenu();
+    return m && m.tabId === this.tabId() ? m : null;
+  });
+  protected readonly menuPosition = computed(() => {
+    const m = this.menu();
+    if (!m) return { left: 0, top: 0 };
+    const stage = this.stageRef()?.nativeElement;
+    const stageW = stage?.clientWidth || this.viewport.width || 800;
+    const stageH = stage?.clientHeight || this.viewport.height || 600;
+    const menuW = 190;
+    const menuH = Math.max(40, this.menuItems().length * 30 + 12);
+    return {
+      left: Math.max(4, Math.min(m.x, Math.max(4, stageW - menuW - 4))),
+      top: Math.max(4, Math.min(m.y, Math.max(4, stageH - menuH - 4))),
+    };
+  });
+  protected readonly menuItems = computed<MenuItem[]>(() => {
+    const m = this.menu();
+    if (!m) return [];
+    const items: MenuItem[] = [];
+    if (m.linkUrl) items.push({ action: 'open-link-in-new-tab', label: 'Open link in new tab' }, { action: 'copy-link', label: 'Copy link address' });
+    if (m.srcUrl) items.push({ action: 'copy-image-address', label: 'Copy image address' });
+    if (m.isEditable) {
+      items.push(
+        { action: 'cut', label: 'Cut', disabled: !m.editFlags.canCut },
+        { action: 'copy', label: 'Copy', disabled: !m.editFlags.canCopy },
+        { action: 'paste', label: 'Paste', disabled: !m.editFlags.canPaste },
+        { action: 'select-all', label: 'Select all', disabled: !m.editFlags.canSelectAll },
+      );
+    } else if (m.selectionText) {
+      items.push({ action: 'copy', label: 'Copy' });
+    }
+    const state = this.state();
+    items.push(
+      { action: 'back', label: 'Back', disabled: !state?.canGoBack },
+      { action: 'forward', label: 'Forward', disabled: !state?.canGoForward },
+      { action: 'reload', label: 'Reload' },
+    );
+    return items;
+  });
+  protected readonly findResult = computed(() => {
+    const id = this.tabId();
+    return id ? this.store.findResults().get(id) ?? null : null;
+  });
+  protected readonly notices = computed(() => this.store.notices().filter((n) => n.tabId === this.tabId()));
+  protected readonly download = computed(() => this.store.downloads().find((d) => d.tabId === this.tabId()) ?? null);
+
+  protected readonly addressEditing = signal(false);
+  protected readonly addressDraft = signal('');
+  private readonly pendingAddress = signal<{
+    seq: number;
+    tabId: string;
+    url: string;
+    baselineUrl: string;
+    baselineError: { code: number; description: string; url: string } | null;
+    baselineBlockedAt: number | null;
+    sawLoading: boolean;
+  } | null>(null);
+  private pendingAddressSeq = 0;
+  protected readonly addressText = computed(() => {
+    if (this.addressEditing()) return this.addressDraft();
+    const pending = this.pendingAddress();
+    if (pending && pending.tabId === this.tabId()) return pending.url;
+    return displayUrl(this.url());
+  });
+  protected readonly findOpen = signal(false);
+  protected readonly findText = signal('');
+  protected readonly framesUnavailable = signal(false);
+  protected readonly connected = signal(false);
+  private readonly documentHidden = signal(typeof document !== 'undefined' && document.visibilityState === 'hidden');
+  /** True only when the tab is active in its slot AND the app window itself is visible. */
+  private readonly effectiveVisible = computed(() => this.visible() && !this.documentHidden());
+  /** Page size in CSS px of the latest frame: the canvas shows it 1:1 instead of stretching it. */
+  protected readonly frameCssSize = signal<{ width: number; height: number } | null>(null);
+  /** The tab renders at this display's pixel ratio, so device pixels map 1:1 (no resampling). */
+  protected readonly frameMatchesDisplay = signal(true);
+
+  private readonly platform: 'mac' | 'other' = /mac/i.test(navigator.platform) ? 'mac' : 'other';
+  private painter: FramePainter | null = null;
+  private source: FrameSource | null = null;
+  private attached: { tabId: string; epoch: number } | null = null;
+  private connecting: string | null = null;
+  private dprChangedWhileConnecting = false;
+  private viewport: BrowserViewport = { width: 0, height: 0, scaleFactor: 1 };
+  private viewportTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly clicks = new ClickCounter();
+  private pendingMove: PointerEvent | null = null;
+  private moveFrame = 0;
+  private composing = false;
+  private geometry: FrameGeometry | null = null;
+  private dprQuery: MediaQueryList | null = null;
+
+  private readonly onDocumentVisibility = (): void => {
+    this.documentHidden.set(document.visibilityState === 'hidden');
+  };
+
+  constructor() {
+    effect(() => {
+      const id = this.tabId();
+      const visible = this.effectiveVisible();
+      untracked(() => this.sync(id, visible));
+    });
+    effect(() => {
+      const id = this.tabId();
+      const url = this.url();
+      const state = this.state();
+      const pending = untracked(() => this.pendingAddress());
+      if (!pending) return;
+      const newError = !!state?.lastError && state.lastError !== pending.baselineError;
+      const newBlocked = !!state?.blocked && state.blocked.at !== pending.baselineBlockedAt;
+      if (pending.tabId !== id || url !== pending.baselineUrl || newError || newBlocked) {
+        this.pendingAddress.set(null);
+        return;
+      }
+      if (state?.loading && !pending.sawLoading) {
+        this.pendingAddress.set({ ...pending, sawLoading: true });
+      } else if (pending.sawLoading && !state?.loading) {
+        this.pendingAddress.set(null);
+      }
+    });
+    effect(() => {
+      const editing = this.addressEditing();
+      const text = this.addressText();
+      const el = this.addressRef()?.nativeElement;
+      if (el && !editing && el.value !== text) el.value = text;
+    });
+    afterNextRender(() => {
+      this.wireStage();
+      this.watchDevicePixelRatio();
+      document.addEventListener('visibilitychange', this.onDocumentVisibility);
+    });
+    this.destroyRef.onDestroy(() => {
+      this.disconnect();
+      if (this.viewportTimer) clearTimeout(this.viewportTimer);
+      if (this.moveFrame) cancelAnimationFrame(this.moveFrame);
+      this.dprQuery?.removeEventListener('change', this.onDprChange);
+      document.removeEventListener('visibilitychange', this.onDocumentVisibility);
+      this.painter?.dispose();
+    });
+  }
+
+  /** Ctrl/Cmd+F from the shell while this tab is active. */
+  openFind(): void {
+    this.findOpen.set(true);
+    setTimeout(() => {
+      const el = this.findInputRef()?.nativeElement;
+      el?.focus();
+      el?.select();
+    });
+  }
+
+  // ---- toolbar ------------------------------------------------------------------------------
+
+  protected back(): void {
+    this.command('back');
+  }
+
+  protected forward(): void {
+    this.command('forward');
+  }
+
+  protected reloadOrStop(): void {
+    this.command(this.loading() ? 'stop' : 'reload');
+  }
+
+  protected onAddressFocus(): void {
+    this.addressDraft.set(this.addressText());
+    this.addressEditing.set(true);
+    setTimeout(() => this.addressRef()?.nativeElement.select());
+  }
+
+  protected onAddressInput(event: Event): void {
+    this.addressDraft.set((event.target as HTMLInputElement).value);
+  }
+
+  protected onAddressBlur(): void {
+    this.addressEditing.set(false);
+  }
+
+  protected onAddressKeydown(event: KeyboardEvent): void {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      this.addressEditing.set(false);
+      this.focusPage();
+    }
+  }
+
+  protected async submitAddress(event: Event): Promise<void> {
+    event.preventDefault();
+    const id = this.tabId();
+    const text = this.addressDraft().trim();
+    if (!id || !text) return;
+    const seq = ++this.pendingAddressSeq;
+    const baselineState = this.state();
+    const baselineUrl = this.url();
+    this.pendingAddress.set({
+      seq,
+      tabId: id,
+      url: text,
+      baselineUrl,
+      baselineError: baselineState?.lastError ?? null,
+      baselineBlockedAt: baselineState?.blocked?.at ?? null,
+      sawLoading: false,
+    });
+    this.addressEditing.set(false);
+    this.focusPage();
+    if (!this.attached && !this.connecting) await this.store.ensureTab({ tabId: id, url: this.tab()?.url ?? BROWSER_BLANK_URL });
+    const result = await this.store.navigate(id, text);
+    const current = this.pendingAddress();
+    if (!current || current.seq !== seq) return;
+    if (!result.ok) {
+      this.pendingAddress.set(null);
+      return;
+    }
+    if (this.url() === baselineUrl) {
+      const resolved = displayUrl(result.url);
+      this.pendingAddress.set({ ...current, url: resolved || text });
+    } else {
+      this.pendingAddress.set(null);
+    }
+  }
+
+  protected takeOver(): void {
+    const id = this.tabId();
+    if (id) this.store.control(id, 'take-over');
+  }
+
+  protected stopAgent(): void {
+    const id = this.tabId();
+    if (id) this.store.control(id, 'stop-agent');
+  }
+
+  protected releaseToAgent(): void {
+    const id = this.tabId();
+    if (id) this.store.control(id, 'release-to-agent');
+  }
+
+  // ---- overlays -----------------------------------------------------------------------------
+
+  protected respondPermission(allow: boolean, remember: boolean): void {
+    const p = this.permission();
+    if (p) this.store.respondPermission(p.requestId, allow, remember);
+  }
+
+  protected runMenuItem(item: MenuItem): void {
+    const m = this.menu();
+    if (!m || item.disabled) return;
+    this.store.contextAction(m.tabId, m.menuId, item.action);
+    this.focusPage();
+  }
+
+  protected dismissMenu(): void {
+    this.store.dismissContextMenu();
+  }
+
+  protected onFindInput(event: Event): void {
+    const text = (event.target as HTMLInputElement).value;
+    this.findText.set(text);
+    const id = this.tabId();
+    if (!id) return;
+    if (text) this.store.find(id, text, true, false);
+    else this.store.stopFind(id);
+  }
+
+  protected findStep(forward: boolean): void {
+    const id = this.tabId();
+    if (id && this.findText()) this.store.find(id, this.findText(), forward, true);
+  }
+
+  protected onFindKeydown(event: KeyboardEvent): void {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      this.findStep(!event.shiftKey);
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      this.closeFind();
+    }
+  }
+
+  protected closeFind(): void {
+    const id = this.tabId();
+    this.findOpen.set(false);
+    this.findText.set('');
+    if (id) this.store.stopFind(id);
+    this.focusPage();
+  }
+
+  protected dismissNotice(id: number): void {
+    this.store.dismissNotice(id);
+  }
+
+  protected showDownload(downloadId: string): void {
+    this.store.showDownload(downloadId);
+  }
+
+  protected dismissDownload(downloadId: string): void {
+    this.store.dismissDownload(downloadId);
+  }
+
+  protected downloadPercent(received: number, total: number): string {
+    return total > 0 ? `${Math.min(100, Math.round((received / total) * 100))}%` : '…';
+  }
+
+  // ---- connection ---------------------------------------------------------------------------
+
+  private sync(id: string | null, visible: boolean): void {
+    if (this.attached && this.attached.tabId !== id) this.disconnect();
+    if (!id) return;
+    if (this.attached) {
+      this.store.api?.setBrowserVisible?.(id, visible);
+      this.source?.setActive(visible);
+      if (visible) this.pushViewport();
+      else this.painter?.releaseBuffers();
+      return;
+    }
+    if (visible && this.connecting !== id) void this.connect(id);
+  }
+
+  private async connect(id: string): Promise<void> {
+    const api = this.store.api;
+    const tab = this.tab();
+    if (!api || !tab) return;
+    this.connecting = id;
+    this.dprChangedWhileConnecting = false;
+    try {
+      // A tab opened just now is measured before its panel is laid out; a 0×0 size would create the
+      // page at the default size (and scale factor), so give layout a few frames first.
+      const viewport = await this.measureWhenSized();
+      if (this.tabId() !== id) return;
+      const created = await this.store.ensureTab({
+        tabId: id,
+        url: tab.url,
+        ...(tab.ephemeral ? { ephemeral: true } : {}),
+        ...(viewport.width > 0 ? { viewport } : {}),
+      });
+      if (!created.ok || this.tabId() !== id) return;
+      const attach = await api.attachBrowserView({
+        tabId: id,
+        viewport: viewport.width > 0 ? viewport : created.tab.viewport,
+        visible: this.effectiveVisible(),
+        supportsSharedTexture: api.browserSupportsSharedTexture === true,
+      });
+      if (this.tabId() !== id) {
+        if (attach.ok) void api.detachBrowserView(id, attach.epoch);
+        return;
+      }
+      if (!attach.ok) {
+        if (attach.error === 'frames-unavailable') {
+          this.framesUnavailable.set(true);
+          this.source = new SnapshotPollFrameSource(
+            () => api.captureBrowserPreview(id).then((r) => (r.ok ? r.dataUrl : null)),
+            () => this.getPainter(),
+            (geometry) => this.onGeometry(geometry),
+            () => this.state()?.viewport.width ?? 0,
+          );
+          this.source.setActive(this.effectiveVisible());
+          this.attached = { tabId: id, epoch: 0 };
+          this.connected.set(true);
+        }
+        return;
+      }
+      const port = await this.portBroker.claim(id, attach.epoch);
+      if (!port || this.tabId() !== id) {
+        port?.close();
+        void api.detachBrowserView(id, attach.epoch);
+        return;
+      }
+      const epoch = attach.epoch;
+      this.source = new PortFrameSource({
+        port,
+        painter: () => this.getPainter(),
+        epoch,
+        onGeometry: (geometry) => this.onGeometry(geometry),
+        subscribeSharedFrames: (listener) => this.portBroker.subscribeSharedFrames(id, epoch, listener),
+        onUnloaded: () => {
+          if (this.attached?.tabId !== id || this.attached.epoch !== epoch) return;
+          this.disconnect(false);
+          // If the view is still visible (e.g. runtime GPU→CPU downgrade), reconnect immediately.
+          if (this.tabId() === id && this.effectiveVisible() && this.connecting !== id) {
+            void this.connect(id);
+          }
+        },
+      });
+      this.attached = { tabId: id, epoch };
+      this.connected.set(true);
+      const stillVisible = this.effectiveVisible();
+      api.setBrowserVisible?.(id, stillVisible);
+      if (!stillVisible) this.painter?.releaseBuffers();
+      // The panel may have changed size while attaching; resize events during that time had no tab.
+      this.pushViewport();
+    } finally {
+      const reattachForDpr = this.connecting === id && this.dprChangedWhileConnecting;
+      if (this.connecting === id) {
+        this.connecting = null;
+        this.dprChangedWhileConnecting = false;
+      }
+      if (reattachForDpr && this.tabId() === id && this.attached?.tabId === id) {
+        this.disconnect();
+        if (this.effectiveVisible()) void this.connect(id);
+      }
+    }
+  }
+
+  private disconnect(notifyMain = true): void {
+    const attached = this.attached;
+    this.attached = null;
+    this.pendingMove = null;
+    if (this.moveFrame) {
+      cancelAnimationFrame(this.moveFrame);
+      this.moveFrame = 0;
+    }
+    this.source?.close();
+    this.source = null;
+    this.connected.set(false);
+    this.framesUnavailable.set(false);
+    this.geometry = null;
+    this.frameCssSize.set(null);
+    this.painter?.releaseBuffers();
+    if (notifyMain && attached && attached.epoch > 0) void this.store.api?.detachBrowserView?.(attached.tabId, attached.epoch);
+  }
+
+  private getPainter(): FramePainter {
+    if (!this.painter) {
+      this.painter = createFramePainter(this.canvasRef().nativeElement, () => {
+        this.painter = null;
+      });
+    }
+    return this.painter;
+  }
+
+  private measure(): BrowserViewport {
+    const rect = this.stageRef().nativeElement.getBoundingClientRect();
+    this.viewport = {
+      width: Math.max(0, Math.floor(rect.width)),
+      height: Math.max(0, Math.floor(rect.height)),
+      scaleFactor: window.devicePixelRatio || 1,
+    };
+    return this.viewport;
+  }
+
+  private async measureWhenSized(): Promise<BrowserViewport> {
+    let viewport = this.measure();
+    for (let i = 0; i < SIZE_WAIT_FRAMES && (viewport.width === 0 || viewport.height === 0); i++) {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      viewport = this.measure();
+    }
+    return viewport;
+  }
+
+  private scheduleViewport(): void {
+    if (this.viewportTimer) return;
+    this.viewportTimer = setTimeout(() => {
+      this.viewportTimer = null;
+      this.pushViewport();
+    }, VIEWPORT_THROTTLE_MS);
+  }
+
+  /** Resize the page to the panel (main ignores no-op sizes). */
+  private pushViewport(): void {
+    const viewport = this.measure();
+    const id = this.attached?.tabId;
+    if (id && viewport.width > 0 && viewport.height > 0) this.store.api?.setBrowserViewport?.(id, viewport);
+  }
+
+  private onGeometry(geometry: FrameGeometry): void {
+    const prev = this.geometry;
+    if (prev && prev.fw === geometry.fw && prev.fh === geometry.fh && prev.scale === geometry.scale) return;
+    this.geometry = geometry;
+    this.frameCssSize.set({ width: geometry.fw / geometry.scale, height: geometry.fh / geometry.scale });
+    this.frameMatchesDisplay.set(Math.abs(geometry.scale - (window.devicePixelRatio || 1)) < 0.01);
+  }
+
+  /** Page coordinates of the canvas: 1:1 when the canvas shows the page at its own size. */
+  private pageMapping(): { left: number; top: number; scaleX: number; scaleY: number } {
+    const rect = this.canvasRef().nativeElement.getBoundingClientRect();
+    const g = this.geometry;
+    const pageW = g ? g.fw / g.scale : rect.width;
+    const pageH = g ? g.fh / g.scale : rect.height;
+    return {
+      left: rect.left,
+      top: rect.top,
+      scaleX: rect.width > 0 ? pageW / rect.width : 1,
+      scaleY: rect.height > 0 ? pageH / rect.height : 1,
+    };
+  }
+
+  /** Moving to a display with another pixel ratio (or zooming) re-attaches at the new scale. */
+  private readonly onDprChange = (): void => {
+    this.watchDevicePixelRatio();
+    const id = this.tabId();
+    if (!id) return;
+    if (this.connecting === id) {
+      this.dprChangedWhileConnecting = true;
+      return;
+    }
+    if (!this.attached) return;
+    this.disconnect();
+    if (this.effectiveVisible()) void this.connect(id);
+  };
+
+  private watchDevicePixelRatio(): void {
+    this.dprQuery?.removeEventListener('change', this.onDprChange);
+    this.dprQuery = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+    this.dprQuery.addEventListener('change', this.onDprChange);
+  }
+
+  // ---- input --------------------------------------------------------------------------------
+
+  private send(event: BrowserInputEvent): void {
+    const id = this.attached?.tabId;
+    if (id) this.store.api?.sendBrowserInput?.(id, event);
+  }
+
+  private focusPage(): void {
+    this.keySinkRef().nativeElement.focus({ preventScroll: true });
+  }
+
+  private command(shortcut: BrowserShortcut): void {
+    const id = this.tabId();
+    if (!id) return;
+    if (shortcut === 'focus-address') {
+      this.addressRef()?.nativeElement.focus();
+      return;
+    }
+    this.store.history(id, shortcut);
+  }
+
+  private wireStage(): void {
+    const stage = this.stageRef().nativeElement;
+    const canvas = this.canvasRef().nativeElement;
+    const sink = this.keySinkRef().nativeElement;
+    const page = () => this.pageMapping();
+    const onCanvas = (event: Event) => event.target === canvas;
+
+    const observer = new ResizeObserver(() => this.scheduleViewport());
+    observer.observe(stage);
+
+    const clearPendingMove = () => {
+      if (this.moveFrame) {
+        cancelAnimationFrame(this.moveFrame);
+        this.moveFrame = 0;
+      }
+      this.pendingMove = null;
+    };
+    const flushPendingMove = () => {
+      if (this.moveFrame) {
+        cancelAnimationFrame(this.moveFrame);
+        this.moveFrame = 0;
+      }
+      const move = this.pendingMove;
+      this.pendingMove = null;
+      if (move) this.send(pointerToBrowserInput('move', move, page(), 0));
+    };
+
+    const onPointerDown = (e: PointerEvent) => {
+      if (!onCanvas(e)) return;
+      e.preventDefault();
+      clearPendingMove();
+      stage.setPointerCapture(e.pointerId);
+      this.focusPage();
+      this.surfaceFocused.emit();
+      this.store.dismissContextMenu();
+      const map = page();
+      const count = this.clicks.down(e.button, e.clientX, e.clientY, e.timeStamp);
+      this.send(pointerToBrowserInput('down', e, map, count));
+    };
+    const onPointerUp = (e: PointerEvent) => {
+      if (stage.hasPointerCapture(e.pointerId)) stage.releasePointerCapture(e.pointerId);
+      else if (!onCanvas(e)) return;
+      flushPendingMove();
+      this.send(pointerToBrowserInput('up', e, page(), this.clicks.current()));
+    };
+    const onPointerMove = (e: PointerEvent) => {
+      if (!onCanvas(e) && !stage.hasPointerCapture(e.pointerId)) return;
+      this.pendingMove = e;
+      if (this.moveFrame) return;
+      this.moveFrame = requestAnimationFrame(() => {
+        this.moveFrame = 0;
+        const move = this.pendingMove;
+        this.pendingMove = null;
+        if (move) this.send(pointerToBrowserInput('move', move, page(), 0));
+      });
+    };
+    const onPointerEnter = (e: PointerEvent) => this.send(pointerToBrowserInput('enter', e, page(), 0));
+    const onPointerLeave = (e: PointerEvent) => {
+      if (!stage.hasPointerCapture(e.pointerId)) {
+        flushPendingMove();
+        this.send(pointerToBrowserInput('leave', e, page(), 0));
+      }
+    };
+    const onWheel = (e: WheelEvent) => {
+      if (!onCanvas(e)) return;
+      e.preventDefault();
+      flushPendingMove();
+      this.send(wheelToBrowserInput(e, page(), this.frameCssSize()?.height ?? stage.clientHeight));
+    };
+    const onContextMenu = (e: MouseEvent) => {
+      if (onCanvas(e)) e.preventDefault();
+    };
+    const onKey = (type: 'down' | 'up') => (e: KeyboardEvent) => {
+      if (this.composing || e.isComposing) return;
+      if (type === 'down') {
+        const shortcut = browserShortcutFor(e, this.platform, this.loading());
+        if (shortcut) {
+          e.preventDefault();
+          e.stopPropagation();
+          this.command(shortcut);
+          return;
+        }
+      }
+      const input = keyToBrowserInput(type, e);
+      if (!input) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.send(input);
+    };
+    const onKeyDown = onKey('down');
+    const onKeyUp = onKey('up');
+    const onCompositionStart = () => {
+      this.composing = true;
+    };
+    const onCompositionEnd = (e: CompositionEvent) => {
+      this.composing = false;
+      if (e.data) this.send({ kind: 'text', text: e.data });
+      sink.value = '';
+    };
+    const onSinkInput = () => {
+      // Text that arrived without key events (emoji picker, dictation): forward it as-is.
+      if (this.composing || !sink.value) return;
+      this.send({ kind: 'text', text: sink.value.slice(0, 4000) });
+      sink.value = '';
+    };
+    const onFocus = () => {
+      const id = this.attached?.tabId;
+      if (id) this.store.api?.setBrowserFocus?.(id, true);
+    };
+    const onBlur = () => {
+      const id = this.attached?.tabId;
+      if (id) this.store.api?.setBrowserFocus?.(id, false);
+    };
+    const onContextRestored = () => {
+      this.painter = null;
+      this.source?.requestFullFrame();
+    };
+
+    stage.addEventListener('pointerdown', onPointerDown);
+    stage.addEventListener('pointerup', onPointerUp);
+    stage.addEventListener('pointermove', onPointerMove);
+    canvas.addEventListener('pointerenter', onPointerEnter);
+    canvas.addEventListener('pointerleave', onPointerLeave);
+    stage.addEventListener('wheel', onWheel, { passive: false });
+    stage.addEventListener('contextmenu', onContextMenu);
+    sink.addEventListener('keydown', onKeyDown);
+    sink.addEventListener('keyup', onKeyUp);
+    sink.addEventListener('compositionstart', onCompositionStart);
+    sink.addEventListener('compositionend', onCompositionEnd);
+    sink.addEventListener('input', onSinkInput);
+    sink.addEventListener('focus', onFocus);
+    sink.addEventListener('blur', onBlur);
+    canvas.addEventListener('webglcontextrestored', onContextRestored);
+    this.destroyRef.onDestroy(() => {
+      observer.disconnect();
+      stage.removeEventListener('pointerdown', onPointerDown);
+      stage.removeEventListener('pointerup', onPointerUp);
+      stage.removeEventListener('pointermove', onPointerMove);
+      canvas.removeEventListener('pointerenter', onPointerEnter);
+      canvas.removeEventListener('pointerleave', onPointerLeave);
+      stage.removeEventListener('wheel', onWheel);
+      stage.removeEventListener('contextmenu', onContextMenu);
+      sink.removeEventListener('keydown', onKeyDown);
+      sink.removeEventListener('keyup', onKeyUp);
+      sink.removeEventListener('compositionstart', onCompositionStart);
+      sink.removeEventListener('compositionend', onCompositionEnd);
+      sink.removeEventListener('input', onSinkInput);
+      sink.removeEventListener('focus', onFocus);
+      sink.removeEventListener('blur', onBlur);
+      canvas.removeEventListener('webglcontextrestored', onContextRestored);
+    });
+  }
+}

@@ -24,7 +24,7 @@ export function parseSettingsWindowTab(value: unknown): SettingsWindowTab | unde
 }
 
 function preloadPath(): string {
-  return path.join(__dirname, '..', '..', 'preload', 'preload.js');
+  return path.join(__dirname, '..', '..', 'preload', 'preload.bundle.js');
 }
 
 function rendererIndexHtml(): string {

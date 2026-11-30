@@ -270,3 +270,51 @@ describe('pruneRemovedWorkspaceClientState', () => {
     });
   });
 });
+
+describe('browser tabs in persisted open tabs', () => {
+  const id = '0f8fad5b-d9cb-469f-a165-70867728950e';
+
+  it('round-trips a browser tab and its grid id', () => {
+    const tab = { browser: { id, url: 'https://example.com/docs', title: 'Docs' } };
+    expect(persistedWorkspaceOpenTabId(tab)).toBe(`browser:${id}`);
+    const { state, migrated } = normalizeWorkspaceOpenTabsState({
+      tabs: [{ relativePath: 'a.ts', outsideWorkspace: false }, tab],
+      activeTabId: `browser:${id}`,
+      layout: { columns: [{ slots: [{ tabIds: ['file:rel:a.ts', `browser:${id}`], activeTabId: `browser:${id}` }], rowSizes: [1] }], columnSizes: [1] },
+    });
+    expect(migrated).toBe(false);
+    expect(state?.tabs[1]).toEqual(tab);
+    expect(state?.activeTabId).toBe(`browser:${id}`);
+    expect(state?.layout?.columns[0]?.slots[0]?.tabIds).toEqual(['file:rel:a.ts', `browser:${id}`]);
+  });
+
+  it('normalizes URL and title, and strips the hash', () => {
+    const { state, migrated } = normalizeWorkspaceOpenTabsState({
+      tabs: [{ browser: { id, url: 'https://example.com/x#section', title: 'A\nB' } }],
+      activeTabId: null,
+    });
+    expect(migrated).toBe(true);
+    expect(state?.tabs[0]).toEqual({ browser: { id, url: 'https://example.com/x', title: 'A B' } });
+  });
+
+  it.each([
+    { browser: { id: 'not-a-uuid', url: 'https://example.com/' } },
+    { browser: { id, url: 'javascript:alert(1)' } },
+    { browser: { id, url: 'file:///etc/passwd' } },
+    { browser: { id, url: 'https://user:pw@example.com/' } },
+  ])('drops invalid browser tabs %#', (tab) => {
+    const { state, migrated } = normalizeWorkspaceOpenTabsState({ tabs: [tab], activeTabId: null });
+    expect(state).toBeNull();
+    expect(migrated).toBe(true);
+  });
+
+  it('drops the layout when it references a dropped browser tab', () => {
+    const { state } = normalizeWorkspaceOpenTabsState({
+      tabs: [{ relativePath: 'a.ts', outsideWorkspace: false }, { browser: { id, url: 'ftp://x/' } }],
+      activeTabId: 'file:rel:a.ts',
+      layout: { columns: [{ slots: [{ tabIds: ['file:rel:a.ts', `browser:${id}`], activeTabId: null }], rowSizes: [1] }], columnSizes: [1] },
+    });
+    expect(state?.tabs).toEqual([{ relativePath: 'a.ts', outsideWorkspace: false }]);
+    expect(state?.layout).toBeUndefined();
+  });
+});

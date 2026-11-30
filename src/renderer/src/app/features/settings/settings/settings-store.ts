@@ -431,6 +431,7 @@ export class SettingsStore {
   readonly commandLineExplainStep = signal(false);
   readonly exposeAllWorkspaceFiles = signal(false);
   readonly allowWebAccess = signal(false);
+  readonly allowBrowserControl = signal(false);
   readonly searxngBaseUrl = signal('');
   readonly webSearchProvider = signal<'auto' | 'internal' | 'searxng'>('auto');
   readonly webSearchEngines = signal<string[]>([]);
@@ -3293,6 +3294,9 @@ export class SettingsStore {
     if (changes.allowWebAccess !== undefined) {
       this.allowWebAccess.set(!!changes.allowWebAccess);
     }
+    if (changes.allowBrowserControl !== undefined) {
+      this.allowBrowserControl.set(!!changes.allowBrowserControl);
+    }
     if (changes.searxngBaseUrl !== undefined) {
       this.searxngBaseUrl.set((changes.searxngBaseUrl || '').trim());
     }
@@ -3387,6 +3391,11 @@ export class SettingsStore {
 
   onAllowWebAccessChange(enabled: boolean): void {
     this.allowWebAccess.set(!!enabled);
+    this.markSettingsDirty();
+  }
+
+  onAllowBrowserControlChange(enabled: boolean): void {
+    this.allowBrowserControl.set(!!enabled);
     this.markSettingsDirty();
   }
 
@@ -3971,6 +3980,7 @@ export class SettingsStore {
         commandLineExplainStep: this.commandLineExplainStep(),
         exposeAllWorkspaceFiles: this.exposeAllWorkspaceFiles(),
         allowWebAccess: this.allowWebAccess(),
+        allowBrowserControl: this.allowBrowserControl(),
         searxngBaseUrl: this.searxngBaseUrl(),
         webSearchProvider: this.webSearchProvider(),
         webSearchEngines: this.webSearchEngines(),
@@ -4175,6 +4185,7 @@ export class SettingsStore {
     this.commandLineExplainStep.set(!!(wt.commandLineExplainStep ?? false));
     this.exposeAllWorkspaceFiles.set(!!(wt.exposeAllWorkspaceFiles ?? false));
     this.allowWebAccess.set(!!(wt.allowWebAccess ?? false));
+    this.allowBrowserControl.set(!!(wt.allowBrowserControl ?? false));
     this.searxngBaseUrl.set((wt.searxngBaseUrl ?? '').trim());
     this.webSearchProvider.set(wt.webSearchProvider ?? 'auto');
     this.webSearchEngines.set(normalizeWebSearchEngines(wt.webSearchEngines));

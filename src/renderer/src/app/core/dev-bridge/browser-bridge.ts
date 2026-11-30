@@ -35,6 +35,7 @@ import { createModelManagerApi } from '../../../../../preload/apis/model-manager
 import { createThemeApi } from '../../../../../preload/apis/theme-api';
 import { createUpdaterApi } from '../../../../../preload/apis/updater-api';
 import { createWorkspaceApi } from '../../../../../preload/apis/workspace-api';
+import { createBrowserApi } from '../../../../../preload/apis/browser-api';
 import type { PreloadIpc } from '../../../../../preload/preload-ipc';
 import { markBrowserBridgeTab } from './bridge-tab';
 
@@ -90,6 +91,8 @@ export function installBrowserBridgeFromLocation(): boolean {
     ...createDependenciesApi(ipc),
     ...createThemeApi(ipc),
     ...createUpdaterApi(ipc),
+    // No frame-port relay over the bridge: browser tabs fall back to preview polling.
+    ...createBrowserApi(ipc),
   };
   window.electronAPI = api as unknown as NonNullable<Window['electronAPI']>;
   markBrowserBridgeTab();

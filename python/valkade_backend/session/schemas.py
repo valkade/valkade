@@ -510,6 +510,10 @@ class RuntimeToolsRequest(BaseModel):
         default=False,
         validation_alias=AliasChoices('allowWebAccess', 'allow_web_access'),
     )
+    allowBrowserControl: bool = Field(
+        default=False,
+        validation_alias=AliasChoices('allowBrowserControl', 'allow_browser_control'),
+    )
 
     searxngBaseUrl: str = Field(
         default='',
@@ -579,6 +583,11 @@ class RuntimeToolsRequest(BaseModel):
     @field_validator('allowWebAccess', mode='before')
     @classmethod
     def _normalize_allow_web(cls, v: Any) -> Any:
+        return _coerce_boolish(v)
+
+    @field_validator('allowBrowserControl', mode='before')
+    @classmethod
+    def _normalize_allow_browser(cls, v: Any) -> Any:
         return _coerce_boolish(v)
 
     @field_validator('enableAgentFormatters', mode='before')

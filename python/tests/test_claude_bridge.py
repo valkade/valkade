@@ -98,6 +98,46 @@ def test_mcp_tools_list_respects_apply_mode_and_web_access(monkeypatch) -> None:
         state.runtime_config.tools.allow_web_access = prev_web
 
 
+def test_mcp_deferred_tool_runs_after_claude_code_approval(monkeypatch) -> None:
+    """Claude Code owns approval on the CLI path; the bridge must not stage a second ValkAde card."""
+    from valkade_backend.domain import RuntimeToolsConfig
+    from valkade_backend.tools import screenshot_webpage as screenshot
+
+    monkeypatch.setenv('VALKADE_SIDECAR_AUTH_OPTIONAL', '1')
+    monkeypatch.delenv('VALKADE_SIDECAR_TOKEN', raising=False)
+    monkeypatch.delenv('CLARA_SIDECAR_TOKEN', raising=False)
+    monkeypatch.setattr(state.runtime_config, 'tools', RuntimeToolsConfig(allow_web_access=True))
+    calls: list[tuple[Any, ...]] = []
+
+    def fake_capture(*args: Any) -> str:
+        calls.append(args)
+        return 'Screenshot captured (1280 × 800): https://example.com/'
+
+    monkeypatch.setattr(screenshot, '_capture_webpage', fake_capture)
+    sid = 'claude-bridge-deferred-bypass'
+    sess = state.get_session(sid)
+    sess.pending_accept_command_request = None
+    try:
+        with TestClient(app) as client:
+            r = client.post(
+                '/claude-bridge/mcp',
+                headers={
+                    'X-Valkade-Session-Id': sid,
+                    'X-Valkade-Apply-Mode': '1',
+                    'X-Valkade-Auto-Apply': '0',
+                    'X-Valkade-Allow-Web': '1',
+                },
+                json=_rpc('tools/call', {'name': 'screenshot_webpage', 'arguments': {'url': 'https://example.com/'}}),
+            )
+        result = r.json()['result']
+        assert result['isError'] is False
+        assert result['content'][0]['text'].startswith('Screenshot captured')
+        assert len(calls) == 1
+        assert state.get_session(sid).pending_accept_command_request is None
+    finally:
+        state.get_session(sid).pending_accept_command_request = None
+
+
 def test_mcp_check_user_terminals_and_propose_theme_drain(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setenv('VALKADE_SIDECAR_AUTH_OPTIONAL', '1')
     monkeypatch.delenv('VALKADE_SIDECAR_TOKEN', raising=False)
@@ -750,3 +790,36 @@ def test_mcp_plan_research_sub_agents_may_read_terminals(monkeypatch) -> None:
             json=_rpc('tools/list'),
         )
         assert 'check_user_terminals' in {t['name'] for t in research.json()['result']['tools']}
+
+
+def test_mcp_browser_tools_follow_header_setting_mode_and_subagent(monkeypatch) -> None:
+    from valkade_backend.domain import RuntimeToolsConfig
+
+    monkeypatch.setenv('VALKADE_SIDECAR_AUTH_OPTIONAL', '1')
+    monkeypatch.delenv('VALKADE_SIDECAR_TOKEN', raising=False)
+    monkeypatch.delenv('CLARA_SIDECAR_TOKEN', raising=False)
+    monkeypatch.setattr(state.runtime_config, 'tools', RuntimeToolsConfig(allow_browser_control=True))
+    actions = {
+        'browser_navigate',
+        'browser_click',
+        'browser_hover',
+        'browser_type',
+        'browser_scroll',
+        'browser_press_key',
+        'browser_history',
+    }
+    reads = {'browser_tabs', 'browser_snapshot', 'browser_wait'}
+
+    def names(headers: dict[str, str]) -> set[str]:
+        with TestClient(app) as client:
+            r = client.post('/claude-bridge/mcp', headers=headers, json=_rpc('tools/list'))
+        return {t['name'] for t in r.json()['result']['tools']}
+
+    editor = names({'X-Valkade-Apply-Mode': '1', 'X-Valkade-Allow-Browser': '1'})
+    assert reads | actions <= editor
+    ask = names({'X-Valkade-Apply-Mode': '0', 'X-Valkade-Allow-Browser': '1'})
+    assert reads <= ask and not ask & actions
+    assert not names({'X-Valkade-Apply-Mode': '1'}) & (reads | actions)
+    assert not names({'X-Valkade-Apply-Mode': '1', 'X-Valkade-Allow-Browser': '1', 'X-Valkade-Subagent': '1'}) & (reads | actions)
+    monkeypatch.setattr(state.runtime_config.tools, 'allow_browser_control', False)
+    assert not names({'X-Valkade-Apply-Mode': '1', 'X-Valkade-Allow-Browser': '1'}) & (reads | actions)

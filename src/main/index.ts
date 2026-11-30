@@ -32,6 +32,7 @@ import { captureIpcForBrowserBridge, startBrowserBridge } from './dev/browser-br
 import { rearmMcpOAuthRefresh } from './mcp-oauth-refresh';
 import { startSubagentEventPump, stopSubagentEventPump } from './ipc/handlers/subagent-events';
 import { startScreenshotMaintenance, stopScreenshotMaintenance } from './web/screenshot-maintenance';
+import { disposeBrowserTabs, isBrowserHostWindow } from './browser';
 
 /**
  * Chromium GPU process often segfaults on Linux Wayland when Vulkan is enabled.
@@ -209,7 +210,8 @@ app.on('activate', () => {
   if (preBootMigrationHandoff) {
     return;
   }
-  if (BrowserWindow.getAllWindows().length === 0) {
+  // Hidden browser-tab hosts are not app windows.
+  if (BrowserWindow.getAllWindows().filter((w) => !isBrowserHostWindow(w)).length === 0) {
     createMainWindow();
   }
 });
@@ -231,6 +233,7 @@ app.on('will-quit', () => {
     clearWorkspaceWatcher();
     stopSubagentEventPump();
     stopScreenshotMaintenance();
+    disposeBrowserTabs();
     stopPythonSidecar();
   } catch (err) {
     console.error('[Main] will-quit cleanup failed:', err);

@@ -56,6 +56,8 @@ from valkade_backend.theme.propose_theme import (
     propose_theme_tool,
     validate_theme_proposal,
 )
+from valkade_backend.tools.browser_tools import BROWSER_ACTION_TOOL_NAMES, BROWSER_ACTION_TOOLS, BROWSER_READ_TOOLS
+from valkade_backend.tools.deferred_hitl import deferred_tool_hitl_bypass
 from valkade_backend.tools.lsp_rename import LSP_RENAME_SYMBOL_NAME, lsp_rename_symbol
 from valkade_backend.tools.lsp_tools import LSP_READ_TOOLS
 from valkade_backend.tools.screenshot_webpage import SCREENSHOT_WEBPAGE_NAME, screenshot_webpage_tool
@@ -180,6 +182,7 @@ def _bridge_tools_for_request(
     allowed_tool_groups: frozenset[str] | None = None,
     subagent_tools: bool = True,
     plan_research: bool = False,
+    allow_browser: bool = False,
 ) -> list[Any]:
     """Curated ValkAde-only tool list available for this Claude Code turn."""
 
@@ -202,6 +205,15 @@ def _bridge_tools_for_request(
         tools.append(lsp_rename_symbol)
     if allow_web and _group_allowed('web') and bool(getattr(state.runtime_config.tools, 'allow_web_access', False)):
         tools.append(screenshot_webpage_tool)
+    # The shared, logged-in browser is never handed to sub-agents; actions need Editor mode.
+    if (
+        allow_browser
+        and not is_subagent
+        and bool(getattr(state.runtime_config.tools, 'allow_browser_control', False))
+    ):
+        tools.extend(BROWSER_READ_TOOLS)
+        if apply_mode:
+            tools.extend(BROWSER_ACTION_TOOLS)
     return tools
 
 
@@ -599,6 +611,9 @@ async def _invoke_bridge_tool(
     tok_sid = state.current_session_id.set(session_id)
     tok_apply = state.current_stream_apply_mode.set(apply_mode)
     tok_call = state.current_tool_call_id.set(f'claude-mcp-{uuid.uuid4().hex[:12]}')
+    # Claude Code already approved this call (its own card, or bypassPermissions under Auto Run);
+    # staging a second ValkAde card here would never be read on the CLI path.
+    tok_bypass = deferred_tool_hitl_bypass.set(True)
     try:
         if getattr(tool_obj, 'coroutine', None) is not None:
             raw = await tool_obj.ainvoke(arguments)
@@ -612,6 +627,7 @@ async def _invoke_bridge_tool(
         logger.warning('Claude MCP bridge tool %s failed: %s', tool_name, exc, exc_info=True)
         return f'Tool error: {type(exc).__name__}: {exc}', True
     finally:
+        deferred_tool_hitl_bypass.reset(tok_bypass)
         state.current_tool_call_id.reset(tok_call)
         state.current_stream_apply_mode.reset(tok_apply)
         state.current_session_id.reset(tok_sid)
@@ -679,6 +695,7 @@ async def claude_bridge_mcp_post(request: Request) -> Response:
     auto_apply_raw = request.headers.get('x-valkade-auto-apply')
     auto_apply_mode = _parse_bool_header(request, 'x-valkade-auto-apply') if auto_apply_raw is not None else None
     allow_web = _parse_bool_header(request, 'x-valkade-allow-web')
+    allow_browser = _parse_bool_header(request, 'x-valkade-allow-browser')
     is_subagent = _parse_bool_header(request, 'x-valkade-subagent')
     allowed_tool_groups = _parse_allowed_tool_groups(request) if is_subagent else None
     # Main turns that leave delegation to Claude Code's native `Agent` send `X-Valkade-Subagent-Tools: 0`.
@@ -714,6 +731,7 @@ async def claude_bridge_mcp_post(request: Request) -> Response:
         allowed_tool_groups=allowed_tool_groups,
         subagent_tools=subagent_tools,
         plan_research=plan_research,
+        allow_browser=allow_browser,
     )
 
     if method == 'tools/list':
@@ -744,7 +762,7 @@ async def claude_bridge_mcp_post(request: Request) -> Response:
                     'isError': True,
                 },
             )
-        if plan_pending and tool_name == LSP_RENAME_SYMBOL_NAME:
+        if plan_pending and (tool_name == LSP_RENAME_SYMBOL_NAME or tool_name in BROWSER_ACTION_TOOL_NAMES):
             return _jsonrpc_result(
                 req_id,
                 {

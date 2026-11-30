@@ -38,7 +38,7 @@ const CHANNEL_CANCEL = 'valkade-migration:cancel';
 const CHANNEL_PROGRESS = 'valkade-migration:progress';
 
 function migrationPreloadPath(): string {
-  return path.join(__dirname, '..', '..', 'preload', 'migration-preload.js');
+  return path.join(__dirname, '..', '..', 'preload', 'migration-preload.bundle.js');
 }
 
 function escapeHtml(text: string): string {

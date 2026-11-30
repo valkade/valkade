@@ -97,6 +97,7 @@ import type {
   LspSemanticTokensLegendPayload,
   LspWorkspaceEditPayload,
 } from './app/core/electron.service';
+import type { BrowserApi } from '../../preload/apis/browser-api';
 
 export {};
 
@@ -105,7 +106,8 @@ export {};
  * Channel names are implemented in `src/main/ipc/handlers/*`.
  */
 declare global {
-  interface ElectronAPI {
+  /** Integrated browser methods are typed from their preload factory (`browser-api.ts`). */
+  interface ElectronAPI extends BrowserApi {
     onReady: () => void;
     onMessageChunk: (
       callback: (event: unknown, conversationId: string, delta: string, streamTag?: string) => void,

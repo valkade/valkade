@@ -251,6 +251,22 @@
                   Screenshots use isolated Chromium with scripts disabled. Search uses built-in metasearch or SearXNG.
                 </p>
               </div>
+              <div class='field field--hint'>
+                <label class='toggle-row'>
+                  <input
+                    type='checkbox'
+                    [ngModel]='s.allowBrowserControl()'
+                    (ngModelChange)='s.onAllowBrowserControlChange($event)'
+                  />
+                  <span>Allow agent to use the browser</span>
+                </label>
+                <p class='settings-field-hint'>
+                  When on, the agent may read and drive the integrated browser with the <code>browser_*</code> tools.
+                  It is signed in as you (the browser profile is shared) and may open public sites and localhost only.
+                  Navigating, clicking and typing need Editor mode and ask first unless Auto Run is on; it never types
+                  into password, one-time-code or card fields. Click into the page at any time to take over.
+                </p>
+              </div>
               <div class='field field--hint field--full'>
                 <span>Extra PATH directories</span>
                 <textarea

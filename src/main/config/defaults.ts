@@ -2,6 +2,7 @@ import { defaultLspServersSettings } from '../../shared/lsp-settings';
 import { defaultSubagentsConfig } from '../../shared/subagents-config';
 import { randomUUID } from 'crypto';
 import { DEFAULT_SCREENSHOT_RETENTION } from '../../shared/screenshot-retention';
+import { normalizeBrowserSettings } from '../../shared/browser/browser-settings';
 import { existsSync } from 'fs';
 import { homedir } from 'os';
 import path = require('path');
@@ -277,6 +278,7 @@ export function getDefaultWorkspaceTools(): WorkspaceToolsConfig {
     commandLineExplainStep: false,
     exposeAllWorkspaceFiles: false,
     allowWebAccess: false,
+    allowBrowserControl: false,
     searxngBaseUrl: '',
     webSearchProvider: 'auto',
     webSearchEngines: [],
@@ -340,6 +342,7 @@ export function createDefaultConfig(): AppConfig {
     llmProviders,
     audioTranscription: getDefaultAudioTranscription(),
     workspaceTools: getDefaultWorkspaceTools(),
+    browser: normalizeBrowserSettings(undefined),
     mcpServers: [],
     contextCompression: getDefaultContextCompression(),
     healthMonitor: getDefaultHealthMonitor(),
