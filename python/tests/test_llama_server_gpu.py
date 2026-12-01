@@ -416,17 +416,17 @@ def test_install_prebuilt_cuda_passes_variant_key(
 @pytest.mark.parametrize(
     ('system', 'variant', 'asset', 'cudart'),
     [
-        ('win32', 'cuda-12', 'llama-b12182-bin-win-cuda-12.4-x64.zip', 'cudart-llama-bin-win-cuda-12.4-x64.zip'),
-        ('win32', 'cuda-13', 'llama-b12182-bin-win-cuda-13.5-x64.zip', 'cudart-llama-bin-win-cuda-13.5-x64.zip'),
+        ('win32', 'cuda-12', 'llama-b12774-bin-win-cuda-12.4-x64.zip', 'cudart-llama-bin-win-cuda-12.4-x64.zip'),
+        ('win32', 'cuda-13', 'llama-b12774-bin-win-cuda-13.5-x64.zip', 'cudart-llama-bin-win-cuda-13.5-x64.zip'),
         (
             'linux', 'cuda-12',
-            'llama-b12182-bin-ubuntu-cuda-12.8-x64.tar.gz',
-            'cudart-llama-b12182-bin-ubuntu-cuda-12.8-x64.tar.gz',
+            'llama-b12774-bin-ubuntu-cuda-12.8-x64.tar.gz',
+            'cudart-llama-b12774-bin-ubuntu-cuda-12.8-x64.tar.gz',
         ),
         (
             'linux', 'cuda-13',
-            'llama-b12182-bin-ubuntu-cuda-13.5-x64.tar.gz',
-            'cudart-llama-b12182-bin-ubuntu-cuda-13.5-x64.tar.gz',
+            'llama-b12774-bin-ubuntu-cuda-13.5-x64.tar.gz',
+            'cudart-llama-b12774-bin-ubuntu-cuda-13.5-x64.tar.gz',
         ),
     ],
 )
@@ -441,8 +441,8 @@ def test_install_prebuilt_cuda_downloads_host_assets(
     monkeypatch.setattr(ls.sys, 'platform', system)
     monkeypatch.setattr(ls.platform, 'machine', lambda: 'x86_64')
     monkeypatch.setattr(ls, '_install_prebuilt', fake_install_prebuilt)
-    ls._install_prebuilt_cuda('b12182', variant, force=False)
-    base = 'https://github.com/ggml-org/llama.cpp/releases/download/b12182'
+    ls._install_prebuilt_cuda('b12774', variant, force=False)
+    base = 'https://github.com/ggml-org/llama.cpp/releases/download/b12774'
     assert seen['variant'] == variant
     assert seen['asset'] == asset
     assert seen['url'] == f'{base}/{asset}'
@@ -457,7 +457,7 @@ def test_install_prebuilt_cuda_rejects_hosts_without_prebuilts(
     monkeypatch.setattr(ls.platform, 'machine', lambda: machine)
     monkeypatch.setattr(ls, '_install_prebuilt', lambda *a, **k: pytest.fail('should not download'))
     with pytest.raises(RuntimeError, match='No prebuilt cuda-13'):
-        ls._install_prebuilt_cuda('b12182', 'cuda-13', force=False)
+        ls._install_prebuilt_cuda('b12774', 'cuda-13', force=False)
 
 
 def test_install_prebuilt_linux_cuda_colocates_nested_cudart_libs(
@@ -476,21 +476,21 @@ def test_install_prebuilt_linux_cuda_colocates_nested_cudart_libs(
     monkeypatch.setattr(ls, 'download_file', lambda url, dest, **k: dest.write_bytes(b'archive'))
 
     def fake_extract(archive: Path, dest: Path) -> None:
-        # Mirror ggml-org's release layout for b12182.
+        # Mirror ggml-org's release layout for b12774.
         if archive.name.startswith('cudart-'):
-            inner = dest / 'cudart-llama-b12182-bin-ubuntu-cuda-12.8-x64'
+            inner = dest / 'cudart-llama-b12774-bin-ubuntu-cuda-12.8-x64'
             inner.mkdir(parents=True)
             for name in ('libcudart.so.12', 'libcublas.so.12', 'libcublasLt.so.12'):
                 (inner / name).write_bytes(b'lib')
         else:
-            inner = dest / 'llama-b12182'
+            inner = dest / 'llama-b12774'
             inner.mkdir(parents=True)
             (inner / 'llama-server').write_bytes(b'x' * 2_000_000)
             (inner / 'libllama-server-impl.so').write_bytes(b'impl')
             (inner / 'libggml-cuda.so').write_bytes(b'cuda backend')
 
     monkeypatch.setattr(ls, 'extract_archive', fake_extract)
-    ls._install_prebuilt_cuda('b12182', 'cuda-12', force=False)
+    ls._install_prebuilt_cuda('b12774', 'cuda-12', force=False)
 
     names = {p.name for p in bin_dir.iterdir()}
     assert {
@@ -693,19 +693,19 @@ def _installed_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, marker: st
         (bin_dir / '.valkade-ready').write_text(marker + '\n', encoding='utf-8')
     monkeypatch.setattr(ls, 'llama_server_binary', lambda: bin_path)
     monkeypatch.setattr(ls, 'get_runtime_bin_dir', lambda: bin_dir)
-    monkeypatch.setattr(ls, '_pinned_tag', lambda: 'b12182')
+    monkeypatch.setattr(ls, '_pinned_tag', lambda: 'b12774')
 
 
 def test_status_flags_an_install_older_than_the_pinned_build(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _installed_build(tmp_path, monkeypatch, 'b10867')
+    _installed_build(tmp_path, monkeypatch, 'b12182')
     st = ls.status()
     assert st['state'] == 'installed'
-    assert st['updateAvailable'] == 'b12182'
+    assert st['updateAvailable'] == 'b12774'
 
 
-@pytest.mark.parametrize('marker', ['b12182', 'b12300', 'custom-build', None])
+@pytest.mark.parametrize('marker', ['b12774', 'b12900', 'custom-build', None])
 def test_status_does_not_flag_current_newer_or_unknown_builds(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, marker: str | None,
 ) -> None:

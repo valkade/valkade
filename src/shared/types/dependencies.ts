@@ -126,7 +126,7 @@ export const DEPENDENCY_DESCRIPTIONS: Record<DependencyId, string> = {
 };
 
 export const DEPENDENCY_SIZE_HINTS: Record<DependencyId, string> = {
-  'llama-server': '~40–750 MB (CPU ~40 MB; CUDA build + CUDA runtime libs up to ~750 MB)',
+  'llama-server': '~40–780 MB (CPU ~40 MB; CUDA build + CUDA runtime libs up to ~780 MB)',
   'java-lsp': '~50–80 MB',
   gdls: '~12 MB (macOS: built from source with Rust)',
   'rust-analyzer': '~18 MB download',

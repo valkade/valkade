@@ -49,13 +49,14 @@ from valkade_backend.runtime.deps.providers import gpu_detect
 logger = logging.getLogger('valkade.runtime.deps.llama_server')
 
 DEP_ID = 'llama-server'
-# Pin a known release tag; override with CLARA_LLAMA_SERVER_VERSION (e.g. b12182).
+# Pin a known release tag; override with VALKADE_LLAMA_SERVER_VERSION (e.g. b12774).
 # Need >= b10344 for Nemotron 3.5 Lightning MTP (nextn) GGUF tensors.
-# b12182 (2026-11-07): latest ggml-org release; win cuda-13 asset renamed to
-# cuda-13.5 (was cuda-13.3 in b10867); cuda-12.4 unchanged. Unlike b10867,
-# it also ships Linux CUDA prebuilts (ubuntu-cuda-12.8 / ubuntu-cuda-13.5 + cudart tarballs).
-DEFAULT_TAG = 'b12182'
-SIZE_HINT = '~40–750 MB (CPU ~40 MB; CUDA build + CUDA runtime libs up to ~750 MB)'
+# b12774 (2026-11-26): ggml-org v1.1.0 stable release (the v1.1.0 release only
+# attaches nightly-tag.txt pointing at b12774, which hosts the prebuilt assets).
+# Asset naming is unchanged from b12182 (win cuda-12.4/cuda-13.5, ubuntu
+# cuda-12.8/cuda-13.5 + cudart tarballs).
+DEFAULT_TAG = 'b12774'
+SIZE_HINT = '~40–780 MB (CPU ~40 MB; CUDA build + CUDA runtime libs up to ~780 MB)'
 
 VARIANT_MARKER = '.valkade-llama-variant'
 #: Pre-rename marker; read when ``runtime/bin`` has no :data:`VARIANT_MARKER` yet.
@@ -270,7 +271,7 @@ def _version_label(tag: str, variant: str) -> str:
 
 
 def _build_number(tag: str | None) -> int | None:
-    """``b12182`` -> ``12182``; ``None`` for anything that is not a ggml-org build tag."""
+    """``b12774`` -> ``12774``; ``None`` for anything that is not a ggml-org build tag."""
     text = (tag or '').strip()
     if len(text) > 1 and text[0] == 'b' and text[1:].isdigit():
         return int(text[1:])

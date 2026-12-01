@@ -177,7 +177,7 @@ The `llama-server` installer probes the host and picks a GPU-accelerated build w
 | Linux x64 + NVIDIA + unknown/older CUDA driver | Prebuilt **Vulkan** binary (uses the Vulkan driver shipped with the NVIDIA driver) |
 | macOS / Linux arm64 / no NVIDIA | CPU build |
 
-Detection uses `nvidia-smi` plus the NVIDIA driver library (`nvcuda.dll` / `libcuda.so.1`) to read the CUDA driver-API version. The installed variant shows in the Dependencies window as the version label, e.g. `b12182 (cuda-12.4)`, `b12182 (cuda-13.5)` or `b12182 (vulkan)`.
+Detection uses `nvidia-smi` plus the NVIDIA driver library (`nvcuda.dll` / `libcuda.so.1`) to read the CUDA driver-API version. The installed variant shows in the Dependencies window as the version label, e.g. `b12774 (cuda-12.4)`, `b12774 (cuda-13.5)` or `b12774 (vulkan)`.
 
 Force a specific build with `VALKADE_LLAMA_SERVER_CUDA`:
 
@@ -192,7 +192,7 @@ Force a specific build with `VALKADE_LLAMA_SERVER_CUDA`:
 
 > **Note:** The Linux CUDA prebuilts bundle `libcudart`/`libcublas`, so no CUDA toolkit is needed, only the NVIDIA driver. `b10867` and older don't have them; if you pin an older release with `VALKADE_LLAMA_SERVER_VERSION`, force `vulkan` too. `compile` is still available if you want a build tuned to your own GPU.
 
-Pin a different llama.cpp release with `VALKADE_LLAMA_SERVER_VERSION` (e.g. `b12182`).
+Pin a different llama.cpp release with `VALKADE_LLAMA_SERVER_VERSION` (e.g. `b12774`).
 
 Managed chat servers keep llama-server's default 8 GiB host-RAM prompt cache, which restores a conversation quickly after its prompt changes. On a machine with under 24 GiB of RAM they start with `--cache-ram 2048` instead. A `--cache-ram <MiB>` in the run command always wins (`0` turns the cache off).
 
@@ -236,7 +236,7 @@ A signed app only installs an update signed by the same publisher (name, organiz
 | `VALKADE_PYTORCH_CPU=1` | Same as `setup:python:cpu` — CPU-only PyTorch |
 | `PYTHON`             | Base interpreter for creating `.venv` if it does not exist yet |
 | `DEV_SERVER_URL`     | Set automatically by `npm run dev` |
-| `VALKADE_LLAMA_SERVER_VERSION` | Pin a llama.cpp release tag for the managed `llama-server` dep (e.g. `b12182`) |
+| `VALKADE_LLAMA_SERVER_VERSION` | Pin a llama.cpp release tag for the managed `llama-server` dep (e.g. `b12774`) |
 | `VALKADE_LLAMA_SERVER_CUDA` | Force the `llama-server` build variant: `auto` (default) \| `cpu` \| `cuda-12` \| `cuda-13` \| `vulkan` \| `compile` |
 | `VALKADE_FASTEMBED_THREADS` | ONNX Runtime CPU threads for the in-process workspace embedder (`0` = auto, `min(4, cores)`). Lower it if background indexing competes with a CPU-offloaded `llama-server` |
 
