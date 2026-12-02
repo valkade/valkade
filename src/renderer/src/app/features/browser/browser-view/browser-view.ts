@@ -33,6 +33,7 @@ import {
   cssCursor,
   isAppAccelerator,
   keyToBrowserInput,
+  mouseHistoryAction,
   pointerToBrowserInput,
   wheelToBrowserInput,
   type BrowserShortcut,
@@ -76,6 +77,7 @@ export class BrowserViewComponent {
   private readonly store = inject(BrowserTabStore);
   private readonly portBroker = inject(BrowserFramePortBroker);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly hostRef = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly injector = inject(Injector);
 
   readonly tab = input<ChatFileTabBrowser | null>(null);
@@ -235,6 +237,8 @@ export class BrowserViewComponent {
   private canvas2dOnly = false;
   /** Button of the pointerdown sent to the page, until its pointerup (or cancel). */
   private heldButton: number | null = null;
+  /** Mouse back/forward button pressed inside the view; the navigation runs on its release. */
+  private heldHistoryButton: number | null = null;
   private rippleSeq = 0;
   private lastRippleKey: { tabId: string; clickSeq: number } | null = null;
   private readonly rippleTimers = new Set<ReturnType<typeof setTimeout>>();
@@ -288,6 +292,7 @@ export class BrowserViewComponent {
     });
     afterNextRender(() => {
       this.wireStage();
+      this.wireHistoryButtons();
       this.watchDevicePixelRatio();
       document.addEventListener('visibilitychange', this.onDocumentVisibility);
     });
@@ -809,6 +814,39 @@ export class BrowserViewComponent {
     this.store.history(id, shortcut);
   }
 
+  /**
+   * Mouse back/forward buttons anywhere in the view (page or toolbar) go back/forward, as in a
+   * desktop browser: on release, and only when the press also started in this view.
+   */
+  private wireHistoryButtons(): void {
+    const root = this.hostRef.nativeElement;
+    const onDown = (e: PointerEvent) => {
+      if (!mouseHistoryAction(e.button)) return;
+      e.preventDefault();
+      this.heldHistoryButton = e.button;
+    };
+    const onUp = (e: PointerEvent) => {
+      const action = mouseHistoryAction(e.button);
+      if (!action) return;
+      e.preventDefault();
+      const pressedHere = this.heldHistoryButton === e.button;
+      this.heldHistoryButton = null;
+      if (pressedHere) this.command(action);
+    };
+    // Some platforms also fire auxclick (or a default action) for side buttons; keep them inert.
+    const onAuxClick = (e: MouseEvent) => {
+      if (mouseHistoryAction(e.button)) e.preventDefault();
+    };
+    root.addEventListener('pointerdown', onDown);
+    root.addEventListener('pointerup', onUp);
+    root.addEventListener('auxclick', onAuxClick);
+    this.destroyRef.onDestroy(() => {
+      root.removeEventListener('pointerdown', onDown);
+      root.removeEventListener('pointerup', onUp);
+      root.removeEventListener('auxclick', onAuxClick);
+    });
+  }
+
   private wireStage(): void {
     const stage = this.stageRef().nativeElement;
     const sink = this.keySinkRef().nativeElement;
@@ -837,7 +875,8 @@ export class BrowserViewComponent {
     };
 
     const onPointerDown = (e: PointerEvent) => {
-      if (!onCanvas(e)) return;
+      // Mouse back/forward buttons drive history (wireHistoryButtons), never the page.
+      if (!onCanvas(e) || mouseHistoryAction(e.button)) return;
       e.preventDefault();
       clearPendingMove();
       stage.setPointerCapture(e.pointerId);
@@ -850,6 +889,7 @@ export class BrowserViewComponent {
       this.send(pointerToBrowserInput('down', e, map, count));
     };
     const onPointerUp = (e: PointerEvent) => {
+      if (mouseHistoryAction(e.button)) return;
       const captured = stage.hasPointerCapture(e.pointerId);
       if (!captured && !onCanvas(e)) return;
       // Cleared before releasing capture so the lostpointercapture that follows sends nothing.

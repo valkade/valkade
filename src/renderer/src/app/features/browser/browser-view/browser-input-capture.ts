@@ -15,6 +15,11 @@ export function modifiersOf(e: ModifierSource): BrowserModifier[] {
   return out;
 }
 
+/** Mouse back/forward side buttons (`MouseEvent.button` 3/4) → the history action they run, else null. */
+export function mouseHistoryAction(button: number): 'back' | 'forward' | null {
+  return button === 3 ? 'back' : button === 4 ? 'forward' : null;
+}
+
 export function mouseButton(button: number): BrowserMouseButton {
   return button === 1 ? 'middle' : button === 2 ? 'right' : 'left';
 }

@@ -27,6 +27,7 @@ import {
   heldButtons,
   isAppAccelerator,
   keyToBrowserInput,
+  mouseHistoryAction,
   pointerToBrowserInput,
   toPagePoint,
   wheelToBrowserInput,
@@ -161,6 +162,7 @@ describe('browser input capture', () => {
     expect(browserShortcutFor({ key: 'Escape', ...NO_MODS }, 'other', true)).toBe('stop');
     expect(browserShortcutFor({ key: 'Escape', ...NO_MODS }, 'other', false)).toBeNull();
     expect(browserShortcutFor({ key: 'a', ...NO_MODS }, 'other', false)).toBeNull();
+    expect([0, 1, 2, 3, 4].map(mouseHistoryAction)).toEqual([null, null, null, 'back', 'forward']);
   });
 
   it('leaves app-menu accelerators to Electron and keeps editing keys for the page', () => {
@@ -855,6 +857,41 @@ describe('BrowserViewComponent address bar & hover cursor', () => {
       canvas.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 2, button: 0, buttons: 0 }));
       stage.dispatchEvent(new PointerEvent('lostpointercapture', { bubbles: true, pointerId: 2 }));
       expect(mouse().map((e) => e.type)).toEqual(['down', 'up', 'down', 'up']);
+    });
+
+    it('goes back/forward on the mouse side buttons without sending them to the page', async () => {
+      const h = setup({ autoAttach: true });
+      h.fixture.componentRef.setInput('tab', { id: ID, url: 'https://example.com/' });
+      h.fixture.componentRef.setInput('visible', true);
+      h.fixture.detectChanges();
+      await flush();
+      const history = vi.spyOn(h.store, 'history').mockImplementation(() => undefined);
+      const stage = h.root.querySelector('.browser-stage') as HTMLElement;
+      Object.assign(stage, { setPointerCapture: vi.fn(), releasePointerCapture: vi.fn(), hasPointerCapture: () => false });
+      const canvas = h.root.querySelector('canvas') as HTMLCanvasElement;
+      const toolbar = h.root.querySelector('.browser-toolbar') as HTMLElement;
+      const fire = (target: HTMLElement, type: 'pointerdown' | 'pointerup', button: number) => {
+        const e = new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, button, buttons: 0, clientX: 5, clientY: 5 });
+        target.dispatchEvent(e);
+        return e;
+      };
+
+      const down = fire(canvas, 'pointerdown', 3);
+      expect(down.defaultPrevented).toBe(true);
+      expect(history).not.toHaveBeenCalled();
+      fire(canvas, 'pointerup', 3);
+      expect(history).toHaveBeenLastCalledWith(ID, 'back');
+
+      // The toolbar counts too; forward is button 4.
+      fire(toolbar, 'pointerdown', 4);
+      fire(toolbar, 'pointerup', 4);
+      expect(history).toHaveBeenLastCalledWith(ID, 'forward');
+
+      // A release whose press started elsewhere does nothing.
+      fire(canvas, 'pointerup', 3);
+      expect(history).toHaveBeenCalledTimes(2);
+      expect(h.api.sendBrowserInput).not.toHaveBeenCalledWith(ID, expect.objectContaining({ kind: 'mouse', type: 'down' }));
+      expect(h.api.sendBrowserInput).not.toHaveBeenCalledWith(ID, expect.objectContaining({ kind: 'mouse', type: 'up' }));
     });
 
     it('swaps in a fresh Canvas2D canvas after the GL context is lost', async () => {
