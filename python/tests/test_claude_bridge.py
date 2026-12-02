@@ -134,7 +134,16 @@ def test_mcp_browser_screenshot_returns_an_image_block(monkeypatch) -> None:
         {'type': 'text', 'text': 'Browser screenshot captured (4 × 3, viewport)'},
         {'type': 'image', 'data': 'AAAA', 'mimeType': 'image/jpeg'},
     ]
-    assert calls == [{'tab_id': '', 'full_page': True, 'focus': 'chart', 'assume_vision': True}]
+    assert calls == [{'tab_id': '', 'ref': '', 'full_page': True, 'focus': 'chart', 'assume_vision': True}]
+
+    with TestClient(app) as client:
+        r_ref = client.post(
+            '/claude-bridge/mcp',
+            headers=headers,
+            json=_rpc('tools/call', {'name': 'browser_screenshot', 'arguments': {'ref': 'e4', 'focus': 'logo'}}),
+        )
+    assert r_ref.json()['result']['isError'] is False
+    assert calls[-1] == {'tab_id': '', 'ref': 'e4', 'full_page': False, 'focus': 'logo', 'assume_vision': True}
 
     async def failing_capture(**_kwargs: Any) -> tuple[str, VisionImagePayload | None]:
         return 'Tool error: the browser did not answer in time.', None
@@ -858,8 +867,9 @@ def test_mcp_browser_tools_follow_header_setting_mode_and_subagent(monkeypatch) 
         'browser_scroll',
         'browser_press_key',
         'browser_history',
+        'browser_video_control',
     }
-    reads = {'browser_tabs', 'browser_snapshot', 'browser_screenshot', 'browser_wait'}
+    reads = {'browser_tabs', 'browser_snapshot', 'browser_screenshot', 'browser_wait', 'browser_video_state', 'browser_video_overlays'}
 
     def names(headers: dict[str, str]) -> set[str]:
         with TestClient(app) as client:

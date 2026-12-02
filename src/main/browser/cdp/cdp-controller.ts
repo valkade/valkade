@@ -3,6 +3,7 @@
  * shared {@link InputRouter} (not CDP `Input.*`), so take-over and recording see them like user input.
  */
 import type { BrowserModifier, BrowserMouseButton } from '../../../shared/browser/browser-input';
+import type { BrowserCaptureRect } from '../../../shared/browser/browser-ipc';
 import { BrowserAgentError } from '../browser-errors';
 import {
   DEFAULT_AGENT_POINTER_MOTION,
@@ -14,9 +15,28 @@ import {
 import type { ControlLease } from '../input/control-arbiter';
 import type { InputRouter, InputTarget } from '../input/input-router';
 import { blockedAgentKeyReason, electronKeyCode, normalizeAgentKey } from '../input/input-translate';
-import { buildAxSnapshot, DEFAULT_AX_SNAPSHOT_OPTIONS, type AXNode } from './ax-snapshot';
+import {
+  buildAxSnapshot,
+  DEFAULT_AX_SNAPSHOT_OPTIONS,
+  extractMediaElementHints,
+  type AXNode,
+  type DomSnapshotPayload,
+} from './ax-snapshot';
 import type { CdpSession } from './cdp-session';
-import type { RefTable } from './element-refs';
+import { RefTable } from './element-refs';
+import {
+  controlVideo,
+  inspectVideos,
+  type VideoControlOptions,
+  type VideoControlResult,
+  type VideoInspectOptions,
+  type VideoInspectResult,
+} from './video-hook';
+import {
+  inspectVideoOverlays,
+  type VideoOverlayInspectOptions,
+  type VideoOverlayInspectResult,
+} from './video-overlays';
 
 export type AgentScrollDirection = 'down' | 'up' | 'left' | 'right';
 export type AgentHistoryAction = 'back' | 'forward' | 'reload';
@@ -62,6 +82,10 @@ export interface ScreenshotResult {
   width: number;
   height: number;
   fullPage: boolean;
+  ref?: string;
+  label?: string;
+  /** Visible element bounds in viewport CSS px when captured by ref. */
+  viewportRect?: BrowserCaptureRect;
 }
 
 export interface PageResult {
@@ -145,19 +169,35 @@ export class CdpController {
   }
 
   async snapshot(opts: { maxChars?: number } = {}): Promise<SnapshotResult> {
-    const { nodes } = await this.host.cdp.send<{ nodes: AXNode[] }>('Accessibility.getFullAXTree');
+    const [{ nodes }, domSnap] = await Promise.all([
+      this.host.cdp.send<{ nodes: AXNode[] }>('Accessibility.getFullAXTree'),
+      this.host.cdp
+        .send<DomSnapshotPayload>('DOMSnapshot.captureSnapshot', { computedStyles: ['visibility', 'opacity'] })
+        .catch(() => null),
+    ]);
+    const mediaHints = extractMediaElementHints(domSnap, this.host.scaleFactor);
     const snap = buildAxSnapshot(nodes, this.host.refs, {
       ...DEFAULT_AX_SNAPSHOT_OPTIONS,
       ...(opts.maxChars ? { maxChars: Math.min(opts.maxChars, DEFAULT_AX_SNAPSHOT_OPTIONS.maxChars) } : {}),
+      ...(mediaHints.length ? { mediaHints } : {}),
     });
     return { ...snap, generation: this.host.refs.generation };
   }
 
-  async screenshot(opts: { fullPage?: boolean } = {}): Promise<ScreenshotResult> {
-    const fullPage = opts.fullPage === true;
+  async screenshot(opts: { fullPage?: boolean; ref?: string; expectLabel?: string; allowScroll?: boolean } = {}): Promise<ScreenshotResult> {
+    const ref = opts.ref?.trim() || undefined;
+    const fullPage = !ref && opts.fullPage === true;
+    const backendNodeId = ref ? this.resolve(ref, opts.expectLabel) : undefined;
+    const label = ref ? (this.host.refs.label(ref) ?? undefined) : undefined;
     const capture = async (): Promise<ScreenshotResult> => {
       const params: Record<string, unknown> = { format: 'png', fromSurface: true };
-      if (fullPage) {
+      let viewportRect: BrowserCaptureRect | undefined;
+      if (backendNodeId !== undefined) {
+        const target = await this.elementClipFor(backendNodeId, opts.allowScroll !== false);
+        params['captureBeyondViewport'] = true;
+        params['clip'] = target.clip;
+        viewportRect = target.viewportRect;
+      } else if (fullPage) {
         const viewport = this.host.viewportCss();
         let width = Math.max(1, Math.min(SCREENSHOT_MAX_FULL_PAGE_WIDTH, Math.round(viewport.width || 1280)));
         let height = Math.max(1, Math.min(SCREENSHOT_MAX_FULL_PAGE_HEIGHT, Math.round(viewport.height || 800)));
@@ -194,7 +234,15 @@ export class CdpController {
       if (!dims) {
         throw new BrowserAgentError('CDP_ERROR', 'Chromium returned an invalid PNG screenshot.');
       }
-      return { pngBase64: data, width: dims.width, height: dims.height, fullPage };
+      return {
+        pngBase64: data,
+        width: dims.width,
+        height: dims.height,
+        fullPage,
+        ...(ref ? { ref } : {}),
+        ...(label ? { label } : {}),
+        ...(viewportRect ? { viewportRect } : {}),
+      };
     };
     return this.host.withCapturePaint ? this.host.withCapturePaint(capture) : capture();
   }
@@ -389,7 +437,10 @@ export class CdpController {
       if (!wantText) {
         return true;
       }
-      const snap = await this.snapshot();
+      // Poll AX text with a scratch RefTable (and no DOMSnapshot) so waiting never mutates
+      // live RefTable labels or pays full DOM snapshot cost on every 200ms poll.
+      const { nodes } = await this.host.cdp.send<{ nodes: AXNode[] }>('Accessibility.getFullAXTree');
+      const snap = buildAxSnapshot(nodes, new RefTable(), DEFAULT_AX_SNAPSHOT_OPTIONS);
       return snap.text.toLowerCase().includes(wantText);
     };
 
@@ -403,6 +454,45 @@ export class CdpController {
       }
       await wait(Math.min(WAIT_POLL_MS, remaining));
     }
+  }
+
+  /** Read-only HTML5 `<video>` inspection via an isolated-world CDP hook. */
+  async videoState(opts: VideoInspectOptions & { expectLabel?: string } = {}): Promise<VideoInspectResult> {
+    const ref = opts.ref?.trim() || undefined;
+    if (ref) this.resolve(ref, opts.expectLabel);
+    return inspectVideos(this.host.cdp, this.host.refs, {
+      ...(ref ? { ref } : {}),
+      ...(opts.videoIndex !== undefined ? { videoIndex: opts.videoIndex } : {}),
+      ...(opts.includeCues !== undefined ? { includeCues: opts.includeCues } : {}),
+      ...(opts.includeControls !== undefined ? { includeControls: opts.includeControls } : {}),
+    });
+  }
+
+  /** Read-only inspection of video player overlays (skip buttons, ad close buttons, countdowns, ad badges). */
+  async videoOverlays(opts: VideoOverlayInspectOptions & { expectLabel?: string } = {}): Promise<VideoOverlayInspectResult> {
+    const ref = opts.ref?.trim() || undefined;
+    if (ref) this.resolve(ref, opts.expectLabel);
+    return inspectVideoOverlays(this.host.cdp, this.host.refs, {
+      ...(ref ? { ref } : {}),
+      ...(opts.videoIndex !== undefined ? { videoIndex: opts.videoIndex } : {}),
+    });
+  }
+
+  /** Mutating HTML5 `<video>` control via an isolated-world CDP hook (with userGesture). */
+  async videoControl(
+    lease: ControlLease,
+    opts: VideoControlOptions & { expectLabel?: string },
+  ): Promise<VideoControlResult> {
+    this.assertLive(lease);
+    const ref = opts.ref?.trim() || undefined;
+    if (ref) this.resolve(ref, opts.expectLabel);
+    const result = await controlVideo(this.host.cdp, this.host.refs, {
+      ...opts,
+      ...(ref ? { ref } : {}),
+      signal: lease.signal,
+    });
+    this.assertLive(lease);
+    return result;
   }
 
   async type(lease: ControlLease, ref: string, text: string, opts: { expectLabel?: string; submit?: boolean; clear?: boolean } = {}): Promise<PageResult> {
@@ -505,6 +595,109 @@ export class CdpController {
       throw new BrowserAgentError('STALE_REF', `Ref ${ref} no longer points at ${expectLabel}; take a new snapshot.`);
     }
     return node;
+  }
+
+  /** Document-space CSS clip rect for an element, optionally scrolled into view so lazy images paint. */
+  private async elementClipFor(
+    backendNodeId: number,
+    allowScroll = true,
+  ): Promise<{
+    clip: { x: number; y: number; width: number; height: number; scale: number };
+    viewportRect?: BrowserCaptureRect;
+  }> {
+    const boxFromQuads = (quads: number[][]): { minX: number; minY: number; maxX: number; maxY: number } | null => {
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const quad of quads) {
+        if (!Array.isArray(quad) || quad.length < 8) continue;
+        for (let i = 0; i < 8; i += 2) {
+          const qx = quad[i]!;
+          const qy = quad[i + 1]!;
+          if (!Number.isFinite(qx) || !Number.isFinite(qy)) continue;
+          if (qx < minX) minX = qx;
+          if (qx > maxX) maxX = qx;
+          if (qy < minY) minY = qy;
+          if (qy > maxY) maxY = qy;
+        }
+      }
+      if (!Number.isFinite(minX) || !Number.isFinite(minY) || maxX - minX < 1 || maxY - minY < 1) {
+        return null;
+      }
+      return { minX, minY, maxX, maxY };
+    };
+
+    const readElementBox = async (): Promise<{ minX: number; minY: number; maxX: number; maxY: number } | null> => {
+      try {
+        const res = await this.host.cdp.send<{ quads?: number[][] }>('DOM.getContentQuads', { backendNodeId });
+        if (Array.isArray(res?.quads)) {
+          const box = boxFromQuads(res.quads);
+          if (box) return box;
+        }
+      } catch {
+        // Fall back to box model below.
+      }
+      try {
+        const res = await this.host.cdp.send<{ model?: { content?: number[]; border?: number[] } }>('DOM.getBoxModel', { backendNodeId });
+        const contentBox = Array.isArray(res?.model?.content) ? boxFromQuads([res.model.content]) : null;
+        if (contentBox) return contentBox;
+        const borderBox = Array.isArray(res?.model?.border) ? boxFromQuads([res.model.border]) : null;
+        if (borderBox) return borderBox;
+      } catch {
+        // Handled as NOT_INTERACTABLE below.
+      }
+      return null;
+    };
+
+    const vp = this.host.viewportCss();
+    if (allowScroll) {
+      await this.host.cdp.send('DOM.scrollIntoViewIfNeeded', { backendNodeId }).catch(() => undefined);
+    }
+    const box = await readElementBox();
+    if (!box) {
+      throw new BrowserAgentError('NOT_INTERACTABLE', 'That element has no visible box to screenshot; take a new snapshot.');
+    }
+    const { minX, minY, maxX, maxY } = box;
+    let pageX = 0;
+    let pageY = 0;
+    try {
+      const metrics = await this.host.cdp.send<{
+        cssLayoutViewport?: { pageX?: number; pageY?: number };
+        cssVisualViewport?: { pageX?: number; pageY?: number };
+      }>('Page.getLayoutMetrics');
+      const layoutVp = metrics?.cssVisualViewport ?? metrics?.cssLayoutViewport;
+      if (layoutVp?.pageX && Number.isFinite(layoutVp.pageX)) pageX = layoutVp.pageX;
+      if (layoutVp?.pageY && Number.isFinite(layoutVp.pageY)) pageY = layoutVp.pageY;
+    } catch {
+      // Fall back to (0, 0) if layout metrics are unavailable.
+    }
+    const x = Math.max(0, minX + pageX);
+    const y = Math.max(0, minY + pageY);
+    const rawWidth = maxX + pageX - x;
+    const rawHeight = maxY + pageY - y;
+    if (!Number.isFinite(rawWidth) || !Number.isFinite(rawHeight) || rawWidth < 1 || rawHeight < 1) {
+      throw new BrowserAgentError('NOT_INTERACTABLE', 'That element is outside the visible document; take a new snapshot.');
+    }
+    const width = Math.min(SCREENSHOT_MAX_FULL_PAGE_WIDTH, rawWidth);
+    const height = Math.min(SCREENSHOT_MAX_FULL_PAGE_HEIGHT, rawHeight);
+    const dpr = Number.isFinite(this.host.scaleFactor) && this.host.scaleFactor > 0 ? this.host.scaleFactor : 1;
+    const maxOutEdge = Math.max(width * dpr, height * dpr);
+    const scale = maxOutEdge > SCREENSHOT_MAX_FULL_PAGE_HEIGHT ? SCREENSHOT_MAX_FULL_PAGE_HEIGHT / maxOutEdge : 1;
+    const vx1 = Math.max(0, minX);
+    const vy1 = Math.max(0, minY);
+    const vx2 = vp.width > 0 ? Math.min(vp.width, maxX) : maxX;
+    const vy2 = vp.height > 0 ? Math.min(vp.height, maxY) : maxY;
+    const viewportRect =
+      vx2 - vx1 >= 1 && vy2 - vy1 >= 1
+        ? {
+            x: Math.round(vx1),
+            y: Math.round(vy1),
+            width: Math.max(1, Math.round(vx2 - vx1)),
+            height: Math.max(1, Math.round(vy2 - vy1)),
+          }
+        : undefined;
+    return { clip: { x, y, width, height, scale }, ...(viewportRect ? { viewportRect } : {}) };
   }
 
   /** Center of the element's first content quad, in viewport CSS px, after scrolling it into view. */

@@ -117,6 +117,22 @@ def test_assistant_dict_without_reasoning_details_is_unchanged() -> None:
     assert 'reasoning_details' not in out
 
 
+def test_assistant_dict_strips_internal_graph_name_only() -> None:
+    from langchain_core.messages import HumanMessage
+
+    ai_msg = AIMessage(
+        content='',
+        name='clara_single',
+        tool_calls=[{'id': 'c1', 'name': 'search_workspace', 'args': {'query': 'foo'}}],
+    )
+    ai_wire = lc_openai_base._convert_message_to_dict(ai_msg)
+    assert 'name' not in ai_wire
+    assert ai_wire['tool_calls'][0]['function']['name'] == 'search_workspace'
+
+    user_wire = lc_openai_base._convert_message_to_dict(HumanMessage(content='hi', name='alice'))
+    assert user_wire['name'] == 'alice'
+
+
 def _stream_chunk(**fields: Any) -> dict[str, Any]:
     return {'id': 'c', 'object': 'chat.completion.chunk', 'created': 1, 'model': 'm', **fields}
 

@@ -673,6 +673,65 @@ describe('a projector', () => {
     const { autoTuned } = await settled(store);
     expect(autoTuned?.c).toBeGreaterThan(0);
   });
+
+  it('keeps a user-configured --mmproj across Apply and inventory refreshes', async () => {
+    const genericMmproj = '/other/dir/mmproj-BF16.gguf';
+    const cmdWithMmproj = `llama-server --host 127.0.0.1 --port {{PORT}} --jinja --no-webui -np 1 -m ${MIMO} --mmproj ${genericMmproj}`;
+    const { store, electron } = setup({ chatRunCommand: cmdWithMmproj }, { gpus: CARD, usage: QUIET });
+    (store as unknown as { configSnapshot: unknown }).configSnapshot = {};
+
+    // Case 1: inventory has no matching projector (multiple models in dir, generic mmproj elsewhere).
+    electron.modelManagerListCustomModels.mockResolvedValueOnce({
+      ok: true,
+      models: [loose(MIMO), loose(GEMMA)],
+    });
+    await store.refreshCustomModelCards();
+    expect(flagValue(store.selectedLlamaCppManaged().chatRunCommand, '--mmproj')).toBe(genericMmproj);
+    expect(store.settingsDirty()).toBe(false);
+
+    // Case 2: inventory DOES have a sibling projector — must still keep the user's explicit --mmproj.
+    electron.modelManagerListCustomModels.mockResolvedValueOnce({
+      ok: true,
+      models: [loose(MIMO), loose(PROJECTOR)],
+    });
+    await store.refreshCustomModelCards();
+    expect(flagValue(store.selectedLlamaCppManaged().chatRunCommand, '--mmproj')).toBe(genericMmproj);
+    expect(store.settingsDirty()).toBe(false);
+
+    // Case 3: user sets a new --mmproj, clicks Apply, and inventory refreshes again -> sticks cleanly.
+    const customMmproj = '/custom/mmproj-Q8_0.gguf';
+    store.setManagedChatRunCommand(
+      `llama-server --host 127.0.0.1 --port {{PORT}} --jinja --no-webui -np 1 -m ${MIMO} --mmproj ${customMmproj}`,
+    );
+    await store.applySettings();
+    const persisted = electron.saveConfig.mock.calls.at(-1)?.[0] as AppConfig;
+    expect(flagValue(persisted.llmProviders[0]?.models[0]?.llamaCppManaged?.chatRunCommand ?? '', '--mmproj')).toBe(
+      customMmproj,
+    );
+    expect(store.settingsDirty()).toBe(false);
+
+    electron.modelManagerListCustomModels.mockResolvedValueOnce({
+      ok: true,
+      models: [loose(MIMO), loose(PROJECTOR)],
+    });
+    await store.refreshCustomModelCards();
+    expect(flagValue(store.selectedLlamaCppManaged().chatRunCommand, '--mmproj')).toBe(customMmproj);
+    expect(store.settingsDirty()).toBe(false);
+  });
+
+  it('flushes beforePersist hooks on Apply so pending drafts are saved', async () => {
+    const { store, electron } = setup({ chatRunCommand: FRESH });
+    (store as unknown as { configSnapshot: unknown }).configSnapshot = {};
+    const unregister = store.registerBeforePersist(() => {
+      store.setManagedChatRunCommand(`${FRESH} --mmproj /models/mmproj-BF16.gguf`);
+    });
+    await store.applySettings();
+    unregister();
+    const persisted = electron.saveConfig.mock.calls.at(-1)?.[0] as AppConfig;
+    expect(flagValue(persisted.llmProviders[0]?.models[0]?.llamaCppManaged?.chatRunCommand ?? '', '--mmproj')).toBe(
+      '/models/mmproj-BF16.gguf',
+    );
+  });
 });
 
 describe('Apply', () => {

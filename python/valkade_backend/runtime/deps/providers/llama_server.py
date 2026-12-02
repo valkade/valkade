@@ -18,6 +18,7 @@ Override the auto choice with ``CLARA_LLAMA_SERVER_CUDA`` (``cpu`` | ``cuda-12``
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import platform
@@ -25,8 +26,11 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from urllib.error import URLError
+from urllib.request import Request, urlopen
 
 from valkade_backend.config import env_clara
+from valkade_backend.runtime.deps.cancel import raise_if_cancelled
 from valkade_backend.runtime.deps.download import (
     chmod_executable,
     clear_ready_marker,
@@ -49,17 +53,21 @@ from valkade_backend.runtime.deps.providers import gpu_detect
 logger = logging.getLogger('valkade.runtime.deps.llama_server')
 
 DEP_ID = 'llama-server'
-# Pin a known release tag; override with CLARA_LLAMA_SERVER_VERSION (e.g. b12182).
+# Pin a known release tag; override with VALKADE_LLAMA_SERVER_VERSION (e.g. b12774).
 # Need >= b10344 for Nemotron 3.5 Lightning MTP (nextn) GGUF tensors.
-# b12182 (2026-11-07): latest ggml-org release; win cuda-13 asset renamed to
-# cuda-13.5 (was cuda-13.3 in b10867); cuda-12.4 unchanged. Unlike b10867,
-# it also ships Linux CUDA prebuilts (ubuntu-cuda-12.8 / ubuntu-cuda-13.5 + cudart tarballs).
-DEFAULT_TAG = 'b12182'
-SIZE_HINT = '~40–750 MB (CPU ~40 MB; CUDA build + CUDA runtime libs up to ~750 MB)'
+# b12774 (2026-11-26): ggml-org v1.1.0 stable release (the v1.1.0 release only
+# attaches nightly-tag.txt pointing at b12774, which hosts the prebuilt assets).
+# Asset naming is unchanged from b12182 (win cuda-12.4/cuda-13.5, ubuntu
+# cuda-12.8/cuda-13.5 + cudart tarballs).
+DEFAULT_TAG = 'b12774'
+SIZE_HINT = '~40–780 MB (CPU ~40 MB; CUDA build + CUDA runtime libs up to ~780 MB)'
 
 VARIANT_MARKER = '.valkade-llama-variant'
 #: Pre-rename marker; read when ``runtime/bin`` has no :data:`VARIANT_MARKER` yet.
 LEGACY_VARIANT_MARKER = '.clara-llama-variant'
+CHANNEL_MARKER = '.valkade-llama-channel'
+_VALID_CHANNELS = ('stable', 'nightly')
+GITHUB_RELEASES_API = 'https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=15'
 # CUDA build timeout for the Linux compile-from-source path.
 COMPILE_TIMEOUT_S = 1800
 
@@ -91,8 +99,112 @@ _CUDA_VARIANTS = ('cuda-12', 'cuda-13')
 _VALID_VARIANTS = ('cpu', 'cuda-12', 'cuda-13', 'vulkan', 'cuda-compiled')
 
 
+def _explicit_version_override() -> str | None:
+    raw = env_clara('CLARA_LLAMA_SERVER_VERSION', '').strip()
+    return raw or None
+
+
 def _pinned_tag() -> str:
-    return env_clara('CLARA_LLAMA_SERVER_VERSION', DEFAULT_TAG).strip() or DEFAULT_TAG
+    return _explicit_version_override() or DEFAULT_TAG
+
+
+def _resolve_channel(channel: str | None) -> str:
+    """Resolve the requested release channel (``stable`` or ``nightly``)."""
+    if channel is not None:
+        normalized = channel.strip().lower()
+        if normalized in _VALID_CHANNELS:
+            return normalized
+        raise RuntimeError(
+            f'Unsupported llama-server channel {channel!r}; expected one of {_VALID_CHANNELS}'
+        )
+    raw = env_clara('CLARA_LLAMA_SERVER_CHANNEL', '').strip().lower()
+    if raw in _VALID_CHANNELS:
+        return raw
+    if raw:
+        logger.warning(
+            'ignoring unsupported VALKADE_LLAMA_SERVER_CHANNEL=%r (expected stable|nightly)',
+            raw,
+        )
+    return 'stable'
+
+
+def _expected_assets_for_variant(tag: str, variant: str) -> tuple[str, ...]:
+    """Return the GitHub release asset names required for ``variant`` at ``tag``."""
+    if variant == 'cuda-compiled':
+        return ()
+    if variant in _CUDA_VARIANTS:
+        table = _cuda_assets()
+        if not table or variant not in table:
+            return ()
+        asset_tmpl, cudart_tmpl, _label = table[variant]
+        return (asset_tmpl.format(tag=tag), cudart_tmpl.format(tag=tag))
+    if variant == 'vulkan':
+        asset = _vulkan_asset_name(tag)
+        return (asset,) if asset else ()
+    return (_cpu_asset_name(tag),)
+
+
+def _fetch_latest_nightly_tag(variant: str) -> str:
+    """Query GitHub releases for the newest ``bXXXX`` build with assets for ``variant``.
+
+    Skipping releases that are still uploading assets prevents 404s when a new
+    nightly tag was just cut on GitHub Actions.
+    """
+    raise_if_cancelled(DEP_ID)
+    PROGRESS.emit(DEP_ID, 'queued', message='Checking latest llama.cpp nightly release…')
+    req = Request(
+        GITHUB_RELEASES_API,
+        headers={
+            'User-Agent': 'ValkAde',
+            'Accept': 'application/vnd.github+json',
+        },
+    )
+    try:
+        with urlopen(req, timeout=20) as resp:
+            releases = json.loads(resp.read().decode('utf-8'))
+    except (URLError, OSError, ValueError) as exc:
+        raise RuntimeError(
+            f'Could not fetch latest llama.cpp nightly release from GitHub: {exc}'
+        ) from exc
+    raise_if_cancelled(DEP_ID)
+
+    if not isinstance(releases, list):
+        raise RuntimeError('Unexpected response from GitHub releases API for llama.cpp')
+
+    candidates: list[tuple[int, str, set[str]]] = []
+    for rel in releases:
+        if not isinstance(rel, dict) or rel.get('draft'):
+            continue
+        tag = str(rel.get('tag_name') or '').strip()
+        build_num = _build_number(tag)
+        if build_num is None:
+            continue
+        raw_assets = rel.get('assets')
+        if not isinstance(raw_assets, list) or not raw_assets:
+            continue
+        asset_names = {str(a.get('name') or '') for a in raw_assets if isinstance(a, dict)}
+        candidates.append((build_num, tag, asset_names))
+
+    # Prefer the highest bXXXX build number rather than trusting API creation order.
+    candidates.sort(key=lambda item: item[0], reverse=True)
+
+    fallback_tag: str | None = None
+    for _build_num, tag, asset_names in candidates:
+        expected = _expected_assets_for_variant(tag, variant)
+        if not expected or all(name in asset_names for name in expected):
+            logger.info('resolved latest llama.cpp nightly tag=%s variant=%s', tag, variant)
+            return tag
+        if fallback_tag is None:
+            fallback_tag = tag
+
+    if fallback_tag:
+        logger.warning(
+            'latest llama.cpp nightly releases did not list expected assets for %s; falling back to %s',
+            variant,
+            fallback_tag,
+        )
+        return fallback_tag
+    raise RuntimeError('No llama.cpp nightly release with prebuilt binaries was found on GitHub')
 
 
 def _forced_variant() -> str | None:
@@ -227,23 +339,45 @@ def _write_variant(variant: str) -> None:
     _variant_marker_path().write_text(variant + '\n', encoding='utf-8')
 
 
+def _channel_marker_path() -> Path:
+    return get_runtime_bin_dir() / CHANNEL_MARKER
+
+
+def _read_channel() -> str | None:
+    marker = _channel_marker_path()
+    if not marker.is_file():
+        return None
+    text = marker.read_text(encoding='utf-8').strip().lower()
+    return text if text in _VALID_CHANNELS else None
+
+
+def _write_channel(channel: str) -> None:
+    bin_dir = get_runtime_bin_dir()
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    _channel_marker_path().write_text(channel + '\n', encoding='utf-8')
+
+
 def _clear_markers(bin_dir: Path) -> None:
-    """Drop the ready and variant markers, current and pre-rename names alike."""
+    """Drop the ready, variant, and channel markers, current and pre-rename names alike."""
 
     clear_ready_marker(bin_dir)
     _variant_marker_path().unlink(missing_ok=True)
     _variant_marker_path().with_name(LEGACY_VARIANT_MARKER).unlink(missing_ok=True)
+    _channel_marker_path().unlink(missing_ok=True)
 
 
 def components() -> list[str]:
     """What the install drops into ``runtime/bin`` (reflects the installed variant when known)."""
 
     variant = _read_variant()
+    channel = _read_channel()
     out = ['llama-server', 'ggml / llama shared libs']
     if variant in _CUDA_VARIANTS:
         out.append('CUDA runtime libs')
     if variant:
         out.append(f'variant: {variant}')
+    if channel == 'nightly':
+        out.append('channel: nightly')
     return out
 
 
@@ -260,17 +394,21 @@ def _find_binary_in_tree(root: Path) -> Path | None:
     return None
 
 
-def _version_label(tag: str, variant: str) -> str:
-    if variant == 'cpu':
+def _version_label(tag: str, variant: str, channel: str | None = None) -> str:
+    parts: list[str] = []
+    if variant != 'cpu':
+        # Marker stores the variant KEY; map CUDA keys to the precise label for display.
+        table = _cuda_assets() or {}
+        parts.append(table[variant][2] if variant in table else variant)
+    if channel == 'nightly':
+        parts.append('nightly')
+    if not parts:
         return tag
-    # Marker stores the variant KEY; map CUDA keys to the precise label for display.
-    table = _cuda_assets() or {}
-    display = table[variant][2] if variant in table else variant
-    return f'{tag} ({display})'
+    return f'{tag} ({", ".join(parts)})'
 
 
 def _build_number(tag: str | None) -> int | None:
-    """``b12182`` -> ``12182``; ``None`` for anything that is not a ggml-org build tag."""
+    """``b12774`` -> ``12774``; ``None`` for anything that is not a ggml-org build tag."""
     text = (tag or '').strip()
     if len(text) > 1 and text[0] == 'b' and text[1:].isdigit():
         return int(text[1:])
@@ -320,10 +458,11 @@ def status() -> dict:
     marker_dir = get_runtime_bin_dir()
     version = read_ready_marker(marker_dir)
     variant = _read_variant()
+    channel = _read_channel()
     # Binary + co-located libs (when required) are enough for Electron spawn;
     # marker supplies version when present.
     if _runtime_libs_present(bin_path):
-        label = _version_label(version or 'installed', variant or 'cpu')
+        label = _version_label(version or 'installed', variant or 'cpu', channel)
         return {
             'id': DEP_ID,
             'label': 'llama-server',
@@ -335,6 +474,7 @@ def status() -> dict:
             'canDelete': True,
             'error': None,
             'updateAvailable': _newer_pinned_tag(version),
+            'channel': channel or 'stable',
         }
     return {
         'id': DEP_ID,
@@ -346,6 +486,7 @@ def status() -> dict:
         'sizeHint': SIZE_HINT,
         'canDelete': True,
         'error': None,
+        'channel': None,
     }
 
 
@@ -411,9 +552,6 @@ def _install_prebuilt(
     with with_download_lock(lock, ready_check=_ready) as lock_ctx:
         if not lock_ctx.held and _ready():
             return
-        if force and bin_path.exists():
-            bin_path.unlink(missing_ok=True)
-        _clear_markers(bin_dir)
 
         PROGRESS.emit(DEP_ID, 'downloading', message=f'Downloading {asset}…')
 
@@ -428,46 +566,54 @@ def _install_prebuilt(
 
         download_file(url, archive, on_progress=_prog, timeout=300)
 
-        # CUDA builds need the matching CUDA runtime bundle (cudart/cuBLAS) next to the binary.
-        for extra_name, extra_url in extra_assets:
-            extra_archive = downloads / extra_name
-            PROGRESS.emit(DEP_ID, 'downloading', message=f'Downloading {extra_name}…')
+        # Download and extract runtime bundles (cudart/cuBLAS) into staging dirs before
+        # touching bin_dir so a failed/cancelled download preserves the existing install.
+        staged_extra_dirs: list[Path] = []
+        try:
+            for extra_name, extra_url in extra_assets:
+                extra_archive = downloads / extra_name
+                PROGRESS.emit(DEP_ID, 'downloading', message=f'Downloading {extra_name}…')
 
-            def _extra_prog(done: int, total: int | None, _name=extra_name) -> None:
-                PROGRESS.emit(
-                    DEP_ID,
-                    'downloading',
-                    bytes_done=done,
-                    bytes_total=total,
-                    message=f'Downloading {_name}…',
-                )
+                def _extra_prog(done: int, total: int | None, _name=extra_name) -> None:
+                    PROGRESS.emit(
+                        DEP_ID,
+                        'downloading',
+                        bytes_done=done,
+                        bytes_total=total,
+                        message=f'Downloading {_name}…',
+                    )
 
-            download_file(extra_url, extra_archive, on_progress=_extra_prog, timeout=600)
-            PROGRESS.emit(DEP_ID, 'extracting', message=f'Extracting {extra_name}…')
-            extra_extract = downloads / f'llama-extract-{tag}-{variant}-cudart'
-            extract_archive(extra_archive, extra_extract)
-            # The Windows zip holds the DLLs at its root; the Linux tarball nests
-            # them under ``cudart-llama-<tag>-bin-ubuntu-cuda-…/``.
-            _copy_libs_in_tree(extra_extract, bin_dir)
-            shutil.rmtree(extra_extract, ignore_errors=True)
+                download_file(extra_url, extra_archive, on_progress=_extra_prog, timeout=600)
+                PROGRESS.emit(DEP_ID, 'extracting', message=f'Extracting {extra_name}…')
+                extra_extract = downloads / f'llama-extract-{tag}-{variant}-cudart'
+                extract_archive(extra_archive, extra_extract)
+                staged_extra_dirs.append(extra_extract)
 
-        PROGRESS.emit(DEP_ID, 'extracting', message='Extracting archive…')
-        extract_archive(archive, extract_dir)
-        found = _find_binary_in_tree(extract_dir)
-        if not found:
-            logger.error('llama-server binary missing from archive %s', asset)
-            raise RuntimeError(f'llama-server binary not found in {asset}')
-        bin_dir.mkdir(parents=True, exist_ok=True)
-        if bin_path.exists():
-            bin_path.unlink()
-        shutil.copy2(found, bin_path)
-        chmod_executable(bin_path)
-        # Co-locate any shared libraries shipped alongside the binary (DLLs on
-        # Windows, libllama-server-impl.so / libggml*.so on Linux, dylibs on macOS).
-        _copy_cocolocated_libs(found.parent, bin_dir)
-        write_ready_marker(bin_dir, tag)
-        _write_variant(variant)
-        shutil.rmtree(extract_dir, ignore_errors=True)
+            PROGRESS.emit(DEP_ID, 'extracting', message='Extracting archive…')
+            extract_archive(archive, extract_dir)
+            found = _find_binary_in_tree(extract_dir)
+            if not found:
+                logger.error('llama-server binary missing from archive %s', asset)
+                raise RuntimeError(f'llama-server binary not found in {asset}')
+            bin_dir.mkdir(parents=True, exist_ok=True)
+            _clear_markers(bin_dir)
+            for extra_extract in staged_extra_dirs:
+                # The Windows zip holds the DLLs at its root; the Linux tarball nests
+                # them under ``cudart-llama-<tag>-bin-ubuntu-cuda-…/``.
+                _copy_libs_in_tree(extra_extract, bin_dir)
+            if bin_path.exists():
+                bin_path.unlink()
+            shutil.copy2(found, bin_path)
+            chmod_executable(bin_path)
+            # Co-locate any shared libraries shipped alongside the binary (DLLs on
+            # Windows, libllama-server-impl.so / libggml*.so on Linux, dylibs on macOS).
+            _copy_cocolocated_libs(found.parent, bin_dir)
+            write_ready_marker(bin_dir, tag)
+            _write_variant(variant)
+        finally:
+            for extra_extract in staged_extra_dirs:
+                shutil.rmtree(extra_extract, ignore_errors=True)
+            shutil.rmtree(extract_dir, ignore_errors=True)
 
 
 def _copy_cocolocated_libs(src_dir: Path, dest_dir: Path) -> None:
@@ -559,9 +705,6 @@ def _install_compiled_cuda(tag: str, *, force: bool) -> None:
     with with_download_lock(lock, ready_check=_ready, wait_s=float(COMPILE_TIMEOUT_S + 120)) as lock_ctx:
         if not lock_ctx.held and _ready():
             return
-        if force and bin_path.exists():
-            bin_path.unlink(missing_ok=True)
-        _clear_markers(bin_dir)
 
         PROGRESS.emit(DEP_ID, 'downloading', message=f'Downloading llama.cpp source {tag}…')
 
@@ -618,6 +761,7 @@ def _install_compiled_cuda(tag: str, *, force: bool) -> None:
             logger.error('compiled llama-server binary not found under %s', build_dir)
             raise RuntimeError('Compiled llama-server binary not found in build output')
         bin_dir.mkdir(parents=True, exist_ok=True)
+        _clear_markers(bin_dir)
         if bin_path.exists():
             bin_path.unlink()
         shutil.copy2(found, bin_path)
@@ -654,8 +798,8 @@ def _run_compile_step(cmd: list[str], *, phase: str, timeout: int, env: dict[str
     )
 
 
-def install(*, force: bool = False, variant: str | None = None) -> dict:
-    tag = _pinned_tag()
+def install(*, force: bool = False, variant: str | None = None, channel: str | None = None) -> dict:
+    resolved_channel = _resolve_channel(channel)
     # UI default is the string ``auto``; treat it like ``None`` (auto-detect).
     if variant is None or variant == 'auto':
         chosen = select_variant()
@@ -665,17 +809,62 @@ def install(*, force: bool = False, variant: str | None = None) -> dict:
         )
     else:
         chosen = variant
-    logger.info('install llama-server tag=%s variant=%s force=%s', tag, chosen, force)
+
+    # Validate host/variant support before hitting GitHub for nightly tag resolution.
+    if chosen in _CUDA_VARIANTS:
+        table = _cuda_assets()
+        if not table or chosen not in table:
+            raise RuntimeError(
+                f'No prebuilt {chosen} llama-server is available for this platform '
+                '(Windows x64 and Linux x64 only)'
+            )
+    elif chosen == 'vulkan' and not _vulkan_asset_name(DEFAULT_TAG):
+        raise RuntimeError('No Vulkan prebuilt asset is available for this platform')
+
     bin_dir = get_runtime_bin_dir()
     bin_path = llama_server_binary()
+    if chosen == 'cuda-compiled' and (
+        force
+        or not (
+            _runtime_libs_present(bin_path)
+            and _read_variant() == 'cuda-compiled'
+            and (_read_channel() or 'stable') == resolved_channel
+        )
+    ):
+        toolchain = gpu_detect.detect_build_toolchain()
+        if not toolchain.available:
+            missing = ', '.join(toolchain.missing) or 'unknown toolchain components'
+            raise RuntimeError(
+                'compile variant requires the CUDA build toolchain. '
+                f'Missing: {missing}. Install cmake, gcc, and the NVIDIA CUDA toolkit, '
+                'or choose a different variant (auto/vulkan/cpu).'
+            )
+
+    if resolved_channel == 'nightly' and _explicit_version_override() is None:
+        tag = _fetch_latest_nightly_tag(chosen)
+    else:
+        tag = _pinned_tag()
+    logger.info(
+        'install llama-server tag=%s variant=%s channel=%s force=%s',
+        tag,
+        chosen,
+        resolved_channel,
+        force,
+    )
 
     if (
         not force
         and _runtime_libs_present(bin_path)
         and read_ready_marker(bin_dir) == tag
         and _read_variant() == chosen
+        and (_read_channel() or 'stable') == resolved_channel
     ):
-        logger.info('llama-server already installed path=%s variant=%s', bin_path, chosen)
+        logger.info(
+            'llama-server already installed path=%s variant=%s channel=%s',
+            bin_path,
+            chosen,
+            resolved_channel,
+        )
         PROGRESS.emit(DEP_ID, 'done', message='Already installed')
         return status()
 
@@ -696,8 +885,10 @@ def install(*, force: bool = False, variant: str | None = None) -> dict:
     else:
         _install_prebuilt_cpu(tag, force=force)
 
-    logger.info('llama-server ready path=%s variant=%s', bin_path, chosen)
-    PROGRESS.emit(DEP_ID, 'done', message=f'llama-server ready ({chosen})')
+    _write_channel(resolved_channel)
+    logger.info('llama-server ready path=%s variant=%s channel=%s', bin_path, chosen, resolved_channel)
+    suffix = f'{chosen}, nightly' if resolved_channel == 'nightly' else chosen
+    PROGRESS.emit(DEP_ID, 'done', message=f'llama-server ready ({suffix})')
     return status()
 
 

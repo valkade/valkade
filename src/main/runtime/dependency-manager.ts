@@ -11,8 +11,9 @@ import type {
   DependencyId,
   DependencyInfo,
   DependencyProgressEvent,
+  LlamaServerChannel,
 } from '../../shared';
-import { DEPENDENCY_IDS, defaultDependencyCatalog } from '../../shared';
+import { DEPENDENCY_IDS, LLAMA_SERVER_CHANNELS, defaultDependencyCatalog } from '../../shared';
 import { listDownloadedWhisperModels, mergeWhisperDownloadedModels } from './whisper-downloaded';
 import { ingestElectronLog } from '../log-ingest';
 import { pythonControlFetch, pythonLongFetch, pythonSseGet } from '../python/http-client';
@@ -181,6 +182,7 @@ async function runDepsCli(
   action: 'list' | 'install' | 'reinstall' | 'delete' | 'status' | 'cleanup',
   depId?: DependencyId,
   variant?: string | null,
+  channel?: LlamaServerChannel | null,
 ): Promise<{
   ok: boolean;
   dependencies?: DependencyInfo[];
@@ -209,8 +211,17 @@ async function runDepsCli(
     }
     args.push('--variant', variant);
   }
+  if (channel && (action === 'install' || action === 'reinstall')) {
+    if (!(LLAMA_SERVER_CHANNELS as readonly string[]).includes(channel)) {
+      return { ok: false, error: `Unknown release channel: ${channel}` };
+    }
+    args.push('--channel', channel);
+  }
   const cwd = pythonPackageRoot();
-  logDeps('INFO', `CLI ${action}${depId ? ` ${depId}` : ''}${variant ? ` variant=${variant}` : ''} via ${py} (cwd=${cwd})`);
+  logDeps(
+    'INFO',
+    `CLI ${action}${depId ? ` ${depId}` : ''}${variant ? ` variant=${variant}` : ''}${channel ? ` channel=${channel}` : ''} via ${py} (cwd=${cwd})`,
+  );
 
   const cancellable = (action === 'install' || action === 'reinstall') && !!depId;
   return new Promise((resolve) => {
@@ -357,11 +368,15 @@ async function runInstallOrReinstall(
   action: 'install' | 'reinstall',
   depId: DependencyId,
   variant?: string | null,
+  channel?: LlamaServerChannel | null,
 ): Promise<DependencyActionResult> {
   ensureRuntimeDirs();
   const queuedMsg = action === 'reinstall' ? 'Reinstalling…' : 'Starting…';
   broadcastProgress({ depId, phase: 'queued', message: queuedMsg });
-  logDeps('INFO', `${action} ${depId}${variant ? ` variant=${variant}` : ''} starting`);
+  logDeps(
+    'INFO',
+    `${action} ${depId}${variant ? ` variant=${variant}` : ''}${channel ? ` channel=${channel}` : ''} starting`,
+  );
   const ac = new AbortController();
   startHttpProgressPump(ac.signal);
   const install: ActiveInstall = { via: 'http', cancelRequested: false };
@@ -373,7 +388,7 @@ async function runInstallOrReinstall(
         const res = await pythonLongFetch(`/runtime/deps/${action}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ depId, variant: variant ?? null }),
+          body: JSON.stringify({ depId, variant: variant ?? null, ...(channel ? { channel } : {}) }),
         });
         const http = (await res.json()) as DependencyActionResult;
         if (http.ok) {
@@ -398,11 +413,11 @@ async function runInstallOrReinstall(
           result = { ok: false, cancelled: true, error: 'Install cancelled', dependency: cleanup.dependency };
         } else {
           logDeps('WARNING', `HTTP ${action} ${depId} failed, falling back to CLI: ${msg}`);
-          result = await runCliInstall(action, depId, variant, msg);
+          result = await runCliInstall(action, depId, variant, channel, msg);
         }
       }
     } else {
-      result = await runCliInstall(action, depId, variant);
+      result = await runCliInstall(action, depId, variant, channel);
     }
   } finally {
     ac.abort();
@@ -424,9 +439,10 @@ async function runCliInstall(
   action: 'install' | 'reinstall',
   depId: DependencyId,
   variant?: string | null,
+  channel?: LlamaServerChannel | null,
   httpError?: string,
 ): Promise<DependencyActionResult> {
-  const cli = await runDepsCli(action, depId, variant);
+  const cli = await runDepsCli(action, depId, variant, channel);
   // Killed after the grace period: the child never cleaned up, so run cleanup on its own.
   if (!cli.ok && !cli.cancelled && activeInstalls.get(depId)?.cancelRequested) {
     const cleanup = await runDepsCli('cleanup', depId);
@@ -510,21 +526,23 @@ export async function listDependencies(): Promise<{
 export async function installDependency(
   depId: DependencyId,
   variant?: string | null,
+  channel?: LlamaServerChannel | null,
 ): Promise<DependencyActionResult> {
   if (!isKnownDependencyId(depId)) {
     return { ok: false, error: `Unknown dependency: ${depId}` };
   }
-  return runInstallOrReinstall('install', depId, variant);
+  return runInstallOrReinstall('install', depId, variant, channel);
 }
 
 export async function reinstallDependency(
   depId: DependencyId,
   variant?: string | null,
+  channel?: LlamaServerChannel | null,
 ): Promise<DependencyActionResult> {
   if (!isKnownDependencyId(depId)) {
     return { ok: false, error: `Unknown dependency: ${depId}` };
   }
-  return runInstallOrReinstall('reinstall', depId, variant);
+  return runInstallOrReinstall('reinstall', depId, variant, channel);
 }
 
 export async function deleteDependency(depId: DependencyId): Promise<DependencyActionResult> {

@@ -17,6 +17,7 @@ import {
   llamaCommandUsesDraftMtp,
   MODEL_FLAG_NAMES,
   NGL_FLAG_NAMES,
+  quoteLlamaFlagValue,
   readLlamaFlagValue,
   setLlamaBooleanFlag,
   SPEC_TYPE_FLAG_NAMES,
@@ -789,7 +790,7 @@ export function syncMmprojFlagInManagedChatCommand(
   if (!filePath) {
     return stripped;
   }
-  return `${stripped} ${argvToShellCommandLine(['--mmproj', filePath], platform)}`;
+  return `${stripped} --mmproj ${quoteLlamaFlagValue(filePath, platform)}`;
 }
 
 /**

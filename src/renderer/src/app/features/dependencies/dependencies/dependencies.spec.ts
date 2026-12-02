@@ -51,11 +51,13 @@ beforeAll(async () => {
 
 beforeEach(() => {
   TestBed.resetTestingModule();
+  globalThis.localStorage?.removeItem('valkade.llamaServerChannel');
   vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
 });
 
 afterEach(() => {
   TestBed.resetTestingModule();
+  globalThis.localStorage?.removeItem('valkade.llamaServerChannel');
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -161,5 +163,60 @@ describe('Dependencies initialization', () => {
     expect(h.spinner.show).not.toHaveBeenCalled();
     expect(h.spinner.hide).toHaveBeenCalledWith('deps-list-spinner');
     expect(h.electron.depsCancel).not.toHaveBeenCalled();
+  });
+});
+
+describe('llama-server nightly channel toggle', () => {
+  it('switches to nightly on Reinstall when toggled on for a stable install', async () => {
+    const h = setup('installed');
+    await flush(h.fixture);
+
+    const toggle = h.host.querySelector<HTMLButtonElement>('.deps-switch')!;
+    expect(toggle).toBeTruthy();
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+
+    toggle.click();
+    await flush(h.fixture);
+
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    expect(h.host.textContent).toContain('Nightly enabled. Reinstall to fetch the latest llama.cpp prerelease build.');
+
+    const reinstall = [...h.host.querySelectorAll<HTMLButtonElement>('.deps-row__actions button')]
+      .find((button) => button.textContent?.trim() === 'Reinstall')!;
+    expect(reinstall.classList.contains('deps-btn--primary')).toBe(true);
+
+    reinstall.click();
+    await flush(h.fixture);
+
+    expect(h.electron.depsReinstall).toHaveBeenCalledWith('llama-server', 'auto', 'nightly');
+    h.fixture.destroy();
+  });
+
+  it('starts enabled when a nightly build is installed and switches back to stable when toggled off', async () => {
+    const llama = defaultDependencyCatalog().find((dep) => dep.id === 'llama-server')!;
+    const h = setup('installed');
+    h.electron.depsList.mockResolvedValue({
+      ok: true,
+      dependencies: [{ ...llama, state: 'installed', version: 'b12909 (cuda-13.5, nightly)', channel: 'nightly' }],
+    });
+    await (h.fixture.componentInstance as unknown as { refreshList(): Promise<unknown> }).refreshList();
+    await flush(h.fixture);
+
+    const toggle = h.host.querySelector<HTMLButtonElement>('.deps-switch')!;
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+
+    toggle.click();
+    await flush(h.fixture);
+
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    expect(h.host.textContent).toContain('Installed: nightly build. Reinstall to switch back to the pinned stable release.');
+
+    const reinstall = [...h.host.querySelectorAll<HTMLButtonElement>('.deps-row__actions button')]
+      .find((button) => button.textContent?.trim() === 'Reinstall')!;
+    reinstall.click();
+    await flush(h.fixture);
+
+    expect(h.electron.depsReinstall).toHaveBeenCalledWith('llama-server', 'auto', 'stable');
+    h.fixture.destroy();
   });
 });

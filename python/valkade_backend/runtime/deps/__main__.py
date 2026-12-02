@@ -61,6 +61,12 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help='llama-server build variant, or Whisper size (tiny|base|small|medium|distil-large-v3|large-v3-turbo)',
     )
+    parser.add_argument(
+        '--channel',
+        choices=('stable', 'nightly'),
+        default=None,
+        help='llama-server release channel (stable|nightly)',
+    )
     args = parser.parse_args(argv)
 
     PROGRESS.subscribe(_emit_progress)
@@ -85,9 +91,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.action in ('install', 'reinstall'):
             _listen_for_cancel(args.dep_id)
         if args.action == 'install':
-            dep = install_dependency(args.dep_id, force=False, variant=args.variant)
+            dep = install_dependency(args.dep_id, force=False, variant=args.variant, channel=args.channel)
         elif args.action == 'reinstall':
-            dep = reinstall_dependency(args.dep_id, variant=args.variant)
+            dep = reinstall_dependency(args.dep_id, variant=args.variant, channel=args.channel)
         elif args.action == 'cleanup':
             dep = cleanup_after_cancel(args.dep_id)
         else:

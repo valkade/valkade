@@ -319,6 +319,7 @@ export {
   LOCAL_DRAFT_MODEL_FLAG_NAMES,
   MODEL_FLAG_NAMES,
   readLlamaFlagValue,
+  scanLlamaCommandTokens,
 } from './llama-command-tokens';
 export type { LlamaCppEmbeddingManagedLegacy, LlamaCppManagedLegacy, ShellQuotingPlatform } from './llama-cpp-managed';
 export type {
@@ -793,6 +794,7 @@ export type {
   DependencyProgressPhase,
   DependencySource,
   DependencyState,
+  LlamaServerChannel,
   LlamaServerVariant,
 } from './types/dependencies';
 export {
@@ -802,6 +804,7 @@ export {
   DEPENDENCY_DESCRIPTIONS,
   DEPENDENCY_SIZE_HINTS,
   DEPENDENCY_SOURCES,
+  LLAMA_SERVER_CHANNELS,
   LLAMA_SERVER_VARIANTS,
   LLAMA_SERVER_VARIANT_LABELS,
   defaultDependencyCatalog,

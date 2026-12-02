@@ -967,10 +967,12 @@ declare global {
     depsInstall: (
       depId: import('@shared/index').DependencyId,
       variant?: string | null,
+      channel?: import('@shared/index').LlamaServerChannel | null,
     ) => Promise<import('@shared/index').DependencyActionResult>;
     depsReinstall: (
       depId: import('@shared/index').DependencyId,
       variant?: string | null,
+      channel?: import('@shared/index').LlamaServerChannel | null,
     ) => Promise<import('@shared/index').DependencyActionResult>;
     depsDelete: (
       depId: import('@shared/index').DependencyId,

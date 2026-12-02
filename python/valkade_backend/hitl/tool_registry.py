@@ -17,9 +17,9 @@ them after the reply. There is no staging, transfer step or diff card.
 **HITL:**
 - ``run_command``, ``web_search``, ``fetch_url``, the ``browser_*`` actions and MCP tools
   pause on an accept-command card unless Auto Run is on (see :mod:`valkade_backend.hitl.deferred_tool_hitl`).
-- With **Allow agent to use the browser**: ``browser_tabs``, ``browser_snapshot``, ``browser_screenshot`` and ``browser_wait`` always;
+- With **Allow agent to use the browser**: ``browser_tabs``, ``browser_snapshot``, ``browser_screenshot``, ``browser_wait``, ``browser_video_state`` and ``browser_video_overlays`` always;
   ``browser_navigate``, ``browser_click``, ``browser_hover``, ``browser_type``, ``browser_scroll``,
-  ``browser_press_key`` and ``browser_history`` with Editor on. Never for sub-agents.
+  ``browser_press_key``, ``browser_history`` and ``browser_video_control`` with Editor on. Never for sub-agents.
 - ``run_command`` with ``elevate`` or a leading ``sudo`` stages the Admin grant card even with Auto Run on.
 - A directory delete too large to journal always asks first.
 """

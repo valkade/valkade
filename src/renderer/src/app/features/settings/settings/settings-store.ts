@@ -131,7 +131,6 @@ import {
   parseManagedLlamaGpuOffload,
   parseManagedLlamaChatTemplateFile,
   parseManagedLlamaUbatchSize,
-  mmprojNameMatchesLanguage,
   readLlamaFlagValue,
   resolveMmprojPathForManagedSelection,
   resolveMmprojPathForManagedSource,
@@ -497,6 +496,7 @@ export class SettingsStore {
   readonly hfFileTypeOptions: readonly { value: string; label: string }[] = [
     { value: '', label: 'All' },
     { value: 'gguf', label: 'GGUF' },
+    { value: 'gguf,nvfp4', label: 'NVFP4 (GGUF)' },
   ];
   /** Minimum-download threshold options (client-side filter). */
   readonly hfMinDownloadsOptions: readonly number[] = [0, 100, 1_000, 10_000, 100_000, 1_000_000];
@@ -842,6 +842,22 @@ export class SettingsStore {
    * Apply cannot write a stale value back over it.
    */
   private confirmMoveTouched = false;
+  private readonly beforePersistHooks = new Set<() => void>();
+  private hfSearchRequestGen = 0;
+
+  /** Register a synchronous flush (e.g. pending flag draft) run right before Settings persists. */
+  registerBeforePersist(hook: () => void): () => void {
+    this.beforePersistHooks.add(hook);
+    return () => {
+      this.beforePersistHooks.delete(hook);
+    };
+  }
+
+  private flushBeforePersistHooks(): void {
+    for (const hook of [...this.beforePersistHooks]) {
+      hook();
+    }
+  }
 
   constructor(
     private electron: ElectronService,
@@ -1113,7 +1129,11 @@ export class SettingsStore {
 
   /** Persist dirty settings without closing the window. */
   async applySettings(): Promise<void> {
-    if (this.settingsSaveAction() !== null || !this.settingsDirty()) {
+    if (this.settingsSaveAction() !== null) {
+      return;
+    }
+    this.flushBeforePersistHooks();
+    if (!this.settingsDirty()) {
       return;
     }
     this.settingsSaveAction.set('apply');
@@ -1129,6 +1149,7 @@ export class SettingsStore {
     if (this.settingsSaveAction() !== null) {
       return;
     }
+    this.flushBeforePersistHooks();
     if (this.settingsDirty()) {
       const proceed = (await this.themedConfirm.open(discardSettingsChangesPrompt())) === 'confirm';
       if (!proceed) {
@@ -1145,6 +1166,7 @@ export class SettingsStore {
     if (this.settingsSaveAction() !== null || this.settingsDirty()) {
       return;
     }
+    this.flushBeforePersistHooks();
     this.settingsSaveAction.set('ok');
     try {
       await this.flushPersistIfDirty();
@@ -2467,9 +2489,12 @@ export class SettingsStore {
     // What the last model's plan wrote doesn't come along: a tune may never land (OK during its read), and -hf gets none.
     const storedSelection = parseManagedLlamaModelSelection(stored.chatRunCommand);
     const sameModel =
-      source.kind === 'gguf' &&
-      storedSelection?.kind === 'gguf' &&
-      storedSelection.absolutePath === source.absolutePath.trim();
+      ((source.kind === 'gguf' || source.kind === 'hubRepo') &&
+        storedSelection?.kind === 'gguf' &&
+        storedSelection.absolutePath === source.absolutePath.trim()) ||
+      (source.kind === 'hf' &&
+        storedSelection?.kind === 'hf' &&
+        storedSelection.hfId === source.hfId.trim());
     const base: typeof stored =
       sameModel
         ? stored
@@ -2513,7 +2538,8 @@ export class SettingsStore {
       chatRunCommand = syncFlashAttnInManagedChatCommand(chatRunCommand, prevFa, platform);
     }
     const noMmproj = managedLlamaCommandHasNoMmproj(prevCmd);
-    const mmprojPath = noMmproj ? null : resolvedMmproj;
+    const keptMmproj = sameModel && opts.keepCustomFlags ? parseManagedLlamaMmproj(prevCmd) : null;
+    const mmprojPath = noMmproj ? null : (keptMmproj ?? resolvedMmproj);
     chatRunCommand = syncManagedVisionProjectorInChatCommand(
       chatRunCommand,
       { noMmproj, mmprojPath },
@@ -2738,19 +2764,15 @@ export class SettingsStore {
     if (!cmd.trim() || managedLlamaCommandHasNoMmproj(cmd)) {
       return;
     }
+    if (parseManagedLlamaMmproj(cmd)) {
+      return;
+    }
     const sel = parseManagedLlamaModelSelection(cmd);
     if (!sel) {
       return;
     }
     const mmprojPath = resolveMmprojPathForManagedSelection(sel, this.modelManagerCustomModels());
-    const current = parseManagedLlamaMmproj(cmd);
-    if (mmprojPath) {
-      if (current === mmprojPath) {
-        return;
-      }
-    } else if (!current) {
-      return;
-    } else if (sel.kind !== 'gguf' || mmprojNameMatchesLanguage(current, sel.absolutePath)) {
+    if (!mmprojPath) {
       return;
     }
     this.patchLlamaCppManaged({
@@ -2889,10 +2911,17 @@ export class SettingsStore {
     }
   }
 
+  private hfFileTypeBrowsesWithoutQuery(fileType: string): boolean {
+    return fileType.includes(',');
+  }
+
   async searchHuggingFaceModels(page = 0): Promise<void> {
+    const reqGen = ++this.hfSearchRequestGen;
     const query = this.modelManagerHfQuery().trim();
+    const fileType = this.modelManagerHfFileType().trim();
     const nextPage = Math.max(0, Math.floor(page));
-    if (!query) {
+    if (!query && !this.hfFileTypeBrowsesWithoutQuery(fileType)) {
+      this.modelManagerHfBusy.set(false);
       this.modelManagerHfRawResults.set([]);
       this.modelManagerHfPage.set(0);
       this.modelManagerHfTotalPages.set(0);
@@ -2908,8 +2937,11 @@ export class SettingsStore {
         token: this.modelManagerHfToken().trim(),
         limit,
         skip: nextPage * limit,
-        fileType: this.modelManagerHfFileType().trim(),
+        fileType,
       });
+      if (reqGen !== this.hfSearchRequestGen) {
+        return;
+      }
       if (!res.ok) {
         this.modelManagerStatus.set(res.error);
         this.modelManagerHfRawResults.set([]);
@@ -2951,7 +2983,9 @@ export class SettingsStore {
       }
       this.alignHfPageWindow(nextPage);
     } finally {
-      this.modelManagerHfBusy.set(false);
+      if (reqGen === this.hfSearchRequestGen) {
+        this.modelManagerHfBusy.set(false);
+      }
     }
   }
 
@@ -2962,12 +2996,17 @@ export class SettingsStore {
 
   /** File-type change is server-side → re-run the search from page 0. */
   onHfFileTypeChange(type: string): void {
+    const prev = this.modelManagerHfFileType();
     const next = (type || '').trim().toLowerCase();
-    if (next === this.modelManagerHfFileType()) {
+    if (next === prev) {
       return;
     }
     this.modelManagerHfFileType.set(next);
-    if (this.modelManagerHfQuery().trim()) {
+    if (
+      this.modelManagerHfQuery().trim() ||
+      this.hfFileTypeBrowsesWithoutQuery(next) ||
+      this.hfFileTypeBrowsesWithoutQuery(prev)
+    ) {
       void this.searchHuggingFaceModels(0);
     }
   }

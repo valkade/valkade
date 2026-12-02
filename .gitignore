@@ -6,7 +6,14 @@ node_modules/
 /vtsls-bundle/
 __pycache__/
 *.pyc
+*.pyo
+*.pyd
 *.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage/
 python/.venv/
 /docs/*
 !/docs/media/
@@ -14,6 +21,21 @@ python/.venv/
 .valkade/
 .clara/
 .nemo/
+
+# Local environment, logs, and build/editor caches
+.env
+.env.local
+.env.*.local
+.angular/
+*.tsbuildinfo
+*.log
+.claude/worktrees/
+.claude/settings.local.json
+
+# OS metadata
+.DS_Store
+Thumbs.db
+desktop.ini
 
 # Branch-specific smoke tests: only track the README, ignore everything else
 /tests/branch-smoke/*

@@ -2697,16 +2697,24 @@ export class ElectronService {
     );
   }
 
-  depsInstall(depId: import('@shared/index').DependencyId, variant?: string | null) {
+  depsInstall(
+    depId: import('@shared/index').DependencyId,
+    variant?: string | null,
+    channel?: import('@shared/index').LlamaServerChannel | null,
+  ) {
     return (
-      this.api?.depsInstall(depId, variant ?? null) ??
+      (channel != null ? this.api?.depsInstall(depId, variant ?? null, channel) : this.api?.depsInstall(depId, variant ?? null)) ??
       Promise.resolve({ ok: false, error: 'No Electron API' })
     );
   }
 
-  depsReinstall(depId: import('@shared/index').DependencyId, variant?: string | null) {
+  depsReinstall(
+    depId: import('@shared/index').DependencyId,
+    variant?: string | null,
+    channel?: import('@shared/index').LlamaServerChannel | null,
+  ) {
     return (
-      this.api?.depsReinstall(depId, variant ?? null) ??
+      (channel != null ? this.api?.depsReinstall(depId, variant ?? null, channel) : this.api?.depsReinstall(depId, variant ?? null)) ??
       Promise.resolve({ ok: false, error: 'No Electron API' })
     );
   }

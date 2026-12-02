@@ -7,10 +7,12 @@
 import { MessageChannelMain, type WebContents, type WebFrameMain } from 'electron';
 import {
   BROWSER_IPC,
+  type BrowserCaptureRect,
   type BrowserContextAction,
   type BrowserControlAction,
   type BrowserCreateTabRequest,
   type BrowserHistoryAction,
+  type BrowserScreenshotCaptureEvent,
   type BrowserTabOpenedEvent,
   type BrowserTabState,
   type BrowserViewport,
@@ -101,6 +103,7 @@ export class BrowserTabManager implements BrowserTabLookup {
   private readonly createHost: (deps: BrowserTabHostDeps) => BrowserTabHost;
   private readonly gpuSupported: (settingEnabled: boolean) => boolean;
   private epochSeq = 0;
+  private screenshotSeq = 0;
 
   constructor(private readonly deps: BrowserTabManagerDeps) {
     this.now = deps.now ?? Date.now;
@@ -174,6 +177,18 @@ export class BrowserTabManager implements BrowserTabLookup {
 
   listTabs(): BrowserTabState[] {
     return [...this.tabs.values()].map((r) => this.stateOf(r));
+  }
+
+  /** Notify the renderer viewer that an agent screenshot was just captured for subtle visual feedback. */
+  notifyScreenshotCapture(tabId: string, opts: { rect?: BrowserCaptureRect; fullPage: boolean }): void {
+    if (!this.tabs.has(tabId)) return;
+    const event: BrowserScreenshotCaptureEvent = {
+      tabId,
+      fullPage: opts.fullPage,
+      seq: ++this.screenshotSeq,
+      ...(opts.rect ? { rect: opts.rect } : {}),
+    };
+    this.deps.push(BROWSER_IPC.screenshotCapture, event);
   }
 
   /** Pin/unpin a tab while an agent operation (such as snapshot) is running so it cannot auto-unload mid-call. */

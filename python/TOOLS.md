@@ -265,8 +265,8 @@ denies their browser actions when they ask for approval, but with Auto Run on no
 
 | Tool | Kind | Bound |
 |---|---|---|
-| `browser_tabs`, `browser_snapshot`, `browser_screenshot`, `browser_wait` | read | always (setting on) |
-| `browser_navigate`, `browser_click`, `browser_hover`, `browser_type`, `browser_scroll`, `browser_press_key`, `browser_history` | action | Editor mode only; accept-command card unless Auto Run is on |
+| `browser_tabs`, `browser_snapshot`, `browser_screenshot`, `browser_wait`, `browser_video_state`, `browser_video_overlays` | read | always (setting on) |
+| `browser_navigate`, `browser_click`, `browser_hover`, `browser_type`, `browser_scroll`, `browser_press_key`, `browser_history`, `browser_video_control` | action | Editor mode only; accept-command card unless Auto Run is on |
 
 `tools/browser_tools.py` talks to Electron's private browser broker
 (`VALKADE_BROWSER_URL` / `VALKADE_BROWSER_TOKEN`) with the usual loopback rules: bearer auth, no proxies or redirects, capped responses.
@@ -278,6 +278,7 @@ password, one-time-code and card fields. Python only pre-checks URLs before the
 approval card (no DNS) and shapes results.
 
 Snapshots are accessibility trees with element refs (`e12`) fenced as untrusted page
-content. Refs stay valid within one document; clicks and types send the ref's label so
-Electron can refuse a ref that now points at a different element. Results never echo
-typed text.
+content (including visible images, canvases, and SVGs with rendered dimensions). Refs stay
+valid within one document; clicks, types, and `browser_screenshot(ref=...)` send the ref's
+label so Electron can refuse a ref that now points at a different element. Results never
+echo typed text.

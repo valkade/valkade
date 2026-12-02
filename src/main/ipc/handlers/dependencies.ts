@@ -1,6 +1,6 @@
 import { promises as fs } from 'fs';
 import { ipcMain, shell } from 'electron';
-import { defaultDependencyCatalog, type DependencyId } from '../../../shared';
+import { LLAMA_SERVER_CHANNELS, defaultDependencyCatalog, type DependencyId, type LlamaServerChannel } from '../../../shared';
 import {
   cancelDependencyInstall,
   deleteDependency,
@@ -31,7 +31,12 @@ export function registerDependenciesIpc(): void {
     }
   });
 
-  ipcMain.handle('deps:install', async (event, depId: string, variant?: string | null) => {
+  const parseChannel = (raw?: string | null): LlamaServerChannel | null | undefined => {
+    if (raw == null || raw === '') return null;
+    return (LLAMA_SERVER_CHANNELS as readonly string[]).includes(raw) ? (raw as LlamaServerChannel) : undefined;
+  };
+
+  ipcMain.handle('deps:install', async (event, depId: string, variant?: string | null, channel?: string | null) => {
     try {
       assertTrustedAppRenderer(event);
     } catch {
@@ -40,10 +45,14 @@ export function registerDependenciesIpc(): void {
     if (!isKnownDependencyId(depId)) {
       return { ok: false as const, error: `Unknown dependency: ${depId}` };
     }
-    return installDependency(depId as DependencyId, variant ?? null);
+    const parsedChannel = parseChannel(channel);
+    if (parsedChannel === undefined) {
+      return { ok: false as const, error: `Unknown release channel: ${channel}` };
+    }
+    return installDependency(depId as DependencyId, variant ?? null, parsedChannel);
   });
 
-  ipcMain.handle('deps:reinstall', async (event, depId: string, variant?: string | null) => {
+  ipcMain.handle('deps:reinstall', async (event, depId: string, variant?: string | null, channel?: string | null) => {
     try {
       assertTrustedAppRenderer(event);
     } catch {
@@ -52,7 +61,11 @@ export function registerDependenciesIpc(): void {
     if (!isKnownDependencyId(depId)) {
       return { ok: false as const, error: `Unknown dependency: ${depId}` };
     }
-    return reinstallDependency(depId as DependencyId, variant ?? null);
+    const parsedChannel = parseChannel(channel);
+    if (parsedChannel === undefined) {
+      return { ok: false as const, error: `Unknown release channel: ${channel}` };
+    }
+    return reinstallDependency(depId as DependencyId, variant ?? null, parsedChannel);
   });
 
   ipcMain.handle('deps:delete', async (event, depId: string) => {

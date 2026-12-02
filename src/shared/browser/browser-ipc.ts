@@ -33,6 +33,7 @@ export const BROWSER_IPC = {
   tabClosed: 'browser:tab-closed',
   cursor: 'browser:cursor',
   agentPointer: 'browser:agent-pointer',
+  screenshotCapture: 'browser:screenshot-capture',
   contextMenu: 'browser:context-menu',
   permissionRequest: 'browser:permission-request',
   findResult: 'browser:find-result',
@@ -185,6 +186,23 @@ export interface BrowserAgentPointerEvent {
   pressed: boolean;
   /** Monotonic per-tab counter incremented on each agent mouse-down. */
   clickSeq: number;
+}
+
+/** Viewport CSS-pixel rectangle for an element screenshot capture effect. */
+export interface BrowserCaptureRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface BrowserScreenshotCaptureEvent {
+  tabId: string;
+  /** Captured element bounds in viewport CSS px; omitted for viewport/full-page captures. */
+  rect?: BrowserCaptureRect;
+  fullPage: boolean;
+  /** Monotonic counter so back-to-back captures always replay the visual effect. */
+  seq: number;
 }
 
 export interface BrowserTabOpenedEvent {

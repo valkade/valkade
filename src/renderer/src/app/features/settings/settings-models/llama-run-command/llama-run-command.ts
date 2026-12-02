@@ -20,8 +20,10 @@ import {
   parseManagedLlamaGpuOffload,
   preferredLlamaFlagName,
   removeLlamaEntry,
+  scanLlamaCommandTokens,
   setLlamaEntryValue,
   shortCudaGpuName,
+  syncManagedVisionProjectorInChatCommand,
   syncMtpDraftInManagedChatCommand,
   syncTensorSplitSliderInManagedChatCommand,
   tensorSplitForGpus,
@@ -122,6 +124,7 @@ const COMMON_FLAGS: readonly {
 /** The Local model picker owns these, so their rows only show what it set. */
 const LOCKED_FLAG_NAMES = [...MODEL_FLAG_NAMES, ...HF_FLAG_NAMES];
 const NO_MMPROJ_FLAG = '--no-mmproj';
+const MMPROJ_FLAGS = new Set(['-mm', '--mmproj']);
 const CHAT_TEMPLATE_FILE_FLAG = '--chat-template-file';
 const FILE_VALUE_HINT_RE = /FILE|FNAME|PATH/;
 /** Keeps the live VRAM warning current while a server runs. Each sample starts a short PowerShell. */
@@ -430,8 +433,15 @@ export class LlamaRunCommandComponent {
   constructor() {
     void this.loadCatalog();
     void this.electron.llamaServerTotalRam().then((bytes) => this.totalRamBytes.set(bytes));
+    let prevModelId: string | undefined;
+    let hasSeenModel = false;
     effect(() => {
       const id = this.s.selectedModel()?.id;
+      if (hasSeenModel && id !== prevModelId) {
+        this.cancelDraft();
+      }
+      hasSeenModel = true;
+      prevModelId = id;
       void this.refreshLaunched(id);
     });
     effect(() => {
@@ -454,9 +464,15 @@ export class LlamaRunCommandComponent {
         void this.refreshVramUsage();
       }
     }, VRAM_REFRESH_MS);
+    const unregisterBeforePersist = this.s.registerBeforePersist?.(() => {
+      this.commitRawEdit();
+      this.commitDraft();
+    });
     this.destroyRef.onDestroy(() => {
+      unregisterBeforePersist?.();
       clearInterval(timer);
       this.commitRawEdit();
+      this.commitDraft();
     });
   }
 
@@ -528,7 +544,9 @@ export class LlamaRunCommandComponent {
       filters:
         flag === CHAT_TEMPLATE_FILE_FLAG
           ? [{ name: 'Chat templates', extensions: ['jinja', 'json'] }, allFiles]
-          : [allFiles],
+          : MMPROJ_FLAGS.has(flag)
+            ? [{ name: 'GGUF files', extensions: ['gguf', 'ggml'] }, allFiles]
+            : [allFiles],
     });
   }
 
@@ -543,8 +561,9 @@ export class LlamaRunCommandComponent {
 
   protected async browseDraft(): Promise<void> {
     const picked = await this.browseForFile(this.draftName());
-    if (picked) {
+    if (picked && this.draftSpec()) {
       this.draftValue.set(picked);
+      this.commitDraft();
     }
   }
 
@@ -670,12 +689,34 @@ export class LlamaRunCommandComponent {
     if (entry.takesValue && !value.trim()) {
       this.removeEntry(entry);
     } else if (value !== entry.value) {
-      this.save(setLlamaEntryValue(this.command(), entry, value.trim(), this.platform));
+      const trimmed = value.trim();
+      if (MMPROJ_FLAGS.has(entry.name)) {
+        this.save(
+          syncManagedVisionProjectorInChatCommand(
+            this.command(),
+            { noMmproj: false, mmprojPath: trimmed },
+            this.platform,
+          ),
+        );
+        return;
+      }
+      this.save(setLlamaEntryValue(this.command(), entry, trimmed, this.platform));
     }
   }
 
   /** ``--x=y`` to the ``--x y`` form llama-server accepts. */
   protected fixInline(entry: LlamaCommandEntry): void {
+    const val = (entry.value ?? '').trim();
+    if (MMPROJ_FLAGS.has(entry.name) && val) {
+      this.save(
+        syncManagedVisionProjectorInChatCommand(
+          this.command(),
+          { noMmproj: false, mmprojPath: val },
+          this.platform,
+        ),
+      );
+      return;
+    }
     this.save(setLlamaEntryValue(this.command(), entry, entry.value ?? '', this.platform));
   }
 
@@ -725,11 +766,22 @@ export class LlamaRunCommandComponent {
   }
 
   protected commitDraft(): void {
+    const name = this.draftName();
     const value = this.draftValue().trim();
-    if (!value) {
+    if (!name || !value) {
       return;
     }
-    this.save(appendLlamaFlag(this.command(), this.draftName(), value, this.platform));
+    if (MMPROJ_FLAGS.has(name)) {
+      this.save(
+        syncManagedVisionProjectorInChatCommand(
+          this.command(),
+          { noMmproj: false, mmprojPath: value },
+          this.platform,
+        ),
+      );
+    } else {
+      this.save(appendLlamaFlag(this.command(), name, value, this.platform));
+    }
     this.cancelDraft();
   }
 
@@ -745,6 +797,21 @@ export class LlamaRunCommandComponent {
     const top = this.suggestions()[0];
     const typed = this.flagQuery().trim();
     if (typed.startsWith('-') && /\s/.test(typed)) {
+      const tokens = scanLlamaCommandTokens(typed);
+      if (tokens.length === 2 && MMPROJ_FLAGS.has(tokens[0]!.text)) {
+        const rawVal = tokens[1]!.text.trim();
+        if (rawVal) {
+          this.save(
+            syncManagedVisionProjectorInChatCommand(
+              this.command(),
+              { noMmproj: false, mmprojPath: rawVal },
+              this.platform,
+            ),
+          );
+        }
+        this.flagQuery.set('');
+        return;
+      }
       this.save(`${this.command().trim()} ${typed}`);
       this.flagQuery.set('');
     } else if (top) {

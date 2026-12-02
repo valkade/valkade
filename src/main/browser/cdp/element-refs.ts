@@ -32,6 +32,19 @@ export class RefTable {
     return this.labels.get(ref) ?? null;
   }
 
+  hasNode(backendNodeId: number): boolean {
+    return this.byNode.has(backendNodeId);
+  }
+
+  refOf(backendNodeId: number): string | null {
+    return this.byNode.get(backendNodeId) ?? null;
+  }
+
+  /** Return the ref `refFor(backendNodeId, ...)` would assign without mutating the table. */
+  peekRefFor(backendNodeId: number): string {
+    return this.byNode.get(backendNodeId) ?? `e${this.next}`;
+  }
+
   resolve(ref: string): number {
     const node = this.byRef.get(ref);
     if (node !== undefined) return node;

@@ -230,6 +230,10 @@ def install_langchain_reasoning_content_compat() -> None:
                 message = message.model_copy(update={'content': content or ''})
         out = _orig_message_to_dict(message, *args, **kwargs)
         if isinstance(message, AIMessage) and out.get('role') == 'assistant':
+            # LangGraph stamps its internal graph name (e.g. ``clara_single``) onto AIMessage.name.
+            # Strict chat templates (like Inkling 2) treat ``assistant.name`` as a tool/recipient name
+            # and raise 500 when it does not match the called tool.
+            out.pop('name', None)
             details = consolidate_reasoning_details((message.additional_kwargs or {}).get('reasoning_details'))
             if details:
                 out['reasoning_details'] = details

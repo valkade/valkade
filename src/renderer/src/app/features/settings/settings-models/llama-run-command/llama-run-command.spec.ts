@@ -2,7 +2,7 @@ import { signal } from '@angular/core';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import { Subject } from 'rxjs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CudaGpuDevice, GgufProfile, ManagedMtpHead } from '@shared/index';
+import type { CudaGpuDevice, GgufProfile, LlamaFlagCatalog, ManagedMtpHead } from '@shared/index';
 import { ElectronService } from '../../../../core/electron.service';
 import { lucideAppProviders } from '../../../../lucide-setup';
 import { SettingsStore } from '../../settings/settings-store';
@@ -21,6 +21,7 @@ function setup(opts: {
   totalRam?: number | null;
 }) {
   const command = signal(opts.command ?? `${BASE} -dev CUDA1`);
+  const beforePersistHooks = new Set<() => void>();
   const store = {
     selectedLlamaCppManaged: () => ({ chatRunCommand: command(), embeddingRunCommand: '' }),
     selectedResolved: () => ({ optimizationPreset: 'generic', maxOutputTokens: 0 }),
@@ -39,11 +40,23 @@ function setup(opts: {
     loadManagedGgufProfile: vi.fn(async () => null),
     setManagedChatRunCommand: vi.fn((next: string) => command.set(next)),
     onManagedGpuOffloadChange: vi.fn(),
+    registerBeforePersist: vi.fn((hook: () => void) => {
+      beforePersistHooks.add(hook);
+      return () => beforePersistHooks.delete(hook);
+    }),
+    flushBeforePersist: () => {
+      for (const hook of [...beforePersistHooks]) hook();
+    },
   };
   const electron = {
     llamaServerNctx$: new Subject<Record<string, number>>(),
     llamaServerLifecycle$: new Subject<unknown>(),
-    llamaServerFlagCatalog: vi.fn(async () => ({ ok: false as const, error: 'not asked' })),
+    llamaServerFlagCatalog: vi.fn(
+      async (): Promise<{ ok: true; catalog: LlamaFlagCatalog } | { ok: false; error: string }> => ({
+        ok: false,
+        error: 'not asked',
+      }),
+    ),
     llamaServerLaunchedCommand: vi.fn(async () => ({ ok: true as const, command: null })),
     llamaServerVramUsage: vi.fn(async () => []),
     llamaServerGgufSize: vi.fn(async () => null),
@@ -59,7 +72,7 @@ function setup(opts: {
     ],
   });
   const fixture = TestBed.createComponent(LlamaRunCommandComponent);
-  return { fixture, store, command };
+  return { fixture, store, electron, command };
 }
 
 async function render(fixture: ComponentFixture<LlamaRunCommandComponent>): Promise<HTMLElement> {
@@ -326,5 +339,72 @@ describe('the command ValkAde starts', () => {
     const { fixture } = setup({ totalRam: 32 * 1024 ** 3 });
     const el = await render(fixture);
     expect(el.querySelector('.run-command__start code')?.textContent).not.toContain('--cache-ram');
+  });
+});
+
+describe('--mmproj flag editing', () => {
+  const MMPROJ_CATALOG = {
+    version: 'b1',
+    flags: [{ names: ['-mm', '--mmproj'], valueHint: 'FNAME', choices: null, description: 'path to a multimodal projector file' }],
+  };
+
+  it('commits --mmproj immediately after Browse and removes --no-mmproj', async () => {
+    const { fixture, electron, command } = setup({ command: `${BASE} --no-mmproj` });
+    electron.llamaServerFlagCatalog.mockResolvedValue({ ok: true as const, catalog: MMPROJ_CATALOG });
+    electron.openFileDialog.mockResolvedValue('/models/mmproj-BF16.gguf');
+    await render(fixture);
+
+    const cmp = fixture.componentInstance as unknown as {
+      pickSuggestion(spec: (typeof MMPROJ_CATALOG.flags)[number]): void;
+      browseDraft(): Promise<void>;
+    };
+    cmp.pickSuggestion(MMPROJ_CATALOG.flags[0]!);
+    fixture.detectChanges();
+    await cmp.browseDraft();
+
+    expect(command()).toContain('--mmproj /models/mmproj-BF16.gguf');
+    expect(command()).not.toContain('--no-mmproj');
+  });
+
+  it('flushes an uncommitted --mmproj draft before Settings persists', async () => {
+    const { fixture, store, electron, command } = setup({ command: BASE });
+    electron.llamaServerFlagCatalog.mockResolvedValue({ ok: true as const, catalog: MMPROJ_CATALOG });
+    await render(fixture);
+
+    const cmp = fixture.componentInstance as unknown as {
+      pickSuggestion(spec: (typeof MMPROJ_CATALOG.flags)[number]): void;
+      draftValue: { set(v: string): void };
+    };
+    cmp.pickSuggestion(MMPROJ_CATALOG.flags[0]!);
+    cmp.draftValue.set('/models/mmproj-F16.gguf');
+
+    store.flushBeforePersist();
+    expect(command()).toContain('--mmproj /models/mmproj-F16.gguf');
+  });
+
+  it('keeps multi-flag pastes intact, ignores empty --mmproj "", and strips --no-mmproj on fixInline', async () => {
+    const { fixture, electron, command } = setup({ command: `${BASE} --no-mmproj --mmproj=/models/a.gguf` });
+    electron.llamaServerFlagCatalog.mockResolvedValue({ ok: true as const, catalog: MMPROJ_CATALOG });
+    await render(fixture);
+
+    const cmp = fixture.componentInstance as unknown as {
+      flagQuery: { set(v: string): void };
+      onQueryEnter(e: Event): void;
+      fixInline(entry: { id: string; name: string; value: string | null }): void;
+      analysis(): { entries: { id: string; name: string; value: string | null }[] };
+    };
+    const inlineEntry = cmp.analysis().entries.find((e) => e.name === '--mmproj')!;
+    cmp.fixInline(inlineEntry);
+    expect(command()).not.toContain('--no-mmproj');
+    expect(command()).toContain('--mmproj /models/a.gguf');
+
+    const beforeEmpty = command();
+    cmp.flagQuery.set('--mmproj ""');
+    cmp.onQueryEnter({ preventDefault() {} } as Event);
+    expect(command()).toBe(beforeEmpty);
+
+    cmp.flagQuery.set('--mmproj /models/b.gguf --ctx-size 8192');
+    cmp.onQueryEnter({ preventDefault() {} } as Event);
+    expect(command()).toContain('--ctx-size 8192');
   });
 });

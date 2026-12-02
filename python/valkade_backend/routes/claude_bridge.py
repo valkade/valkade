@@ -591,10 +591,12 @@ async def _run_browser_screenshot_bridge(
     tok_bypass = deferred_tool_hitl_bypass.set(True)
     try:
         tab_id = str(arguments.get('tab_id') or '')
+        ref = str(arguments.get('ref') or '')
         full_page = arguments.get('full_page', False)
         focus = str(arguments.get('focus') or '')
         summary, payload = await capture_browser_screenshot(
             tab_id=tab_id,
+            ref=ref,
             full_page=full_page,
             focus=focus,
             assume_vision=True,
