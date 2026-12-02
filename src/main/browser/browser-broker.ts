@@ -200,9 +200,16 @@ async function run(op: BrowserBrokerOp, sessionId: string, body: Record<string, 
       if (rawFullPage !== undefined && typeof rawFullPage !== 'boolean') {
         throw new BadRequest('full_page must be a boolean.');
       }
+      const ref = optionalRef(body);
+      if (rawFullPage === true && ref) {
+        throw new BadRequest('full_page cannot be combined with ref.');
+      }
+      const label = ref ? optionalLabel(body) : undefined;
       const shot = await agent.screenshot(sessionId, {
         ...tab,
         ...(rawFullPage === true ? { fullPage: true } : {}),
+        ...(ref ? { ref } : {}),
+        ...(label ? { expectLabel: label } : {}),
       });
       return {
         tab_id: shot.tabId,
@@ -211,6 +218,8 @@ async function run(op: BrowserBrokerOp, sessionId: string, body: Record<string, 
         width: shot.width,
         height: shot.height,
         full_page: shot.fullPage,
+        ...(shot.ref ? { ref: shot.ref } : {}),
+        ...(shot.label ? { label: shot.label } : {}),
         image_url: shot.imageUrl,
         mime_type: shot.mimeType,
         data_base64: shot.dataBase64,

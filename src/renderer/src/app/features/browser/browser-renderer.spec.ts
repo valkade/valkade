@@ -575,6 +575,54 @@ describe('BrowserViewComponent address bar & hover cursor', () => {
     expect(root.querySelector('.browser-agent-pointer')).toBeNull();
   });
 
+  it('shows a subtle viewfinder capture effect for element and viewport screenshots and clears it automatically', () => {
+    vi.useFakeTimers();
+    try {
+      TestBed.configureTestingModule({
+        imports: [BrowserViewComponent],
+        providers: [...lucideAppProviders],
+      });
+      const store = TestBed.inject(BrowserTabStore);
+      // Read-only screenshots can run even when the tab is in user mode (not agentDriving).
+      (store as unknown as { applyState(s: BrowserTabState): void }).applyState(
+        tabState({ control: { mode: 'user', userHold: false, since: 1 } }),
+      );
+
+      const fixture = TestBed.createComponent(BrowserViewComponent);
+      fixture.componentRef.setInput('tab', { id: ID, url: 'https://example.com/' });
+      fixture.componentRef.setInput('visible', false);
+      fixture.detectChanges();
+
+      const root = fixture.nativeElement as HTMLElement;
+      expect(root.querySelector('.browser-capture-fx')).toBeNull();
+
+      // Element screenshot -> framed viewfinder box at exact viewport CSS coordinates.
+      store.screenshotCaptures.set(
+        new Map([[ID, { rect: { x: 48, y: 96, width: 240, height: 160 }, fullPage: false, seq: 1, at: Date.now() }]]),
+      );
+      fixture.detectChanges();
+      const elementFx = root.querySelector('.browser-capture-fx--element') as HTMLElement;
+      expect(elementFx).not.toBeNull();
+      expect(elementFx.style.left).toBe('48px');
+      expect(elementFx.style.top).toBe('96px');
+      expect(elementFx.style.width).toBe('240px');
+      expect(elementFx.style.height).toBe('160px');
+      expect(elementFx.querySelectorAll('.browser-capture-fx__corner')).toHaveLength(4);
+
+      // Full-stage screenshot -> stage-wide subtle inset frame.
+      store.screenshotCaptures.set(new Map([[ID, { fullPage: false, seq: 2, at: Date.now() }]]));
+      fixture.detectChanges();
+      expect(root.querySelector('.browser-capture-fx--stage')).not.toBeNull();
+
+      // Auto-dismisses cleanly after the animation TTL.
+      vi.advanceTimersByTime(600);
+      fixture.detectChanges();
+      expect(root.querySelector('.browser-capture-fx')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   describe('connection, focus and input', () => {
     type AttachResult = { ok: true; epoch: number } | { ok: false; error: string };
     interface Deferred<T> { promise: Promise<T>; resolve: (v: T) => void }

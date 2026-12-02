@@ -32,6 +32,10 @@ export class RefTable {
     return this.labels.get(ref) ?? null;
   }
 
+  hasNode(backendNodeId: number): boolean {
+    return this.byNode.has(backendNodeId);
+  }
+
   resolve(ref: string): number {
     const node = this.byRef.get(ref);
     if (node !== undefined) return node;

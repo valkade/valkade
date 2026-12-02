@@ -21,7 +21,7 @@ import {
   ViewEncapsulation,
 } from '@angular/core';
 import { LucideAngularModule } from 'lucide-angular';
-import type { BrowserContextAction, BrowserPermissionKind, BrowserViewport } from '@shared/browser/browser-ipc';
+import type { BrowserCaptureRect, BrowserContextAction, BrowserPermissionKind, BrowserViewport } from '@shared/browser/browser-ipc';
 import type { BrowserInputEvent } from '@shared/browser/browser-input';
 import { BROWSER_BLANK_URL } from '@shared/browser/browser-url';
 import type { ChatFileTabBrowser } from '../../shell/app-chat-file-tabs';
@@ -45,6 +45,9 @@ const VIEWPORT_THROTTLE_MS = 50;
 const SIZE_WAIT_FRAMES = 30;
 const AGENT_RIPPLE_TTL_MS = 420;
 const MAX_AGENT_RIPPLES = 4;
+const CAPTURE_FX_TTL_MS = 560;
+const CAPTURE_FX_STALE_MS = 400;
+const MAX_CAPTURE_FX = 3;
 const PERMISSION_LABELS: Record<BrowserPermissionKind, string> = {
   media: 'your camera or microphone',
   geolocation: 'your location',
@@ -116,6 +119,11 @@ export class BrowserViewComponent {
     return 'default';
   });
   protected readonly agentRipples = signal<readonly { id: number; x: number; y: number }[]>([]);
+  protected readonly captureEffects = signal<readonly { id: number; rect?: BrowserCaptureRect }[]>([]);
+  protected readonly screenshotCapture = computed(() => {
+    const id = this.tabId();
+    return id ? this.store.screenshotCaptures().get(id) ?? null : null;
+  });
   protected readonly permission = computed(() => {
     const id = this.tabId();
     return this.store.permissionRequests().find((r) => r.tabId === id) ?? null;
@@ -230,6 +238,9 @@ export class BrowserViewComponent {
   private rippleSeq = 0;
   private lastRippleKey: { tabId: string; clickSeq: number } | null = null;
   private readonly rippleTimers = new Set<ReturnType<typeof setTimeout>>();
+  private captureFxSeq = 0;
+  private lastCaptureKey: { tabId: string; seq: number } | null = null;
+  private readonly captureFxTimers = new Set<ReturnType<typeof setTimeout>>();
 
   private readonly onDocumentVisibility = (): void => {
     this.documentHidden.set(document.visibilityState === 'hidden');
@@ -265,6 +276,11 @@ export class BrowserViewComponent {
       untracked(() => this.syncAgentRipple(id, pointer));
     });
     effect(() => {
+      const id = this.tabId();
+      const capture = this.screenshotCapture();
+      untracked(() => this.syncCaptureEffect(id, capture));
+    });
+    effect(() => {
       const editing = this.addressEditing();
       const text = this.addressText();
       const el = this.addressRef()?.nativeElement;
@@ -281,6 +297,7 @@ export class BrowserViewComponent {
       if (this.viewportTimer) clearTimeout(this.viewportTimer);
       if (this.moveFrame) cancelAnimationFrame(this.moveFrame);
       this.clearAgentRipples();
+      this.clearCaptureEffects();
       this.dprQuery?.removeEventListener('change', this.onDprChange);
       document.removeEventListener('visibilitychange', this.onDocumentVisibility);
       this.painter?.dispose();
@@ -332,6 +349,47 @@ export class BrowserViewComponent {
     for (const timer of this.rippleTimers) clearTimeout(timer);
     this.rippleTimers.clear();
     if (this.agentRipples().length > 0) this.agentRipples.set([]);
+  }
+
+  private syncCaptureEffect(
+    tabId: string | null,
+    capture: { rect?: BrowserCaptureRect; seq: number; at: number } | null,
+  ): void {
+    if (!tabId || !capture) {
+      if (this.lastCaptureKey && this.lastCaptureKey.tabId !== tabId) {
+        this.lastCaptureKey = null;
+        this.clearCaptureEffects();
+      }
+      return;
+    }
+    if (!this.lastCaptureKey || this.lastCaptureKey.tabId !== tabId) {
+      this.lastCaptureKey = { tabId, seq: capture.seq };
+      if (capture.seq > 0 && Date.now() - capture.at < CAPTURE_FX_STALE_MS) {
+        this.spawnCaptureEffect(capture.rect);
+      }
+      return;
+    }
+    if (capture.seq > this.lastCaptureKey.seq) {
+      this.lastCaptureKey = { tabId, seq: capture.seq };
+      this.spawnCaptureEffect(capture.rect);
+    }
+  }
+
+  private spawnCaptureEffect(rect?: BrowserCaptureRect): void {
+    const id = ++this.captureFxSeq;
+    const entry = rect ? { id, rect } : { id };
+    this.captureEffects.update((list) => [...list, entry].slice(-MAX_CAPTURE_FX));
+    const timer = setTimeout(() => {
+      this.captureFxTimers.delete(timer);
+      this.captureEffects.update((list) => list.filter((fx) => fx.id !== id));
+    }, CAPTURE_FX_TTL_MS);
+    this.captureFxTimers.add(timer);
+  }
+
+  private clearCaptureEffects(): void {
+    for (const timer of this.captureFxTimers) clearTimeout(timer);
+    this.captureFxTimers.clear();
+    if (this.captureEffects().length > 0) this.captureEffects.set([]);
   }
 
   // ---- toolbar ------------------------------------------------------------------------------

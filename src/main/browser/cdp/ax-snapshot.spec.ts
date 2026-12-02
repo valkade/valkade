@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { buildAxSnapshot, type AXNode } from './ax-snapshot';
+import { buildAxSnapshot, extractMediaElementHints, type AXNode, type DomSnapshotPayload } from './ax-snapshot';
 import { CdpController, SCREENSHOT_MAX_FULL_PAGE_HEIGHT, type CdpControllerHost, type CdpControllerOptions } from './cdp-controller';
 import { RefTable } from './element-refs';
 import { DEFAULT_AGENT_POINTER_MOTION } from '../input/agent-pointer-motion';
@@ -75,6 +75,90 @@ describe('buildAxSnapshot', () => {
     const snap = buildAxSnapshot(nodes, new RefTable());
     expect(snap.text).toBe('- textbox "Password" [ref=e1]');
     expect(snap.text).not.toContain('s3cr3t');
+  });
+
+  it('assigns stable refs to image, canvas, svg and figure roles and enriches them with DOMSnapshot hints', () => {
+    const nodes: AXNode[] = [
+      { nodeId: '1', role: v('RootWebArea'), childIds: ['2', '3', '4', '5'] },
+      { nodeId: '2', parentId: '1', role: v('image'), name: v('Hero banner'), backendDOMNodeId: 201 },
+      { nodeId: '3', parentId: '1', role: v('Canvas'), name: v(''), backendDOMNodeId: 202 },
+      { nodeId: '4', parentId: '1', role: v('none'), ignored: true, backendDOMNodeId: 203 },
+      { nodeId: '5', parentId: '1', role: v('figure'), name: v('Architecture'), backendDOMNodeId: 204 },
+    ];
+    // 2x DPR DOMSnapshot: bounds are device px (divided by scaleFactor=2 -> CSS px).
+    const domSnap: DomSnapshotPayload = {
+      strings: [
+        'HTML', 'IMG', 'CANVAS', 'svg', 'visible', 'hidden', '1', '0',
+        'alt', 'src', 'aria-label', 'title',
+        'Hero banner', 'https://cdn.example/photos/sunset.jpg?token=secret#frag',
+        'Sales chart', 'data:image/png;base64,AAAA', 'Tiny icon',
+      ],
+      documents: [{
+        nodes: {
+          parentIndex: [-1, 0, 0, 0, 0, 0, 0, 5],
+          nodeName: [0, 1, 2, 1, 1, 3, 1, 3],
+          backendNodeId: [1, 201, 202, 203, 205, 206, 207, 208],
+          attributes: [
+            [],
+            [8, 12], // img#201 alt="Hero banner"
+            [10, 14], // canvas#202 aria-label="Sales chart"
+            [8, 6, 9, 13], // img#203 alt="1"? Wait: let's test empty alt + src basename below!
+            [9, 15, 11, 16], // img#205 tiny 16x16 icon
+            [], // svg#206 160x120 CSS px
+            [9, 13], // img#207 hidden
+            [], // nested svg#208 inside svg#206
+          ],
+        },
+        layout: {
+          nodeIndex: [1, 2, 3, 4, 5, 6, 7],
+          bounds: [
+            [0, 0, 1200, 600], // 201 -> 600x300
+            [0, 300, 800, 400], // 202 -> 400x200
+            [0, 700, 640, 480], // 203 -> 320x240 (AX-ignored img)
+            [0, 0, 32, 32], // 205 -> 16x16 (too small for supplemental)
+            [0, 900, 320, 240], // 206 -> 160x120 (AX-ignored svg)
+            [0, 0, 400, 400], // 207 -> hidden
+            [0, 900, 200, 200], // 208 -> nested svg (skipped)
+          ],
+          styles: [
+            [4, 6],
+            [4, 6],
+            [4, 6],
+            [4, 6],
+            [4, 6],
+            [5, 6], // visibility: hidden
+            [4, 6],
+          ],
+        },
+      }],
+    };
+    // Make img#203 have empty alt so filename extraction from src (stripping ?token=secret#frag) is exercised.
+    domSnap.strings!.push('');
+    domSnap.documents![0]!.nodes!.attributes![3] = [8, domSnap.strings!.length - 1, 9, 13];
+
+    const hints = extractMediaElementHints(domSnap, 2);
+    expect(hints.map((h) => [h.backendNodeId, h.kind, h.name, h.width, h.height])).toEqual([
+      [201, 'image', 'Hero banner', 600, 300],
+      [202, 'canvas', 'Sales chart', 400, 200],
+      [203, 'image', 'sunset.jpg', 320, 240],
+      [205, 'image', 'Tiny icon', 16, 16],
+      [206, 'svg', '', 160, 120],
+    ]);
+
+    const refs = new RefTable();
+    const snap = buildAxSnapshot(nodes, refs, { maxChars: 30_000, maxNodes: 1500, mediaHints: hints });
+    expect(snap.text).toBe([
+      '- image "Hero banner" [ref=e1] [600x300]',
+      '- Canvas "Sales chart" [ref=e2] [400x200]',
+      '- figure "Architecture" [ref=e3]',
+      '- image "sunset.jpg" [ref=e4] [320x240]',
+      '- svg [ref=e5] [160x120]',
+    ].join('\n'));
+    expect(snap.text).not.toContain('token=secret');
+    expect(snap.text).not.toContain('Tiny icon');
+    expect(refs.resolve('e1')).toBe(201);
+    expect(refs.resolve('e4')).toBe(203);
+    expect(refs.resolve('e5')).toBe(206);
   });
 });
 
@@ -324,5 +408,78 @@ describe('CdpController actions & cleanup', () => {
     await expect(controller.screenshot()).rejects.toMatchObject({ code: 'CDP_ERROR' });
     send.mockImplementation(async () => ({}));
     await expect(controller.screenshot()).rejects.toMatchObject({ code: 'CDP_ERROR' });
+  });
+
+  it('captures individual element screenshots by ref using page-space clip, scrollIntoView, and box-model fallback', async () => {
+    const { host, controller, refs } = makeTestHost();
+    const png = (width: number, height: number): string => {
+      const buf = Buffer.alloc(33);
+      Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).copy(buf, 0);
+      buf.writeUInt32BE(13, 8);
+      buf.write('IHDR', 12, 'ascii');
+      buf.writeUInt32BE(width, 16);
+      buf.writeUInt32BE(height, 20);
+      return buf.toString('base64');
+    };
+    const imgRef = refs.refFor(301, 'image "Sunset"');
+    const svgRef = refs.refFor(302, 'svg');
+    const hiddenRef = refs.refFor(303, 'image "Hidden"');
+    const send = host.cdp.send as ReturnType<typeof vi.fn>;
+    send.mockImplementation(async (method: string, params?: Record<string, unknown>) => {
+      if (method === 'DOM.scrollIntoViewIfNeeded') return {};
+      if (method === 'DOM.getContentQuads') {
+        if (params?.['backendNodeId'] === 301) return { quads: [[40, 120, 240, 120, 240, 270, 40, 270]] };
+        if (params?.['backendNodeId'] === 302) return { quads: [] };
+        return { quads: [] };
+      }
+      if (method === 'DOM.getBoxModel') {
+        if (params?.['backendNodeId'] === 302) {
+          return { model: { content: [10, 20, 110, 20, 110, 100, 10, 100] } };
+        }
+        throw new Error('no box');
+      }
+      if (method === 'Page.getLayoutMetrics') {
+        return { cssLayoutViewport: { pageX: 0, pageY: 500 } };
+      }
+      if (method === 'Page.captureScreenshot') return { data: png(400, 300) };
+      return {};
+    });
+
+    const shot = await controller.screenshot({ ref: imgRef, expectLabel: 'image "Sunset"' });
+    expect(shot).toEqual({
+      pngBase64: png(400, 300),
+      width: 400,
+      height: 300,
+      fullPage: false,
+      ref: imgRef,
+      label: 'image "Sunset"',
+      viewportRect: { x: 40, y: 120, width: 200, height: 150 },
+    });
+    expect(send).toHaveBeenCalledWith('DOM.scrollIntoViewIfNeeded', { backendNodeId: 301 });
+    expect(send).toHaveBeenLastCalledWith(
+      'Page.captureScreenshot',
+      {
+        format: 'png',
+        fromSurface: true,
+        captureBeyondViewport: true,
+        // Viewport (40, 120, 200x150) + pageY 500 -> document (40, 620); 2x DPR at scale 1 = 400x300 px.
+        clip: { x: 40, y: 620, width: 200, height: 150, scale: 1 },
+      },
+      15_000,
+    );
+
+    // Fallback to DOM.getBoxModel when getContentQuads returns empty.
+    const svgShot = await controller.screenshot({ ref: svgRef });
+    expect(svgShot.ref).toBe(svgRef);
+    expect(send).toHaveBeenLastCalledWith(
+      'Page.captureScreenshot',
+      expect.objectContaining({ clip: { x: 10, y: 520, width: 100, height: 80, scale: 1 } }),
+      15_000,
+    );
+
+    // Rejects stale label, hidden element, and unknown ref.
+    await expect(controller.screenshot({ ref: imgRef, expectLabel: 'image "Wrong"' })).rejects.toMatchObject({ code: 'STALE_REF' });
+    await expect(controller.screenshot({ ref: hiddenRef })).rejects.toMatchObject({ code: 'NOT_INTERACTABLE' });
+    await expect(controller.screenshot({ ref: 'e999' })).rejects.toMatchObject({ code: 'REF_NOT_FOUND' });
   });
 });

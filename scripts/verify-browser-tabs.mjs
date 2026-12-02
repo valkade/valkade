@@ -40,7 +40,7 @@ try {
       resolveDir: root,
       sourcefile: 'browser-smoke-cpu.ts',
       contents: `
-        import { app, BrowserWindow } from 'electron';
+        import { app, BrowserWindow, nativeImage } from 'electron';
         import { strict as assert } from 'node:assert';
         import { createServer } from 'node:http';
         import { randomUUID } from 'node:crypto';
@@ -50,6 +50,8 @@ try {
         import { normalizeBrowserSettings } from './src/shared/browser/browser-settings';
         import { BROWSER_IPC } from './src/shared/browser/browser-ipc';
 
+        const RED_SVG = 'data:image/svg+xml;base64,' + Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><rect width="120" height="80" fill="rgb(255,0,0)"/></svg>').toString('base64');
+        const MAGENTA_SVG = 'data:image/svg+xml;base64,' + Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="100" height="70"><rect width="100" height="70" fill="rgb(255,0,255)"/></svg>').toString('base64');
         const PAGE = '<!doctype html><html><head><title>Fixture</title></head><body style="margin:0;min-height:2400px;background:rgb(0,0,255)">' +
           '<button id="paint" style="position:absolute;left:10px;top:10px;width:120px;height:40px" onclick="document.body.style.background=\\'rgb(0,255,0)\\';document.title=\\'painted\\'">Paint</button>' +
           '<input id="q" aria-label="Query" style="position:absolute;left:10px;top:70px">' +
@@ -58,7 +60,11 @@ try {
           '<button id="dbl" style="position:absolute;left:160px;top:10px;width:100px;height:40px" ondblclick="window._dbl=true" oncontextmenu="event.preventDefault();window._rclick=true">Multi</button>' +
           '<button id="hov" style="position:absolute;left:160px;top:70px;width:100px;height:40px" onmouseenter="document.getElementById(\\'menu\\').style.display=\\'block\\'">Menu</button>' +
           '<div id="menu" style="display:none;position:absolute;left:160px;top:120px"><button id="mitem" onclick="setTimeout(()=>{const p=document.createElement(\\'p\\');p.textContent=\\'Async Ready\\';document.body.appendChild(p);},180)">Trigger Async</button></div>' +
-          '<script>window._keys=[];window.addEventListener("keydown",(e)=>window._keys.push(e.key));</script>' +
+          '<img id="hero" alt="Red Hero" src="' + RED_SVG + '" style="position:absolute;left:300px;top:20px;width:120px;height:80px;display:block">' +
+          '<img id="gallery" alt="" src="' + MAGENTA_SVG + '" style="position:absolute;left:300px;top:950px;width:100px;height:70px;display:block">' +
+          '<canvas id="chart" aria-label="Yellow Chart" width="90" height="60" style="position:absolute;left:450px;top:20px;width:90px;height:60px;display:block"></canvas>' +
+          '<svg id="diagram" width="80" height="60" style="position:absolute;left:560px;top:20px;display:block"><rect width="80" height="60" fill="rgb(0,255,255)"/></svg>' +
+          '<script>window._keys=[];window.addEventListener("keydown",(e)=>window._keys.push(e.key));const c=document.getElementById("chart").getContext("2d");c.fillStyle="rgb(255,255,0)";c.fillRect(0,0,90,60);</script>' +
           '</body></html>';
         const step = (name) => console.log('[smoke] ' + name);
         const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -91,7 +97,10 @@ try {
             platform: process.platform,
             clipboardWrite: () => {},
           });
-          const agent = new BrowserAgentController(manager, () => settings.agentViewport);
+          let shotSeq = 0;
+          const agent = new BrowserAgentController(manager, () => settings.agentViewport, {
+            saveAsset: async () => 'nemo-asset://capture/' + String(++shotSeq).padStart(32, '0') + '.png',
+          });
 
           step('create tab and stream frames');
           const tabId = randomUUID();
@@ -158,6 +167,44 @@ try {
           assert.equal(await host.wc.executeJavaScript('window._keys.includes("Escape")'), true, 'Escape key delivered');
           await assert.rejects(agent.pressKey('sess-1', { tabId, key: 'v', modifiers: ['control'] }), (e) => e.code === 'POLICY_BLOCKED');
 
+          step('agent element screenshots of img, alt="" below-fold img, canvas, and svg');
+          const mediaSnap = await agent.snapshot('sess-1', { tabId });
+          const centerBgra = (b64) => {
+            const img = nativeImage.createFromBuffer(Buffer.from(b64, 'base64'));
+            const sz = img.getSize();
+            const bm = img.toBitmap();
+            const off = ((Math.floor(sz.height / 2) * sz.width) + Math.floor(sz.width / 2)) * 4;
+            return { w: sz.width, h: sz.height, bgra: [bm[off], bm[off + 1], bm[off + 2], bm[off + 3]] };
+          };
+          const heroRef = Object.entries(mediaSnap.refs).find(([, l]) => l === 'image "Red Hero"')?.[0];
+          const chartRef = Object.entries(mediaSnap.refs).find(([, l]) => l.includes('Yellow Chart'))?.[0];
+          const unnamedImages = Object.entries(mediaSnap.refs).filter(([, l]) => l === 'image').map(([r]) => r);
+          assert.ok(heroRef && chartRef && unnamedImages.length >= 2, 'media refs present: ' + JSON.stringify(mediaSnap.refs));
+          const heroShot = await agent.screenshot('sess-1', { tabId, ref: heroRef, expectLabel: 'image "Red Hero"' });
+          assert.equal(heroShot.ref, heroRef);
+          const heroPx = centerBgra(heroShot.dataBase64);
+          assert.deepEqual(heroPx, { w: 120, h: 80, bgra: [0, 0, 255, 255] }, 'Red Hero img captured accurately');
+          const heroCapturePush = [...pushes].reverse().find((p) => p.channel === BROWSER_IPC.screenshotCapture);
+          assert.ok(heroCapturePush, 'screenshotCapture IPC pushed for element screenshot');
+          assert.deepEqual(heroCapturePush.payload.rect, { x: 300, y: 20, width: 120, height: 80 }, 'screenshotCapture rect matches element viewport bounds');
+          const chartShot = await agent.screenshot('sess-1', { tabId, ref: chartRef });
+          const chartPx = centerBgra(chartShot.dataBase64);
+          assert.deepEqual(chartPx, { w: 90, h: 60, bgra: [0, 255, 255, 255] }, 'Yellow Chart canvas captured accurately');
+          // Verify both the alt="" below-fold magenta img (100x70) and the cyan svg (80x60) capture cleanly.
+          const unnamedResults = [];
+          for (const r of unnamedImages) {
+            const s = await agent.screenshot('sess-1', { tabId, ref: r });
+            unnamedResults.push(centerBgra(s.dataBase64));
+          }
+          assert.ok(
+            unnamedResults.some((p) => p.w === 100 && p.h === 70 && p.bgra[0] === 255 && p.bgra[1] === 0 && p.bgra[2] === 255),
+            'below-fold alt="" magenta img captured accurately: ' + JSON.stringify(unnamedResults),
+          );
+          assert.ok(
+            unnamedResults.some((p) => p.w === 80 && p.h === 60 && p.bgra[0] === 255 && p.bgra[1] === 255 && p.bgra[2] === 0),
+            'cyan svg captured accurately: ' + JSON.stringify(unnamedResults),
+          );
+
           step('take-over');
           manager.dispatchUserInput(tabId, { kind: 'key', type: 'down', key: 'x', code: 'KeyX', modifiers: [], repeat: false });
           assert.equal(manager.getState(tabId).control.userHold, true);
@@ -216,6 +263,12 @@ try {
           const rescaled = manager.ensureHost(tabId);
           await until(() => rescaled.title() === 'Fixture', 'page reopened after rescale');
           assert.equal(await rescaled.wc.executeJavaScript('innerWidth + "x" + innerHeight + "@" + devicePixelRatio'), '700x500@2');
+          const hiDpiSnap = await agent.snapshot('sess-1', { tabId });
+          const hiDpiHeroRef = Object.entries(hiDpiSnap.refs).find(([, l]) => l === 'image "Red Hero"')?.[0];
+          assert.ok(hiDpiHeroRef, '2x DPR hero ref');
+          assert.match(hiDpiSnap.text, /image "Red Hero" \\[ref=e\\d+\\] \\[120x80\\]/, '2x DPR snapshot reports CSS dimensions');
+          const hiDpiHeroShot = await agent.screenshot('sess-1', { tabId, ref: hiDpiHeroRef });
+          assert.deepEqual(centerBgra(hiDpiHeroShot.dataBase64), { w: 240, h: 160, bgra: [0, 0, 255, 255] }, '2x DPR element screenshot renders at crisp 2x resolution');
 
           step('tab deloading preserves navigation history and reclaims host windows (explicit + LRU)');
           manager.control(tabId, 'take-over');

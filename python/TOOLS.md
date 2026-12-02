@@ -278,6 +278,7 @@ password, one-time-code and card fields. Python only pre-checks URLs before the
 approval card (no DNS) and shapes results.
 
 Snapshots are accessibility trees with element refs (`e12`) fenced as untrusted page
-content. Refs stay valid within one document; clicks and types send the ref's label so
-Electron can refuse a ref that now points at a different element. Results never echo
-typed text.
+content (including visible images, canvases, and SVGs with rendered dimensions). Refs stay
+valid within one document; clicks, types, and `browser_screenshot(ref=...)` send the ref's
+label so Electron can refuse a ref that now points at a different element. Results never
+echo typed text.

@@ -620,25 +620,42 @@ async def browser_snapshot_tool(tab_id: Annotated[str, _TAB_ID_HINT] = '') -> st
 async def capture_browser_screenshot(
     *,
     tab_id: str = '',
+    ref: str = '',
     full_page: bool = False,
     focus: str = '',
     assume_vision: bool = False,
 ) -> tuple[str, VisionImagePayload | None]:
-    """Capture a screenshot of a live integrated browser tab and prepare its vision payload."""
+    """Capture a screenshot of a live integrated browser tab or one element by ref and prepare its vision payload."""
 
     if not isinstance(full_page, bool):
         return 'Tool error: `full_page` must be a boolean.', None
+    ref_norm = str(ref or '').strip()
+    if ref_norm and not _REF_RE.fullmatch(ref_norm):
+        return 'Tool error: `ref` must be a ref from browser_snapshot, like e12.', None
+    if ref_norm and full_page:
+        return 'Tool error: `ref` cannot be combined with `full_page=True`.', None
     clean_focus = _clean(focus, _SCREENSHOT_FOCUS_MAX) if focus else ''
-    gated = _gate(BROWSER_SCREENSHOT_NAME, {'tab_id': tab_id, 'full_page': full_page, 'focus': clean_focus})
+    gate_input: dict[str, Any] = {'tab_id': tab_id, 'full_page': full_page, 'focus': clean_focus}
+    if ref_norm:
+        gate_input['ref'] = ref_norm
+    gated = _gate(BROWSER_SCREENSHOT_NAME, gate_input)
     if gated:
         return gated, None
     sid = (current_session_id.get() or '').strip()
     tab, error = _resolve_tab(sid, tab_id)
     if error:
         return error, None
+    if ref_norm and not tab:
+        return 'Tool error: no browser tab yet; open a page with browser_navigate first.', None
     body: dict[str, Any] = {'full_page': full_page}
     if tab:
         body['tab_id'] = tab
+    label = ''
+    if ref_norm:
+        body['ref'] = ref_norm
+        label = _ref_label(sid, tab, ref_norm)
+        if label:
+            body['expect_label'] = label
     payload, error = await asyncio.to_thread(
         _broker_call,
         'screenshot',
@@ -676,6 +693,10 @@ async def capture_browser_screenshot(
     ):
         return 'Tool error: browser broker returned invalid screenshot image data.', None
 
+    captured_ref = ref_norm or (_clean(payload.get('ref'), 16) if isinstance(payload.get('ref'), str) else '')
+    raw_label = payload.get('label')
+    captured_label = _clean(raw_label, 120) if isinstance(raw_label, str) and raw_label.strip() else label
+
     vision_payload: VisionImagePayload | None = None
     vision_note: str
     if not assume_vision and _server_reports_no_vision():
@@ -684,9 +705,12 @@ async def capture_browser_screenshot(
             'It is not shown to the user unless you embed the Markdown image above in your reply.'
         )
     else:
+        source_path = url or f'browser-tab-{tab}'
+        if captured_ref:
+            source_path = f'{source_path}#{captured_ref}'
         vision_payload = vision_payload_from_data_url(
             f'data:{mime_type};base64,{data_b64}',
-            relative_path=url or f'browser-tab-{tab}',
+            relative_path=source_path,
             focus=clean_focus,
         )
         if vision_payload is None:
@@ -696,13 +720,21 @@ async def capture_browser_screenshot(
             'It is not shown to the user unless you embed the Markdown image above in your reply.'
         )
 
-    scope = 'full page' if payload.get('full_page') is True else 'viewport'
-    # The alt text is the image's caption in chat; a page title must not break the Markdown.
-    alt = _SCREENSHOT_ALT_UNSAFE_RE.sub('', raw_title)[:_SCREENSHOT_ALT_MAX].strip()
+    if captured_ref:
+        scope = f'element {captured_ref} ({captured_label})' if captured_label else f'element {captured_ref}'
+        quoted_match = re.fullmatch(r'[A-Za-z0-9_-]+\s+"(.+)"', captured_label) if captured_label else None
+        raw_alt = quoted_match.group(1) if quoted_match else (captured_label or raw_title)
+        alt = _SCREENSHOT_ALT_UNSAFE_RE.sub('', raw_alt)[:_SCREENSHOT_ALT_MAX].strip()
+        fallback_alt = f'Element {captured_ref}'
+    else:
+        scope = 'full page' if payload.get('full_page') is True else 'viewport'
+        # The alt text is the image's caption in chat; a page title must not break the Markdown.
+        alt = _SCREENSHOT_ALT_UNSAFE_RE.sub('', raw_title)[:_SCREENSHOT_ALT_MAX].strip()
+        fallback_alt = 'Browser screenshot'
     summary = (
         f'Browser screenshot captured ({width} × {height}, {scope}) · Tab {tab} · {url or "about:blank"} — '
         f'{_page_title(raw_title)}\n\n'
-        f'![{f"Screenshot: {alt}" if alt else "Browser screenshot"}]({asset_url})\n\n'
+        f'![{f"Screenshot: {alt}" if alt else fallback_alt}]({asset_url})\n\n'
         f'{vision_note} You may reword its alt text (shown as the caption). Put several screenshot images on '
         'consecutive lines, with no text between them, to show them side by side in a grid.'
     )
@@ -713,18 +745,19 @@ async def capture_browser_screenshot(
     BROWSER_SCREENSHOT_NAME,
     response_format='content_and_artifact',
     description=describe(
-        'Capture a visual screenshot of a live integrated browser tab.',
-        when='inspecting visual layout, charts, images, canvases, or showing the live page in your reply.',
-        not_='a replacement for browser_snapshot refs (use browser_snapshot to get refs before clicking/typing).',
-        shape='optional tab_id (default: your current tab), full_page (default false, capped at 4096px tall), focus (optional visual hint).',
+        'Capture a visual screenshot of a live integrated browser tab or a single element (such as an image, canvas, or SVG) by ref.',
+        when='inspecting visual layout, individual images, charts, canvases, or embedding captures in your reply.',
+        not_='a replacement for browser_snapshot refs (use browser_snapshot first to discover image/element refs).',
+        shape='optional tab_id (default: your current tab), ref (element ref from browser_snapshot to capture just that element), full_page (default false, capped at 4096px tall; cannot combine with ref), focus (optional visual hint).',
     ),
 )
 async def browser_screenshot_tool(
     tab_id: Annotated[str, _TAB_ID_HINT] = '',
+    ref: Annotated[str, 'optional element ref from browser_snapshot (e.g. an image, canvas, or svg ref) to capture just that element'] = '',
     full_page: Annotated[bool, 'capture the full scrollable page (capped at 4096px tall) instead of just the visible viewport'] = False,
     focus: Annotated[str, 'optional short visual focus hint (what to check in the screenshot)'] = '',
 ) -> tuple[str, VisionImagePayload | None]:
-    return await capture_browser_screenshot(tab_id=tab_id, full_page=full_page, focus=focus)
+    return await capture_browser_screenshot(tab_id=tab_id, ref=ref, full_page=full_page, focus=focus)
 
 
 @tool(

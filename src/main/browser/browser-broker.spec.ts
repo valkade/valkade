@@ -84,6 +84,8 @@ describe('browser broker', () => {
     expect((await call('history', { session_id: 's', action: 'close' })).status).toBe(400);
     expect((await call('wait', { session_id: 's', timeout_ms: 99_999 })).status).toBe(400);
     expect((await call('screenshot', { session_id: 's', full_page: 'yes' })).status).toBe(400);
+    expect((await call('screenshot', { session_id: 's', ref: 'bad' })).status).toBe(400);
+    expect((await call('screenshot', { session_id: 's', ref: 'e4', full_page: true })).status).toBe(400);
     expect(agent.click).not.toHaveBeenCalled();
     expect(agent.pressKey).not.toHaveBeenCalled();
     expect(agent.screenshot).not.toHaveBeenCalled();
@@ -127,6 +129,17 @@ describe('browser broker', () => {
       image_url: `nemo-asset://capture/${'a'.repeat(32)}.png`, mime_type: 'image/jpeg', data_base64: 'AAAA',
     });
     expect(agent.screenshot).toHaveBeenCalledWith('s1', { tabId: TAB, fullPage: true });
+    agent.screenshot.mockResolvedValueOnce({
+      tabId: TAB, url: 'https://a.example/', title: 'A', width: 320, height: 240, fullPage: false,
+      ref: 'e4', label: 'image "Logo"',
+      imageUrl: `nemo-asset://capture/${'b'.repeat(32)}.png`, mimeType: 'image/png', dataBase64: 'BBBB',
+    });
+    expect(await (await call('screenshot', { session_id: 's1', tab_id: TAB, ref: 'e4', expect_label: 'image "Logo"' })).json()).toEqual({
+      tab_id: TAB, url: 'https://a.example/', title: 'A', width: 320, height: 240, full_page: false,
+      ref: 'e4', label: 'image "Logo"',
+      image_url: `nemo-asset://capture/${'b'.repeat(32)}.png`, mime_type: 'image/png', data_base64: 'BBBB',
+    });
+    expect(agent.screenshot).toHaveBeenLastCalledWith('s1', { tabId: TAB, ref: 'e4', expectLabel: 'image "Logo"' });
     await call('screenshot', { session_id: 's1' });
     expect(agent.screenshot).toHaveBeenLastCalledWith('s1', {});
   });

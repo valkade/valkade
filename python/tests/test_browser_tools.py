@@ -513,3 +513,44 @@ async def test_screenshot_alt_text_comes_from_a_markdown_safe_page_title(browser
     browser_env.responses.append(_screenshot_payload(title=''))
     out = await _screenshot_call({})
     assert f'![Browser screenshot]({_ASSET})' in str(out.content)
+
+
+@pytest.mark.asyncio
+async def test_screenshot_by_ref_sends_expect_label_and_shapes_element_caption(browser_env):
+    browser_env.responses.append(
+        {
+            **_SNAPSHOT,
+            'text': '- image "Golden Gate [2026]" [ref=e4] [640x480]',
+            'refs': {'e4': 'image "Golden Gate [2026]"'},
+            'ref_count': 1,
+        }
+    )
+    await bt.browser_snapshot_tool.ainvoke({})
+
+    browser_env.responses.append(
+        _screenshot_payload(width=640, height=480, ref='e4', label='image "Golden Gate [2026]"')
+    )
+    out = await _screenshot_call({'ref': 'e4', 'focus': 'bridge towers'})
+    req = browser_env.requests[-1]
+    assert req.url == f'{_URL}/screenshot'
+    assert req.body == {
+        'session_id': browser_env.sid,
+        'full_page': False,
+        'tab_id': _TAB,
+        'ref': 'e4',
+        'expect_label': 'image "Golden Gate [2026]"',
+    }
+    text = str(out.content)
+    assert 'Browser screenshot captured (640 × 480, element e4 (image "Golden Gate [2026]"))' in text
+    assert f'![Screenshot: Golden Gate 2026]({_ASSET})' in text
+    assert isinstance(out.artifact, VisionImagePayload)
+    assert out.artifact.relative_path == 'https://example.com/dash#e4'
+    assert out.artifact.focus == 'bridge towers'
+
+    # Validation errors never hit the broker.
+    before = len(browser_env.requests)
+    bad_ref = await _screenshot_call({'ref': 'img#hero'})
+    assert str(bad_ref.content).startswith('Tool error:') and 'browser_snapshot' in str(bad_ref.content)
+    combo = await _screenshot_call({'ref': 'e4', 'full_page': True})
+    assert str(combo.content).startswith('Tool error:') and 'cannot be combined' in str(combo.content)
+    assert len(browser_env.requests) == before

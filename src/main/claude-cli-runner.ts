@@ -989,7 +989,8 @@ function summarizeToolInput(toolName: string, input: unknown, workspaceRoot: str
   }
   if (toolName === 'mcp__valkade__browser_screenshot') {
     const parts: string[] = [];
-    if (rec['full_page'] === true) parts.push('full page');
+    if (typeof rec['ref'] === 'string' && rec['ref'].trim()) parts.push(`element ${rec['ref'].trim()}`);
+    else if (rec['full_page'] === true) parts.push('full page');
     if (typeof rec['focus'] === 'string' && rec['focus'].trim()) parts.push(rec['focus'].trim());
     return (parts.join(' · ') || 'viewport').slice(0, 140);
   }

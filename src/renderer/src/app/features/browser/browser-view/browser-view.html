@@ -81,6 +81,31 @@
     }
     <textarea #keySink class='browser-key-sink' aria-label='Page keyboard input' tabindex='-1'></textarea>
 
+    @for (fx of captureEffects(); track fx.id) {
+      @if (fx.rect; as rect) {
+        <div
+          class='browser-capture-fx browser-capture-fx--element'
+          [style.left.px]='rect.x'
+          [style.top.px]='rect.y'
+          [style.width.px]='rect.width'
+          [style.height.px]='rect.height'
+          aria-hidden='true'
+        >
+          <span class='browser-capture-fx__corner browser-capture-fx__corner--tl'></span>
+          <span class='browser-capture-fx__corner browser-capture-fx__corner--tr'></span>
+          <span class='browser-capture-fx__corner browser-capture-fx__corner--bl'></span>
+          <span class='browser-capture-fx__corner browser-capture-fx__corner--br'></span>
+        </div>
+      } @else {
+        <div class='browser-capture-fx browser-capture-fx--stage' aria-hidden='true'>
+          <span class='browser-capture-fx__corner browser-capture-fx__corner--tl'></span>
+          <span class='browser-capture-fx__corner browser-capture-fx__corner--tr'></span>
+          <span class='browser-capture-fx__corner browser-capture-fx__corner--bl'></span>
+          <span class='browser-capture-fx__corner browser-capture-fx__corner--br'></span>
+        </div>
+      }
+    }
+
     @if (agentDriving()) {
       <div class='browser-agent-frame' aria-hidden='true'></div>
       @for (r of agentRipples(); track r.id) {

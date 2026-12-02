@@ -6,6 +6,7 @@
 import { computed, inject, Injectable, signal } from '@angular/core';
 import { Subject } from 'rxjs';
 import type {
+  BrowserCaptureRect,
   BrowserContextAction,
   BrowserContextMenuEvent,
   BrowserControlAction,
@@ -39,6 +40,13 @@ export interface AgentPointerMirror {
   at: number;
 }
 
+export interface ScreenshotCaptureMirror {
+  rect?: BrowserCaptureRect;
+  fullPage: boolean;
+  seq: number;
+  at: number;
+}
+
 function withEntry<K, V>(map: ReadonlyMap<K, V>, key: K, value: V): ReadonlyMap<K, V> {
   const next = new Map(map);
   next.set(key, value);
@@ -62,6 +70,7 @@ export class BrowserTabStore {
   readonly states = this.statesSignal.asReadonly();
   readonly cursors = signal<ReadonlyMap<string, string>>(new Map());
   readonly agentPointers = signal<ReadonlyMap<string, AgentPointerMirror>>(new Map());
+  readonly screenshotCaptures = signal<ReadonlyMap<string, ScreenshotCaptureMirror>>(new Map());
   readonly findResults = signal<ReadonlyMap<string, BrowserFindResult>>(new Map());
   readonly permissionRequests = signal<readonly BrowserPermissionRequest[]>([]);
   readonly contextMenu = signal<BrowserContextMenuEvent | null>(null);
@@ -91,6 +100,11 @@ export class BrowserTabStore {
     api.onBrowserCursor?.(({ tabId, cursor }) => this.cursors.update((m) => withEntry(m, tabId, cursor)));
     api.onBrowserAgentPointer?.(({ tabId, x, y, pressed, clickSeq }) =>
       this.agentPointers.update((m) => withEntry(m, tabId, { x, y, pressed, clickSeq, at: Date.now() })),
+    );
+    api.onBrowserScreenshotCapture?.(({ tabId, rect, fullPage, seq }) =>
+      this.screenshotCaptures.update((m) =>
+        withEntry(m, tabId, { ...(rect ? { rect } : {}), fullPage, seq, at: Date.now() }),
+      ),
     );
     api.onBrowserFindResult?.((result) => this.findResults.update((m) => withEntry(m, result.tabId, result)));
     api.onBrowserPermissionRequest?.((request) => this.permissionRequests.update((list) => [...list, request]));
@@ -213,6 +227,7 @@ export class BrowserTabStore {
     this.statesSignal.update((m) => withoutEntry(m, tabId));
     this.cursors.update((m) => withoutEntry(m, tabId));
     this.agentPointers.update((m) => withoutEntry(m, tabId));
+    this.screenshotCaptures.update((m) => withoutEntry(m, tabId));
     this.findResults.update((m) => withoutEntry(m, tabId));
     this.permissionRequests.update((list) => list.filter((r) => r.tabId !== tabId));
     if (this.contextMenu()?.tabId === tabId) this.contextMenu.set(null);

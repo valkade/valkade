@@ -51,6 +51,8 @@ export interface AgentScreenshot {
   width: number;
   height: number;
   fullPage: boolean;
+  ref?: string;
+  label?: string;
   imageUrl: string;
   mimeType: 'image/jpeg' | 'image/png';
   dataBase64: string;
@@ -133,7 +135,10 @@ export class BrowserAgentController {
     });
   }
 
-  async screenshot(sessionId: string, opts: { tabId?: string; fullPage?: boolean } = {}): Promise<AgentScreenshot> {
+  async screenshot(
+    sessionId: string,
+    opts: { tabId?: string; fullPage?: boolean; ref?: string; expectLabel?: string } = {},
+  ): Promise<AgentScreenshot> {
     if (!this.screenshotHooks) {
       throw new BrowserAgentError('UNAVAILABLE', 'Browser screenshots are unavailable.');
     }
@@ -142,7 +147,15 @@ export class BrowserAgentController {
     return this.withTab(sessionId, tabId, async (host) => {
       await this.waitForInitialLoad(host);
       await this.assertPagePolicy(host);
-      const captured = await host.controller.screenshot({ fullPage: opts.fullPage === true });
+      const captured = await host.controller.screenshot({
+        fullPage: opts.fullPage === true,
+        ...(opts.ref ? { ref: opts.ref } : {}),
+        ...(opts.expectLabel ? { expectLabel: opts.expectLabel } : {}),
+      });
+      this.manager.notifyScreenshotCapture?.(tabId, {
+        fullPage: captured.fullPage,
+        ...(captured.viewportRect ? { rect: captured.viewportRect } : {}),
+      });
       const png = Buffer.from(captured.pngBase64, 'base64');
       let imageUrl: string;
       try {
@@ -160,6 +173,8 @@ export class BrowserAgentController {
         width: captured.width,
         height: captured.height,
         fullPage: captured.fullPage,
+        ...(captured.ref ? { ref: captured.ref } : {}),
+        ...(captured.label ? { label: captured.label } : {}),
         imageUrl,
         mimeType: encoded.mimeType,
         dataBase64: encoded.dataBase64,

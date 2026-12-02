@@ -3,6 +3,7 @@
  * shared {@link InputRouter} (not CDP `Input.*`), so take-over and recording see them like user input.
  */
 import type { BrowserModifier, BrowserMouseButton } from '../../../shared/browser/browser-input';
+import type { BrowserCaptureRect } from '../../../shared/browser/browser-ipc';
 import { BrowserAgentError } from '../browser-errors';
 import {
   DEFAULT_AGENT_POINTER_MOTION,
@@ -14,7 +15,13 @@ import {
 import type { ControlLease } from '../input/control-arbiter';
 import type { InputRouter, InputTarget } from '../input/input-router';
 import { blockedAgentKeyReason, electronKeyCode, normalizeAgentKey } from '../input/input-translate';
-import { buildAxSnapshot, DEFAULT_AX_SNAPSHOT_OPTIONS, type AXNode } from './ax-snapshot';
+import {
+  buildAxSnapshot,
+  DEFAULT_AX_SNAPSHOT_OPTIONS,
+  extractMediaElementHints,
+  type AXNode,
+  type DomSnapshotPayload,
+} from './ax-snapshot';
 import type { CdpSession } from './cdp-session';
 import type { RefTable } from './element-refs';
 
@@ -62,6 +69,10 @@ export interface ScreenshotResult {
   width: number;
   height: number;
   fullPage: boolean;
+  ref?: string;
+  label?: string;
+  /** Visible element bounds in viewport CSS px when captured by ref. */
+  viewportRect?: BrowserCaptureRect;
 }
 
 export interface PageResult {
@@ -145,19 +156,35 @@ export class CdpController {
   }
 
   async snapshot(opts: { maxChars?: number } = {}): Promise<SnapshotResult> {
-    const { nodes } = await this.host.cdp.send<{ nodes: AXNode[] }>('Accessibility.getFullAXTree');
+    const [{ nodes }, domSnap] = await Promise.all([
+      this.host.cdp.send<{ nodes: AXNode[] }>('Accessibility.getFullAXTree'),
+      this.host.cdp
+        .send<DomSnapshotPayload>('DOMSnapshot.captureSnapshot', { computedStyles: ['visibility', 'opacity'] })
+        .catch(() => null),
+    ]);
+    const mediaHints = extractMediaElementHints(domSnap, this.host.scaleFactor);
     const snap = buildAxSnapshot(nodes, this.host.refs, {
       ...DEFAULT_AX_SNAPSHOT_OPTIONS,
       ...(opts.maxChars ? { maxChars: Math.min(opts.maxChars, DEFAULT_AX_SNAPSHOT_OPTIONS.maxChars) } : {}),
+      ...(mediaHints.length ? { mediaHints } : {}),
     });
     return { ...snap, generation: this.host.refs.generation };
   }
 
-  async screenshot(opts: { fullPage?: boolean } = {}): Promise<ScreenshotResult> {
-    const fullPage = opts.fullPage === true;
+  async screenshot(opts: { fullPage?: boolean; ref?: string; expectLabel?: string } = {}): Promise<ScreenshotResult> {
+    const ref = opts.ref?.trim() || undefined;
+    const fullPage = !ref && opts.fullPage === true;
+    const backendNodeId = ref ? this.resolve(ref, opts.expectLabel) : undefined;
+    const label = ref ? (this.host.refs.label(ref) ?? undefined) : undefined;
     const capture = async (): Promise<ScreenshotResult> => {
       const params: Record<string, unknown> = { format: 'png', fromSurface: true };
-      if (fullPage) {
+      let viewportRect: BrowserCaptureRect | undefined;
+      if (backendNodeId !== undefined) {
+        const target = await this.elementClipFor(backendNodeId);
+        params['captureBeyondViewport'] = true;
+        params['clip'] = target.clip;
+        viewportRect = target.viewportRect;
+      } else if (fullPage) {
         const viewport = this.host.viewportCss();
         let width = Math.max(1, Math.min(SCREENSHOT_MAX_FULL_PAGE_WIDTH, Math.round(viewport.width || 1280)));
         let height = Math.max(1, Math.min(SCREENSHOT_MAX_FULL_PAGE_HEIGHT, Math.round(viewport.height || 800)));
@@ -194,7 +221,15 @@ export class CdpController {
       if (!dims) {
         throw new BrowserAgentError('CDP_ERROR', 'Chromium returned an invalid PNG screenshot.');
       }
-      return { pngBase64: data, width: dims.width, height: dims.height, fullPage };
+      return {
+        pngBase64: data,
+        width: dims.width,
+        height: dims.height,
+        fullPage,
+        ...(ref ? { ref } : {}),
+        ...(label ? { label } : {}),
+        ...(viewportRect ? { viewportRect } : {}),
+      };
     };
     return this.host.withCapturePaint ? this.host.withCapturePaint(capture) : capture();
   }
@@ -505,6 +540,93 @@ export class CdpController {
       throw new BrowserAgentError('STALE_REF', `Ref ${ref} no longer points at ${expectLabel}; take a new snapshot.`);
     }
     return node;
+  }
+
+  /** Document-space CSS clip rect for an element, scrolled into view so lazy images paint. */
+  private async elementClipFor(backendNodeId: number): Promise<{
+    clip: { x: number; y: number; width: number; height: number; scale: number };
+    viewportRect?: BrowserCaptureRect;
+  }> {
+    await this.host.cdp.send('DOM.scrollIntoViewIfNeeded', { backendNodeId }).catch(() => undefined);
+    let quads: number[][] = [];
+    try {
+      const res = await this.host.cdp.send<{ quads?: number[][] }>('DOM.getContentQuads', { backendNodeId });
+      if (Array.isArray(res?.quads)) quads = res.quads;
+    } catch {
+      // Fall back to box model below.
+    }
+    if (!quads.some((q) => Array.isArray(q) && q.length >= 8)) {
+      try {
+        const res = await this.host.cdp.send<{ model?: { content?: number[]; border?: number[] } }>('DOM.getBoxModel', { backendNodeId });
+        const fallback = res?.model?.content?.length && res.model.content.length >= 8
+          ? res.model.content
+          : res?.model?.border;
+        if (Array.isArray(fallback) && fallback.length >= 8) {
+          quads = [fallback];
+        }
+      } catch {
+        // Handled as NOT_INTERACTABLE below.
+      }
+    }
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const quad of quads) {
+      if (!Array.isArray(quad) || quad.length < 8) continue;
+      for (let i = 0; i < 8; i += 2) {
+        const qx = quad[i]!;
+        const qy = quad[i + 1]!;
+        if (!Number.isFinite(qx) || !Number.isFinite(qy)) continue;
+        if (qx < minX) minX = qx;
+        if (qx > maxX) maxX = qx;
+        if (qy < minY) minY = qy;
+        if (qy > maxY) maxY = qy;
+      }
+    }
+    if (!Number.isFinite(minX) || !Number.isFinite(minY) || maxX - minX < 1 || maxY - minY < 1) {
+      throw new BrowserAgentError('NOT_INTERACTABLE', 'That element has no visible box to screenshot; take a new snapshot.');
+    }
+    let pageX = 0;
+    let pageY = 0;
+    try {
+      const metrics = await this.host.cdp.send<{
+        cssLayoutViewport?: { pageX?: number; pageY?: number };
+        cssVisualViewport?: { pageX?: number; pageY?: number };
+      }>('Page.getLayoutMetrics');
+      const vp = metrics?.cssLayoutViewport ?? metrics?.cssVisualViewport;
+      if (vp?.pageX && Number.isFinite(vp.pageX)) pageX = vp.pageX;
+      if (vp?.pageY && Number.isFinite(vp.pageY)) pageY = vp.pageY;
+    } catch {
+      // Fall back to (0, 0) if layout metrics are unavailable.
+    }
+    const x = Math.max(0, minX + pageX);
+    const y = Math.max(0, minY + pageY);
+    const rawWidth = maxX + pageX - x;
+    const rawHeight = maxY + pageY - y;
+    if (!Number.isFinite(rawWidth) || !Number.isFinite(rawHeight) || rawWidth < 1 || rawHeight < 1) {
+      throw new BrowserAgentError('NOT_INTERACTABLE', 'That element is outside the visible document; take a new snapshot.');
+    }
+    const width = Math.min(SCREENSHOT_MAX_FULL_PAGE_WIDTH, rawWidth);
+    const height = Math.min(SCREENSHOT_MAX_FULL_PAGE_HEIGHT, rawHeight);
+    const dpr = Number.isFinite(this.host.scaleFactor) && this.host.scaleFactor > 0 ? this.host.scaleFactor : 1;
+    const maxOutEdge = Math.max(width * dpr, height * dpr);
+    const scale = maxOutEdge > SCREENSHOT_MAX_FULL_PAGE_HEIGHT ? SCREENSHOT_MAX_FULL_PAGE_HEIGHT / maxOutEdge : 1;
+    const vp = this.host.viewportCss();
+    const vx1 = Math.max(0, minX);
+    const vy1 = Math.max(0, minY);
+    const vx2 = vp.width > 0 ? Math.min(vp.width, maxX) : maxX;
+    const vy2 = vp.height > 0 ? Math.min(vp.height, maxY) : maxY;
+    const viewportRect =
+      vx2 - vx1 >= 1 && vy2 - vy1 >= 1
+        ? {
+            x: Math.round(vx1),
+            y: Math.round(vy1),
+            width: Math.max(1, Math.round(vx2 - vx1)),
+            height: Math.max(1, Math.round(vy2 - vy1)),
+          }
+        : undefined;
+    return { clip: { x, y, width, height, scale }, ...(viewportRect ? { viewportRect } : {}) };
   }
 
   /** Center of the element's first content quad, in viewport CSS px, after scrolling it into view. */
