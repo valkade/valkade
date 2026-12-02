@@ -18,6 +18,7 @@ Override the auto choice with ``CLARA_LLAMA_SERVER_CUDA`` (``cpu`` | ``cuda-12``
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import platform
@@ -25,8 +26,11 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from urllib.error import URLError
+from urllib.request import Request, urlopen
 
 from valkade_backend.config import env_clara
+from valkade_backend.runtime.deps.cancel import raise_if_cancelled
 from valkade_backend.runtime.deps.download import (
     chmod_executable,
     clear_ready_marker,
@@ -61,6 +65,9 @@ SIZE_HINT = '~40–780 MB (CPU ~40 MB; CUDA build + CUDA runtime libs up to ~780
 VARIANT_MARKER = '.valkade-llama-variant'
 #: Pre-rename marker; read when ``runtime/bin`` has no :data:`VARIANT_MARKER` yet.
 LEGACY_VARIANT_MARKER = '.clara-llama-variant'
+CHANNEL_MARKER = '.valkade-llama-channel'
+_VALID_CHANNELS = ('stable', 'nightly')
+GITHUB_RELEASES_API = 'https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=15'
 # CUDA build timeout for the Linux compile-from-source path.
 COMPILE_TIMEOUT_S = 1800
 
@@ -92,8 +99,103 @@ _CUDA_VARIANTS = ('cuda-12', 'cuda-13')
 _VALID_VARIANTS = ('cpu', 'cuda-12', 'cuda-13', 'vulkan', 'cuda-compiled')
 
 
+def _explicit_version_override() -> str | None:
+    raw = env_clara('CLARA_LLAMA_SERVER_VERSION', '').strip()
+    return raw or None
+
+
 def _pinned_tag() -> str:
-    return env_clara('CLARA_LLAMA_SERVER_VERSION', DEFAULT_TAG).strip() or DEFAULT_TAG
+    return _explicit_version_override() or DEFAULT_TAG
+
+
+def _resolve_channel(channel: str | None) -> str:
+    """Resolve the requested release channel (``stable`` or ``nightly``)."""
+    if channel is not None:
+        normalized = channel.strip().lower()
+        if normalized in _VALID_CHANNELS:
+            return normalized
+        raise RuntimeError(
+            f'Unsupported llama-server channel {channel!r}; expected one of {_VALID_CHANNELS}'
+        )
+    raw = env_clara('CLARA_LLAMA_SERVER_CHANNEL', '').strip().lower()
+    if raw in _VALID_CHANNELS:
+        return raw
+    if raw:
+        logger.warning(
+            'ignoring unsupported VALKADE_LLAMA_SERVER_CHANNEL=%r (expected stable|nightly)',
+            raw,
+        )
+    return 'stable'
+
+
+def _expected_assets_for_variant(tag: str, variant: str) -> tuple[str, ...]:
+    """Return the GitHub release asset names required for ``variant`` at ``tag``."""
+    if variant == 'cuda-compiled':
+        return ()
+    if variant in _CUDA_VARIANTS:
+        table = _cuda_assets()
+        if not table or variant not in table:
+            return ()
+        asset_tmpl, cudart_tmpl, _label = table[variant]
+        return (asset_tmpl.format(tag=tag), cudart_tmpl.format(tag=tag))
+    if variant == 'vulkan':
+        asset = _vulkan_asset_name(tag)
+        return (asset,) if asset else ()
+    return (_cpu_asset_name(tag),)
+
+
+def _fetch_latest_nightly_tag(variant: str) -> str:
+    """Query GitHub releases for the newest ``bXXXX`` build with assets for ``variant``.
+
+    Skipping releases that are still uploading assets prevents 404s when a new
+    nightly tag was just cut on GitHub Actions.
+    """
+    raise_if_cancelled(DEP_ID)
+    PROGRESS.emit(DEP_ID, 'queued', message='Checking latest llama.cpp nightly release…')
+    req = Request(
+        GITHUB_RELEASES_API,
+        headers={
+            'User-Agent': 'ValkAde',
+            'Accept': 'application/vnd.github+json',
+        },
+    )
+    try:
+        with urlopen(req, timeout=20) as resp:
+            releases = json.loads(resp.read().decode('utf-8'))
+    except (URLError, OSError, ValueError) as exc:
+        raise RuntimeError(
+            f'Could not fetch latest llama.cpp nightly release from GitHub: {exc}'
+        ) from exc
+
+    if not isinstance(releases, list):
+        raise RuntimeError('Unexpected response from GitHub releases API for llama.cpp')
+
+    fallback_tag: str | None = None
+    for rel in releases:
+        if not isinstance(rel, dict) or rel.get('draft'):
+            continue
+        tag = str(rel.get('tag_name') or '').strip()
+        if _build_number(tag) is None:
+            continue
+        raw_assets = rel.get('assets')
+        if not isinstance(raw_assets, list) or not raw_assets:
+            continue
+        asset_names = {str(a.get('name') or '') for a in raw_assets if isinstance(a, dict)}
+        expected = _expected_assets_for_variant(tag, variant)
+        if not expected or all(name in asset_names for name in expected):
+            logger.info('resolved latest llama.cpp nightly tag=%s variant=%s', tag, variant)
+            return tag
+        if fallback_tag is None:
+            fallback_tag = tag
+
+    if fallback_tag:
+        logger.warning(
+            'latest llama.cpp nightly releases did not list expected assets for %s; falling back to %s',
+            variant,
+            fallback_tag,
+        )
+        return fallback_tag
+    raise RuntimeError('No llama.cpp nightly release with prebuilt binaries was found on GitHub')
 
 
 def _forced_variant() -> str | None:
@@ -228,23 +330,45 @@ def _write_variant(variant: str) -> None:
     _variant_marker_path().write_text(variant + '\n', encoding='utf-8')
 
 
+def _channel_marker_path() -> Path:
+    return get_runtime_bin_dir() / CHANNEL_MARKER
+
+
+def _read_channel() -> str | None:
+    marker = _channel_marker_path()
+    if not marker.is_file():
+        return None
+    text = marker.read_text(encoding='utf-8').strip().lower()
+    return text if text in _VALID_CHANNELS else None
+
+
+def _write_channel(channel: str) -> None:
+    bin_dir = get_runtime_bin_dir()
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    _channel_marker_path().write_text(channel + '\n', encoding='utf-8')
+
+
 def _clear_markers(bin_dir: Path) -> None:
-    """Drop the ready and variant markers, current and pre-rename names alike."""
+    """Drop the ready, variant, and channel markers, current and pre-rename names alike."""
 
     clear_ready_marker(bin_dir)
     _variant_marker_path().unlink(missing_ok=True)
     _variant_marker_path().with_name(LEGACY_VARIANT_MARKER).unlink(missing_ok=True)
+    _channel_marker_path().unlink(missing_ok=True)
 
 
 def components() -> list[str]:
     """What the install drops into ``runtime/bin`` (reflects the installed variant when known)."""
 
     variant = _read_variant()
+    channel = _read_channel()
     out = ['llama-server', 'ggml / llama shared libs']
     if variant in _CUDA_VARIANTS:
         out.append('CUDA runtime libs')
     if variant:
         out.append(f'variant: {variant}')
+    if channel == 'nightly':
+        out.append('channel: nightly')
     return out
 
 
@@ -261,13 +385,17 @@ def _find_binary_in_tree(root: Path) -> Path | None:
     return None
 
 
-def _version_label(tag: str, variant: str) -> str:
-    if variant == 'cpu':
+def _version_label(tag: str, variant: str, channel: str | None = None) -> str:
+    parts: list[str] = []
+    if variant != 'cpu':
+        # Marker stores the variant KEY; map CUDA keys to the precise label for display.
+        table = _cuda_assets() or {}
+        parts.append(table[variant][2] if variant in table else variant)
+    if channel == 'nightly':
+        parts.append('nightly')
+    if not parts:
         return tag
-    # Marker stores the variant KEY; map CUDA keys to the precise label for display.
-    table = _cuda_assets() or {}
-    display = table[variant][2] if variant in table else variant
-    return f'{tag} ({display})'
+    return f'{tag} ({", ".join(parts)})'
 
 
 def _build_number(tag: str | None) -> int | None:
@@ -321,10 +449,11 @@ def status() -> dict:
     marker_dir = get_runtime_bin_dir()
     version = read_ready_marker(marker_dir)
     variant = _read_variant()
+    channel = _read_channel()
     # Binary + co-located libs (when required) are enough for Electron spawn;
     # marker supplies version when present.
     if _runtime_libs_present(bin_path):
-        label = _version_label(version or 'installed', variant or 'cpu')
+        label = _version_label(version or 'installed', variant or 'cpu', channel)
         return {
             'id': DEP_ID,
             'label': 'llama-server',
@@ -336,6 +465,7 @@ def status() -> dict:
             'canDelete': True,
             'error': None,
             'updateAvailable': _newer_pinned_tag(version),
+            'channel': channel or 'stable',
         }
     return {
         'id': DEP_ID,
@@ -347,6 +477,7 @@ def status() -> dict:
         'sizeHint': SIZE_HINT,
         'canDelete': True,
         'error': None,
+        'channel': None,
     }
 
 
@@ -655,8 +786,8 @@ def _run_compile_step(cmd: list[str], *, phase: str, timeout: int, env: dict[str
     )
 
 
-def install(*, force: bool = False, variant: str | None = None) -> dict:
-    tag = _pinned_tag()
+def install(*, force: bool = False, variant: str | None = None, channel: str | None = None) -> dict:
+    resolved_channel = _resolve_channel(channel)
     # UI default is the string ``auto``; treat it like ``None`` (auto-detect).
     if variant is None or variant == 'auto':
         chosen = select_variant()
@@ -666,7 +797,17 @@ def install(*, force: bool = False, variant: str | None = None) -> dict:
         )
     else:
         chosen = variant
-    logger.info('install llama-server tag=%s variant=%s force=%s', tag, chosen, force)
+    if resolved_channel == 'nightly' and _explicit_version_override() is None:
+        tag = _fetch_latest_nightly_tag(chosen)
+    else:
+        tag = _pinned_tag()
+    logger.info(
+        'install llama-server tag=%s variant=%s channel=%s force=%s',
+        tag,
+        chosen,
+        resolved_channel,
+        force,
+    )
     bin_dir = get_runtime_bin_dir()
     bin_path = llama_server_binary()
 
@@ -675,8 +816,14 @@ def install(*, force: bool = False, variant: str | None = None) -> dict:
         and _runtime_libs_present(bin_path)
         and read_ready_marker(bin_dir) == tag
         and _read_variant() == chosen
+        and (_read_channel() or 'stable') == resolved_channel
     ):
-        logger.info('llama-server already installed path=%s variant=%s', bin_path, chosen)
+        logger.info(
+            'llama-server already installed path=%s variant=%s channel=%s',
+            bin_path,
+            chosen,
+            resolved_channel,
+        )
         PROGRESS.emit(DEP_ID, 'done', message='Already installed')
         return status()
 
@@ -697,8 +844,10 @@ def install(*, force: bool = False, variant: str | None = None) -> dict:
     else:
         _install_prebuilt_cpu(tag, force=force)
 
-    logger.info('llama-server ready path=%s variant=%s', bin_path, chosen)
-    PROGRESS.emit(DEP_ID, 'done', message=f'llama-server ready ({chosen})')
+    _write_channel(resolved_channel)
+    logger.info('llama-server ready path=%s variant=%s channel=%s', bin_path, chosen, resolved_channel)
+    suffix = f'{chosen}, nightly' if resolved_channel == 'nightly' else chosen
+    PROGRESS.emit(DEP_ID, 'done', message=f'llama-server ready ({suffix})')
     return status()
 
 

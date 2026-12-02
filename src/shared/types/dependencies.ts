@@ -55,6 +55,15 @@ export const LLAMA_SERVER_VARIANT_LABELS: Record<LlamaServerVariant, string> = {
   'cuda-compiled': 'Compile from source (CUDA)',
 };
 
+/**
+ * Release channel for the managed llama-server dependency.
+ * - `stable`: pinned ggml-org stable release (default)
+ * - `nightly`: latest ggml-org `bXXXX` prerelease build
+ */
+export type LlamaServerChannel = 'stable' | 'nightly';
+
+export const LLAMA_SERVER_CHANNELS: readonly LlamaServerChannel[] = ['stable', 'nightly'] as const;
+
 export interface DependencyInfo {
   id: DependencyId;
   label: string;
@@ -77,6 +86,8 @@ export interface DependencyInfo {
    * (llama-server after its pinned build moved on). The install still runs.
    */
   updateAvailable?: string | null;
+  /** Installed release channel for llama-server (`stable` or `nightly`), when known. */
+  channel?: LlamaServerChannel | null;
 }
 
 export interface DependencyProgressEvent {

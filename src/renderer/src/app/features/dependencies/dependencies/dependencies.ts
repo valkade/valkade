@@ -23,6 +23,7 @@ import type {
   DependencyInfo,
   DependencyProgressEvent,
   DependencySource,
+  LlamaServerChannel,
   LlamaServerVariant,
 } from '@shared/index';
 import {
@@ -121,6 +122,40 @@ export function installedLlamaVariant(dep: Pick<DependencyInfo, 'state' | 'compo
   return null;
 }
 
+/** Release channel the installed llama-server came from, or null when not installed. */
+export function installedLlamaChannel(
+  dep: Pick<DependencyInfo, 'state' | 'channel' | 'components'>,
+): LlamaServerChannel | null {
+  if (dep.state !== 'installed') return null;
+  if (dep.channel === 'nightly' || dep.channel === 'stable') return dep.channel;
+  for (const c of dep.components ?? []) {
+    const m = /^channel:\s*(stable|nightly)$/.exec(c.trim());
+    if (m) return m[1] as LlamaServerChannel;
+  }
+  return 'stable';
+}
+
+const LLAMA_CHANNEL_STORAGE_KEY = 'valkade.llamaServerChannel';
+
+function readSavedLlamaNightly(): boolean | null {
+  try {
+    const raw = globalThis.localStorage?.getItem(LLAMA_CHANNEL_STORAGE_KEY);
+    if (raw === 'nightly') return true;
+    if (raw === 'stable') return false;
+  } catch {
+    /* storage unavailable */
+  }
+  return null;
+}
+
+function writeSavedLlamaNightly(enabled: boolean): void {
+  try {
+    globalThis.localStorage?.setItem(LLAMA_CHANNEL_STORAGE_KEY, enabled ? 'nightly' : 'stable');
+  } catch {
+    /* storage unavailable */
+  }
+}
+
 /** Says the install is behind the version a reinstall would fetch; null when it is current. */
 export function dependencyUpdateHint(dep: Pick<DependencyInfo, 'state' | 'updateAvailable'>): string | null {
   if (dep.state !== 'installed' || !dep.updateAvailable) return null;
@@ -165,6 +200,7 @@ export class Dependencies implements OnInit, OnDestroy {
   protected readonly progressById = signal<Partial<Record<DependencyId, DependencyProgressEvent>>>({});
   protected readonly logById = signal<Partial<Record<DependencyId, LogEntry[]>>>({});
   protected readonly variantById = signal<Partial<Record<DependencyId, LlamaServerVariant>>>({});
+  protected readonly llamaNightlyChoice = signal<boolean | null>(readSavedLlamaNightly());
   protected readonly whisperSizeById = signal<Partial<Record<DependencyId, string>>>({});
   /** Rows whose Details section (installs, location, sources) is open. */
   protected readonly expandedDetails = signal<Set<DependencyId>>(new Set());
@@ -482,6 +518,43 @@ export class Dependencies implements OnInit, OnDestroy {
     this.variantById.update((m) => ({ ...m, [dep.id]: v }));
   }
 
+  protected isNightlySelected(dep: DependencyInfo): boolean {
+    if (!this.isLlamaServer(dep)) return false;
+    return this.llamaNightlyChoice() ?? installedLlamaChannel(dep) === 'nightly';
+  }
+
+  protected toggleNightly(dep: DependencyInfo): void {
+    if (!this.isLlamaServer(dep) || this.isBusy(dep.id)) return;
+    const next = !this.isNightlySelected(dep);
+    this.llamaNightlyChoice.set(next);
+    writeSavedLlamaNightly(next);
+  }
+
+  /** Explains when the Nightly toggle differs from the installed channel (or affects the next download). */
+  protected channelHint(dep: DependencyInfo): string | null {
+    if (!this.isLlamaServer(dep)) return null;
+    const selected = this.isNightlySelected(dep);
+    const installed = installedLlamaChannel(dep);
+    if (installed === 'stable' && selected) {
+      return 'Nightly enabled. Reinstall to fetch the latest llama.cpp prerelease build.';
+    }
+    if (installed === 'nightly' && !selected) {
+      return 'Installed: nightly build. Reinstall to switch back to the pinned stable release.';
+    }
+    if (!installed && selected) {
+      return 'Nightly enabled. Download will fetch the latest llama.cpp prerelease build.';
+    }
+    return null;
+  }
+
+  private installChannel(dep: DependencyInfo): LlamaServerChannel | null {
+    if (!this.isLlamaServer(dep)) return null;
+    const selected = this.isNightlySelected(dep);
+    if (selected) return 'nightly';
+    if (installedLlamaChannel(dep) === 'nightly') return 'stable';
+    return null;
+  }
+
   protected logFor(id: DependencyId): LogEntry[] {
     return this.logById()[id] ?? [];
   }
@@ -693,7 +766,11 @@ export class Dependencies implements OnInit, OnDestroy {
   protected async download(dep: DependencyInfo): Promise<void> {
     if (this.downloadComingSoon(dep)) return;
     this.lastAction.set(dep.id, 'download');
-    await this.runAction(dep, () => this.electron.depsInstall(dep.id, this.installVariant(dep)), 'Downloaded', {
+    const channel = this.installChannel(dep);
+    const action = channel
+      ? () => this.electron.depsInstall(dep.id, this.installVariant(dep), channel)
+      : () => this.electron.depsInstall(dep.id, this.installVariant(dep));
+    await this.runAction(dep, action, 'Downloaded', {
       focus: true,
     });
   }
@@ -701,7 +778,11 @@ export class Dependencies implements OnInit, OnDestroy {
   protected async reinstall(dep: DependencyInfo): Promise<void> {
     if (this.downloadComingSoon(dep)) return;
     this.lastAction.set(dep.id, 'reinstall');
-    await this.runAction(dep, () => this.electron.depsReinstall(dep.id, this.installVariant(dep)), 'Reinstalled', {
+    const channel = this.installChannel(dep);
+    const action = channel
+      ? () => this.electron.depsReinstall(dep.id, this.installVariant(dep), channel)
+      : () => this.electron.depsReinstall(dep.id, this.installVariant(dep));
+    await this.runAction(dep, action, 'Reinstalled', {
       focus: true,
     });
   }

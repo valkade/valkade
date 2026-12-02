@@ -1571,6 +1571,7 @@
       "tokens": [
         "--t-bg",
         "--t-bg-deep",
+        "--t-bg-surface",
         "--t-border",
         "--t-border-subtle",
         "--t-code-bg",
@@ -1643,6 +1644,9 @@
         "deps-group__title",
         "deps-soon",
         "deps-inline-select",
+        "deps-inline-toggle",
+        "deps-switch",
+        "deps-switch__knob",
         "deps-row__desc",
         "deps-note",
         "deps-note--action",

@@ -237,6 +237,7 @@ A signed app only installs an update signed by the same publisher (name, organiz
 | `PYTHON`             | Base interpreter for creating `.venv` if it does not exist yet |
 | `DEV_SERVER_URL`     | Set automatically by `npm run dev` |
 | `VALKADE_LLAMA_SERVER_VERSION` | Pin a llama.cpp release tag for the managed `llama-server` dep (e.g. `b12774`) |
+| `VALKADE_LLAMA_SERVER_CHANNEL` | Release channel for the managed `llama-server` dep: `stable` (default, pinned release) \| `nightly` (latest `bXXXX` prerelease; also toggleable in Dependencies) |
 | `VALKADE_LLAMA_SERVER_CUDA` | Force the `llama-server` build variant: `auto` (default) \| `cpu` \| `cuda-12` \| `cuda-13` \| `vulkan` \| `compile` |
 | `VALKADE_FASTEMBED_THREADS` | ONNX Runtime CPU threads for the in-process workspace embedder (`0` = auto, `min(4, cores)`). Lower it if background indexing competes with a CPU-offloaded `llama-server` |
 

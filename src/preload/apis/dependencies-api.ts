@@ -1,5 +1,11 @@
 import type { PreloadIpc } from '../preload-ipc';
-import type { DependencyActionResult, DependencyId, DependencyInfo, DependencyProgressEvent } from '../../shared';
+import type {
+  DependencyActionResult,
+  DependencyId,
+  DependencyInfo,
+  DependencyProgressEvent,
+  LlamaServerChannel,
+} from '../../shared';
 
 export const createDependenciesApi = (ipcRenderer: PreloadIpc) => ({
   depsList: () =>
@@ -9,10 +15,10 @@ export const createDependenciesApi = (ipcRenderer: PreloadIpc) => ({
       error?: string;
       warning?: string;
     }>,
-  depsInstall: (depId: DependencyId, variant?: string | null) =>
-    ipcRenderer.invoke('deps:install', depId, variant ?? null) as Promise<DependencyActionResult>,
-  depsReinstall: (depId: DependencyId, variant?: string | null) =>
-    ipcRenderer.invoke('deps:reinstall', depId, variant ?? null) as Promise<DependencyActionResult>,
+  depsInstall: (depId: DependencyId, variant?: string | null, channel?: LlamaServerChannel | null) =>
+    ipcRenderer.invoke('deps:install', depId, variant ?? null, channel ?? null) as Promise<DependencyActionResult>,
+  depsReinstall: (depId: DependencyId, variant?: string | null, channel?: LlamaServerChannel | null) =>
+    ipcRenderer.invoke('deps:reinstall', depId, variant ?? null, channel ?? null) as Promise<DependencyActionResult>,
   depsDelete: (depId: DependencyId) =>
     ipcRenderer.invoke('deps:delete', depId) as Promise<DependencyActionResult>,
   depsCancel: (depId: DependencyId) =>

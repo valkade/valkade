@@ -28,6 +28,7 @@ router = APIRouter(prefix='/runtime/deps', tags=['deps'])
 class DepActionBody(BaseModel):
     depId: str = Field(..., description='Dependency id')
     variant: str | None = Field(None, description='Optional llama-server build variant override')
+    channel: str | None = Field(None, description='Optional llama-server release channel (stable|nightly)')
 
 
 def _validate_id(dep_id: str) -> str:
@@ -51,7 +52,9 @@ async def deps_status(dep_id: str) -> dict[str, Any]:
 async def deps_install(body: DepActionBody) -> dict[str, Any]:
     dep_id = _validate_id(body.depId)
     try:
-        dep = await asyncio.to_thread(install_dependency, dep_id, force=False, variant=body.variant)
+        dep = await asyncio.to_thread(
+            install_dependency, dep_id, force=False, variant=body.variant, channel=body.channel
+        )
         return {'ok': True, 'dependency': dep}
     except InstallCancelled:
         return {'ok': False, 'cancelled': True, 'error': 'Install cancelled', 'dependency': get_dependency(dep_id)}
@@ -63,7 +66,7 @@ async def deps_install(body: DepActionBody) -> dict[str, Any]:
 async def deps_reinstall(body: DepActionBody) -> dict[str, Any]:
     dep_id = _validate_id(body.depId)
     try:
-        dep = await asyncio.to_thread(reinstall_dependency, dep_id, variant=body.variant)
+        dep = await asyncio.to_thread(reinstall_dependency, dep_id, variant=body.variant, channel=body.channel)
         return {'ok': True, 'dependency': dep}
     except InstallCancelled:
         return {'ok': False, 'cancelled': True, 'error': 'Install cancelled', 'dependency': get_dependency(dep_id)}

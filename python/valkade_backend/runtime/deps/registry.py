@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
 import traceback
 from typing import Any
@@ -132,7 +133,13 @@ def cleanup_after_cancel(dep_id: str) -> dict[str, Any]:
     return get_dependency(dep_id)
 
 
-def install_dependency(dep_id: str, *, force: bool = False, variant: str | None = None) -> dict[str, Any]:
+def install_dependency(
+    dep_id: str,
+    *,
+    force: bool = False,
+    variant: str | None = None,
+    channel: str | None = None,
+) -> dict[str, Any]:
     provider = _providers().get(dep_id)
     if not provider:
         raise KeyError(f'Unknown dependency: {dep_id}')
@@ -141,12 +148,14 @@ def install_dependency(dep_id: str, *, force: bool = False, variant: str | None 
     PROGRESS.emit(dep_id, 'queued', message='Starting…')
     try:
         install_fn = provider.install
+        params = inspect.signature(install_fn).parameters
+        kwargs: dict[str, Any] = {'force': force}
+        if 'variant' in params:
+            kwargs['variant'] = variant
+        if 'channel' in params and channel is not None:
+            kwargs['channel'] = channel
         with installing(dep_id):
-            try:
-                result = install_fn(force=force, variant=variant)
-            except TypeError:
-                # Provider does not accept a variant kwarg (only llama-server does).
-                result = install_fn(force=force)
+            result = install_fn(**kwargs)
         _errors.pop(dep_id, None)
         return result
     except InstallCancelled:
@@ -174,8 +183,12 @@ def cancel_install(dep_id: str) -> bool:
     return True
 
 
-def reinstall_dependency(dep_id: str, variant: str | None = None) -> dict[str, Any]:
-    return install_dependency(dep_id, force=True, variant=variant)
+def reinstall_dependency(
+    dep_id: str,
+    variant: str | None = None,
+    channel: str | None = None,
+) -> dict[str, Any]:
+    return install_dependency(dep_id, force=True, variant=variant, channel=channel)
 
 
 def delete_dependency(dep_id: str) -> dict[str, Any]:

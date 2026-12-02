@@ -89,6 +89,9 @@
               <span [attr.title]='dep.sizeHint'>{{ sizeShort(dep.sizeHint) }}</span>
               @if (isLlamaServer(dep)) {
                 <span>{{ variantLabels[variantFor(dep)] }}</span>
+                @if (isNightlySelected(dep)) {
+                  <span>Nightly</span>
+                }
               }
               @if (isWhisper(dep)) {
                 <span>{{ whisperSizeFor(dep) }}</span>
@@ -229,6 +232,21 @@
                           (valueChange)='setVariant(dep, $any($event))'
                         />
                       </label>
+                      <div class='deps-inline-toggle'>
+                        <span [id]="'nightly-label-' + dep.id">Nightly</span>
+                        <button
+                          type='button'
+                          role='switch'
+                          class='deps-switch'
+                          [attr.aria-checked]='isNightlySelected(dep)'
+                          [attr.aria-labelledby]="'nightly-label-' + dep.id"
+                          [disabled]='isBusy(dep.id)'
+                          title='Install the latest llama.cpp prerelease build instead of the pinned stable release'
+                          (click)='toggleNightly(dep)'
+                        >
+                          <span class='deps-switch__knob' aria-hidden='true'></span>
+                        </button>
+                      </div>
                     }
                     @if (isWhisper(dep)) {
                       <label class='deps-inline-select' [attr.for]="'whisper-size-' + dep.id">
@@ -248,6 +266,9 @@
 
                   <p class='deps-copy deps-row__desc'>{{ dep.description }}</p>
                   @if (variantHint(dep); as hint) {
+                    <p class='deps-note deps-note--action'>{{ hint }}</p>
+                  }
+                  @if (channelHint(dep); as hint) {
                     <p class='deps-note deps-note--action'>{{ hint }}</p>
                   }
                   @if (updateHint(dep); as hint) {
@@ -346,7 +367,7 @@
                       <button
                         type='button'
                         class='deps-btn'
-                        [class.deps-btn--primary]='!!variantHint(dep) || !!updateHint(dep)'
+                        [class.deps-btn--primary]='!!variantHint(dep) || !!channelHint(dep) || !!updateHint(dep)'
                         [disabled]='isBusy(dep.id)'
                         (click)='reinstall(dep)'
                       >

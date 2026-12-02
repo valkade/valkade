@@ -793,6 +793,7 @@ export type {
   DependencyProgressPhase,
   DependencySource,
   DependencyState,
+  LlamaServerChannel,
   LlamaServerVariant,
 } from './types/dependencies';
 export {
@@ -802,6 +803,7 @@ export {
   DEPENDENCY_DESCRIPTIONS,
   DEPENDENCY_SIZE_HINTS,
   DEPENDENCY_SOURCES,
+  LLAMA_SERVER_CHANNELS,
   LLAMA_SERVER_VARIANTS,
   LLAMA_SERVER_VARIANT_LABELS,
   defaultDependencyCatalog,

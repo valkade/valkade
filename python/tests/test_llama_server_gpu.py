@@ -721,3 +721,99 @@ def test_status_does_not_flag_when_the_pin_is_not_a_build_tag(
     _installed_build(tmp_path, monkeypatch, 'b10867')
     monkeypatch.setattr(ls, '_pinned_tag', lambda: 'master')
     assert ls.status()['updateAvailable'] is None
+
+
+# --------------------------------------------------------------------------- #
+# llama_server: nightly release channel
+# --------------------------------------------------------------------------- #
+
+
+def test_fetch_latest_nightly_tag_skips_drafts_semver_and_incomplete_releases(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import io
+    import json
+
+    releases = [
+        {'tag_name': 'b12915', 'draft': True, 'prerelease': True, 'assets': [{'name': 'llama-b12915-bin-win-cuda-13.5-x64.zip'}]},
+        {'tag_name': 'v1.1.0', 'draft': False, 'prerelease': False, 'assets': [{'name': 'nightly-tag.txt'}]},
+        # Mid-upload nightly missing the cudart asset -> should be skipped.
+        {'tag_name': 'b12910', 'draft': False, 'prerelease': True, 'assets': [{'name': 'llama-b12910-bin-win-cuda-13.5-x64.zip'}]},
+        {
+            'tag_name': 'b12909',
+            'draft': False,
+            'prerelease': True,
+            'assets': [
+                {'name': 'llama-b12909-bin-win-cuda-13.5-x64.zip'},
+                {'name': 'cudart-llama-bin-win-cuda-13.5-x64.zip'},
+            ],
+        },
+    ]
+
+    class _FakeResp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(ls.sys, 'platform', 'win32')
+    monkeypatch.setattr(ls.platform, 'machine', lambda: 'AMD64')
+    monkeypatch.setattr(ls, 'urlopen', lambda req, timeout=20: _FakeResp(json.dumps(releases).encode('utf-8')))
+
+    assert ls._fetch_latest_nightly_tag('cuda-13') == 'b12909'
+
+
+def test_install_nightly_resolves_latest_tag_and_records_channel(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    monkeypatch.delenv('VALKADE_LLAMA_SERVER_VERSION', raising=False)
+    monkeypatch.delenv('CLARA_LLAMA_SERVER_VERSION', raising=False)
+    monkeypatch.setattr(ls.sys, 'platform', 'win32')
+    monkeypatch.setattr(ls.platform, 'machine', lambda: 'AMD64')
+    monkeypatch.setattr(ls, 'get_runtime_bin_dir', lambda: tmp_path)
+    bin_path = tmp_path / 'llama-server.exe'
+    monkeypatch.setattr(ls, 'llama_server_binary', lambda: bin_path)
+    monkeypatch.setattr(ls, '_fetch_latest_nightly_tag', lambda variant: 'b12909')
+
+    seen: list[tuple[str, str, bool]] = []
+
+    def fake_install_cuda(tag: str, variant_key: str, *, force: bool) -> None:
+        seen.append((tag, variant_key, force))
+        bin_path.write_bytes(b'exe')
+        (tmp_path / '.valkade-ready').write_text(tag + '\n', encoding='utf-8')
+        (tmp_path / ls.VARIANT_MARKER).write_text(variant_key + '\n', encoding='utf-8')
+
+    monkeypatch.setattr(ls, '_install_prebuilt_cuda', fake_install_cuda)
+
+    st = ls.install(variant='cuda-13', channel='nightly')
+    assert seen == [('b12909', 'cuda-13', False)]
+    assert st['state'] == 'installed'
+    assert st['channel'] == 'nightly'
+    assert st['version'] == 'b12909 (cuda-13.5, nightly)'
+    assert 'channel: nightly' in ls.components()
+    assert st['updateAvailable'] is None
+
+
+def test_install_nightly_respects_explicit_version_env_override(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    monkeypatch.setenv('VALKADE_LLAMA_SERVER_VERSION', 'b12800')
+    monkeypatch.setattr(ls, 'get_runtime_bin_dir', lambda: tmp_path)
+    monkeypatch.setattr(ls, 'llama_server_binary', lambda: tmp_path / 'llama-server')
+    monkeypatch.setattr(ls, '_fetch_latest_nightly_tag', lambda _v: pytest.fail('should not query GitHub'))
+    seen: list[str] = []
+    monkeypatch.setattr(ls, '_install_prebuilt_cpu', lambda tag, *, force: seen.append(tag))
+    monkeypatch.setattr(ls, 'status', lambda: {'id': 'llama-server', 'state': 'installed', 'channel': 'nightly'})
+
+    ls.install(variant='cpu', channel='nightly')
+    assert seen == ['b12800']
+
+
+def test_install_invalid_channel_raises(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    monkeypatch.setattr(ls, 'get_runtime_bin_dir', lambda: tmp_path)
+    monkeypatch.setattr(ls, 'llama_server_binary', lambda: tmp_path / 'llama-server')
+    with pytest.raises(RuntimeError, match='Unsupported llama-server channel'):
+        ls.install(variant='cpu', channel='beta')

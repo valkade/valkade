@@ -331,6 +331,57 @@
   max-width: 14rem;
 }
 
+.deps-inline-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--t-text-muted);
+  white-space: nowrap;
+}
+
+.deps-switch {
+  flex-shrink: 0;
+  position: relative;
+  width: 34px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--t-border) 90%, transparent);
+  background: color-mix(in srgb, var(--t-bg-deep, var(--t-bg)) 80%, transparent);
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease;
+}
+
+.deps-switch__knob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  background: var(--t-text-muted);
+  transition: transform 0.16s ease, background 0.16s ease;
+}
+
+.deps-switch[aria-checked='true'] {
+  border-color: color-mix(in srgb, var(--t-primary) 60%, transparent);
+  background: color-mix(in srgb, var(--t-primary) 30%, var(--t-bg-surface));
+}
+
+.deps-switch[aria-checked='true'] .deps-switch__knob {
+  transform: translateX(16px);
+  background: var(--t-primary);
+}
+
+.deps-switch:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.deps-switch:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--t-primary) 55%, transparent);
+  outline-offset: 2px;
+}
+
 .deps-row__actions {
   display: flex;
   flex-direction: row;
