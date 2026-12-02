@@ -43,9 +43,24 @@ describe('browser tabs in the editor grid', () => {
     expect(chatFileTabModelKey(tab)).toBe(`browser:${ID}`);
     expect(isBrowserTabModelKey(chatFileTabId(tab))).toBe(true);
     expect(openEditorFileRefFromTab(tab)).toBeNull();
-    expect(chatFileTabBasename(tab)).toBe('Example');
     expect(chatFileTabBasename(browserChatFileTab({ id: ID, url: 'https://docs.example.org/x' }))).toBe('docs.example.org');
     expect(chatFileTabBasename(browserChatFileTab({ id: ID }))).toBe('New Tab');
+  });
+
+  it("labels tabs with the site's short name, then the host, then the page title", () => {
+    const named = browserChatFileTab({ id: ID, url: 'https://www.github.com/o/r/pull/1', title: 'Fix the thing by someone · Pull Request #1', siteName: 'GitHub' });
+    expect(chatFileTabBasename(named)).toBe('GitHub');
+    expect(chatFileTabBasename(browserChatFileTab({ id: ID, url: 'https://www.github.com/o/r', title: 'o/r: a repo' }))).toBe('github.com');
+    expect(chatFileTabBasename(browserChatFileTab({ id: ID, url: 'about:blank', title: 'Local page' }))).toBe('Local page');
+    // A "site name" too long to be short is ignored rather than truncated.
+    expect(browserChatFileTab({ id: ID, siteName: 'x'.repeat(41) }).browser!.siteName).toBeUndefined();
+  });
+
+  it('persists and restores the site short name', () => {
+    const tab = browserChatFileTab({ id: ID, url: 'https://example.com/a', title: 'Example page', siteName: 'Example' });
+    const persisted = toPersistedOpenTab(tab);
+    expect(persisted).toEqual({ browser: { id: ID, url: 'https://example.com/a', title: 'Example page', siteName: 'Example' } });
+    expect(chatFileTabFromPersisted(persisted!)).toEqual(tab);
   });
 
   it('persists normal tabs and never private ones', () => {
@@ -65,6 +80,10 @@ describe('browser tabs in the editor grid', () => {
     expect(next.columns[0]!.slots[0]!.tabs[0]!.browser).toEqual({ id: ID, url: 'https://example.com/', title: 'Hello' });
     expect(syncBrowserTabMeta(next, new Map([[ID, { url: 'https://example.com/', title: 'Hello' }]]))).toBe(next);
     expect(browserTabIdsIn(next)).toEqual(new Set([ID]));
+    const named = syncBrowserTabMeta(next, new Map([[ID, { url: 'https://example.com/', title: 'Hello', siteName: 'Example' }]]));
+    expect(named.columns[0]!.slots[0]!.tabs[0]!.browser).toEqual({ id: ID, url: 'https://example.com/', title: 'Hello', siteName: 'Example' });
+    const cleared = syncBrowserTabMeta(named, new Map([[ID, { url: 'https://other.example/', title: 'Other', siteName: '' }]]));
+    expect(cleared.columns[0]!.slots[0]!.tabs[0]!.browser).toEqual({ id: ID, url: 'https://other.example/', title: 'Other' });
   });
 
   it('only syncs URLs that survive a reload (keeps the last good URL, or the origin)', () => {
@@ -397,6 +416,7 @@ describe('BrowserViewComponent address bar & hover cursor', () => {
       tabId: ID,
       url: 'about:blank',
       title: '',
+      siteName: '',
       faviconDataUrl: null,
       loading: false,
       canGoBack: false,

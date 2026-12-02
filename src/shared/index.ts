@@ -227,6 +227,7 @@ export type {
   WorkspaceMonacoEditorScrollState,
   WorkspaceMonacoScrollByWorkspaceId,
   WorkspacePersistedOpenTab,
+  WorkspacePersistedBrowserTab,
   WorkspacePersistedEditorGridSlot,
   WorkspacePersistedEditorGridColumn,
   WorkspacePersistedEditorGridLayout,

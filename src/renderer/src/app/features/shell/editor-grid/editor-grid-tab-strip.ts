@@ -176,7 +176,10 @@ export class EditorGridTabStripComponent {
     if (tab.browser) {
       const state = this.browserTabs.states().get(tab.browser.id);
       const url = state?.url || tab.browser.url;
-      return this.browserUnloaded(tab.browser.id) ? `${url} (sleeping)` : url;
+      const title = (state?.title || tab.browser.title || '').trim();
+      const where = this.browserUnloaded(tab.browser.id) ? `${url} (sleeping)` : url;
+      // The label is the short site name; the tooltip carries the full page title.
+      return title ? `${title}\n${where}` : where;
     }
     if (tab.outsideWorkspace) {
       return 'This file is outside of the workspace.';

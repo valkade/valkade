@@ -14,7 +14,7 @@ import type {
   BrowserTabState,
   BrowserViewport,
 } from '../../shared/browser/browser-ipc';
-import { BROWSER_BLANK_URL, sanitizeBrowserTitle } from '../../shared/browser/browser-url';
+import { BROWSER_BLANK_URL, sanitizeBrowserSiteName, sanitizeBrowserTitle } from '../../shared/browser/browser-url';
 import { createBrowserHostWindow } from './browser-host-window';
 import { CdpController, type CdpControllerHost } from './cdp/cdp-controller';
 import { CdpSession } from './cdp/cdp-session';
@@ -28,6 +28,17 @@ import type { ControlArbiter } from './input/control-arbiter';
 import type { InputRouter, InputTarget } from './input/input-router';
 import { checkNavigation, checkNavigationSync } from './navigation-policy';
 import type { BrowserRecorder } from './recording/recorder';
+import { readSiteName } from './site-name';
+
+/** Origin of a URL, or '' when it has none (about:blank, invalid). */
+function originOf(url: string): string {
+  try {
+    const origin = new URL(url).origin;
+    return origin === 'null' ? '' : origin;
+  } catch {
+    return '';
+  }
+}
 
 /** Up to 8K: a tab must fill an editor panel on ultrawide and HiDPI displays. */
 export const VIEWPORT_LIMITS = { minWidth: 200, maxWidth: 7680, minHeight: 150, maxHeight: 4320 } as const;
@@ -88,6 +99,7 @@ export interface BrowserTabHostDeps {
   openerTabId?: string;
   initialUrl?: string;
   initialTitle?: string;
+  initialSiteName?: string;
   initialFaviconDataUrl?: string | null;
   viewport: BrowserViewport;
   /** The tab's ref table; it outlives this host so refs keep numbering across deload/rebuild. */
@@ -139,6 +151,7 @@ export class BrowserTabHost implements CdpControllerHost {
   private throttled = true;
   private recordingCaptureInFlight = false;
   private lastRecordingCaptureAt = 0;
+  private siteNameSeq = 0;
   private destroyed = false;
 
   constructor(private readonly deps: BrowserTabHostDeps) {
@@ -176,6 +189,7 @@ export class BrowserTabHost implements CdpControllerHost {
       tabId: deps.tabId,
       url: deps.initialUrl || BROWSER_BLANK_URL,
       title: sanitizeBrowserTitle(deps.initialTitle ?? ''),
+      siteName: sanitizeBrowserSiteName(deps.initialSiteName ?? ''),
       faviconDataUrl: deps.initialFaviconDataUrl ?? null,
       loading: false,
       canGoBack: false,
@@ -294,6 +308,10 @@ export class BrowserTabHost implements CdpControllerHost {
 
   title(): string {
     return this.state.title;
+  }
+
+  siteName(): string {
+    return this.state.siteName;
   }
 
   faviconDataUrl(): string | null {
@@ -470,6 +488,20 @@ export class BrowserTabHost implements CdpControllerHost {
     return this.deps.arbiter.state(this.tabId).mode;
   }
 
+  /** Re-read the site's short name; a result for a page the tab has since left is dropped. */
+  private refreshSiteName(): void {
+    const seq = ++this.siteNameSeq;
+    const pageUrl = this.state.url;
+    if (!originOf(pageUrl)) return;
+    void readSiteName(this.wc, this.deps.session, this.actor()).then((name) => {
+      if (this.destroyed || seq !== this.siteNameSeq || originOf(this.state.url) !== originOf(pageUrl)) return;
+      // Keep a known name when a same-site page declares none (e.g. a bare error or redirect page).
+      if (!name || name === this.state.siteName) return;
+      this.state.siteName = name;
+      this.scheduleState();
+    });
+  }
+
   private refreshHistory(): void {
     const history = this.wc.navigationHistory;
     this.state.canGoBack = history.canGoBack();
@@ -532,6 +564,8 @@ export class BrowserTabHost implements CdpControllerHost {
       for (const listener of this.stopLoadingListeners) listener();
     });
     wc.on('did-navigate', (_event, url, httpResponseCode) => {
+      // Same-site navigations keep the short name so the tab label does not flicker to the host.
+      if (originOf(url) !== originOf(this.state.url)) this.state.siteName = '';
       this.state.url = url;
       this.state.faviconDataUrl = null;
       this.state.crashed = false;
@@ -549,6 +583,7 @@ export class BrowserTabHost implements CdpControllerHost {
       this.scheduleState();
       for (const listener of this.inPageNavigationListeners) listener();
     });
+    wc.on('dom-ready', () => this.refreshSiteName());
     wc.on('page-title-updated', (_event, title) => {
       this.state.title = sanitizeBrowserTitle(title);
       this.scheduleState();

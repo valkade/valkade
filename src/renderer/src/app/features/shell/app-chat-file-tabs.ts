@@ -1,6 +1,6 @@
 import { normalizePathSlashes } from '../../utils/workspace-relative-path';
-import type { WorkspacePersistedOpenTab } from '@shared/index';
-import { BROWSER_BLANK_URL, sanitizeBrowserTitle } from '@shared/browser/browser-url';
+import type { WorkspacePersistedBrowserTab, WorkspacePersistedOpenTab } from '@shared/index';
+import { BROWSER_BLANK_URL, browserHostLabel, sanitizeBrowserSiteName, sanitizeBrowserTitle } from '@shared/browser/browser-url';
 import {
   browserTabModelKey,
   editorModelKeyForAbsolutePath,
@@ -25,6 +25,8 @@ export interface ChatFileTabBrowser {
   /** Last committed URL (persisted; the live URL comes from the browser tab store). */
   url: string;
   title?: string;
+  /** Site short name (`GitHub`) shown as the tab label; falls back to the host. */
+  siteName?: string;
   /** Private tab: in-memory profile, never persisted. */
   ephemeral?: boolean;
 }
@@ -48,10 +50,14 @@ export interface ChatFileTab {
   browser?: ChatFileTabBrowser;
 }
 
-export function browserChatFileTab(opts: { id?: string; url?: string; title?: string; ephemeral?: boolean } = {}): ChatFileTab {
+export function browserChatFileTab(
+  opts: { id?: string; url?: string; title?: string; siteName?: string; ephemeral?: boolean } = {},
+): ChatFileTab {
   const browser: ChatFileTabBrowser = { id: opts.id ?? crypto.randomUUID(), url: opts.url ?? BROWSER_BLANK_URL };
   const title = sanitizeBrowserTitle(opts.title);
   if (title) browser.title = title;
+  const siteName = sanitizeBrowserSiteName(opts.siteName);
+  if (siteName) browser.siteName = siteName;
   if (opts.ephemeral) browser.ephemeral = true;
   return { browser };
 }
@@ -85,19 +91,14 @@ export function chatFileTabId(tab: ChatFileTab): string {
   return key ? `file:${key}` : 'file:';
 }
 
-/** Hostname of a browser tab URL, or '' (about:blank, invalid). */
-function browserTabHost(url: string): string {
-  try {
-    const u = new URL(url);
-    return u.protocol === 'http:' || u.protocol === 'https:' ? u.hostname : '';
-  } catch {
-    return '';
-  }
+/** Short tab label for a browser tab: the site's short name, else its host, else the page title. */
+export function browserTabLabel(browser: Pick<ChatFileTabBrowser, 'url' | 'title' | 'siteName'>): string {
+  return browser.siteName?.trim() || browserHostLabel(browser.url) || browser.title?.trim() || 'New Tab';
 }
 
 export function chatFileTabBasename(tab: ChatFileTab): string {
   if (tab.browser) {
-    return tab.browser.title?.trim() || browserTabHost(tab.browser.url) || 'New Tab';
+    return browserTabLabel(tab.browser);
   }
   if (tab.turnDiff) {
     const n = normalizePathSlashes(tab.turnDiff.relativePath);
@@ -312,8 +313,12 @@ export function toPersistedOpenTab(tab: ChatFileTab): WorkspacePersistedOpenTab 
     if (tab.browser.ephemeral) {
       return null;
     }
+    const browser: WorkspacePersistedBrowserTab = { id: tab.browser.id, url: tab.browser.url };
     const title = sanitizeBrowserTitle(tab.browser.title);
-    return { browser: title ? { id: tab.browser.id, url: tab.browser.url, title } : { id: tab.browser.id, url: tab.browser.url } };
+    if (title) browser.title = title;
+    const siteName = sanitizeBrowserSiteName(tab.browser.siteName);
+    if (siteName) browser.siteName = siteName;
+    return { browser };
   }
   if (tab.outsideWorkspace && tab.absolutePath?.trim()) {
     return {
@@ -330,7 +335,8 @@ export function toPersistedOpenTab(tab: ChatFileTab): WorkspacePersistedOpenTab 
 
 export function chatFileTabFromPersisted(tab: WorkspacePersistedOpenTab): ChatFileTab | null {
   if (tab.browser) {
-    return browserChatFileTab({ id: tab.browser.id, url: tab.browser.url, ...(tab.browser.title ? { title: tab.browser.title } : {}) });
+    const { id, url, title, siteName } = tab.browser;
+    return browserChatFileTab({ id, url, ...(title ? { title } : {}), ...(siteName ? { siteName } : {}) });
   }
   if (tab.outsideWorkspace && tab.absolutePath?.trim()) {
     return {

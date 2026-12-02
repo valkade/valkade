@@ -1,17 +1,17 @@
 /** Editor-grid helpers for integrated-browser tabs (pure; layouts are immutable). */
-import { sanitizeBrowserTitle } from '@shared/browser/browser-url';
+import { sanitizeBrowserSiteName, sanitizeBrowserTitle } from '@shared/browser/browser-url';
 import { persistableBrowserTabUrl } from '@shared/types/app-config';
 import { chatFileTabId, type ChatFileTab, type ChatFileTabBrowser } from '../app-chat-file-tabs';
 import { allSlots, slotIdsContainingTabId, updateTabsEverywhere, type EditorGridLayout } from './editor-grid-layout';
 
 /**
- * Copy main's committed URL/title onto grid browser tabs (labels + persistence). Returns the same
+ * Copy main's committed URL/title/site name onto grid browser tabs (labels + persistence). Returns the same
  * layout object when nothing changed so effects and persistence stay quiet. A URL that would not
  * survive a reload (non-http(s), over-long) keeps the tab's last good URL, or its origin.
  */
 export function syncBrowserTabMeta(
   layout: EditorGridLayout,
-  meta: ReadonlyMap<string, { url: string; title: string }>,
+  meta: ReadonlyMap<string, { url: string; title: string; siteName?: string }>,
 ): EditorGridLayout {
   let changed = false;
   const next = updateTabsEverywhere(layout, (tabs) => {
@@ -20,12 +20,15 @@ export function syncBrowserTabMeta(
       const live = tab.browser ? meta.get(tab.browser.id) : undefined;
       if (!tab.browser || !live) return tab;
       const title = sanitizeBrowserTitle(live.title);
+      const siteName = sanitizeBrowserSiteName(live.siteName);
       const url = persistableBrowserTabUrl(live.url) ?? tab.browser.url;
-      if (url === tab.browser.url && title === (tab.browser.title ?? '')) return tab;
+      if (url === tab.browser.url && title === (tab.browser.title ?? '') && siteName === (tab.browser.siteName ?? '')) return tab;
       slotChanged = true;
       const browser = { ...tab.browser, url };
       if (title) browser.title = title;
       else delete browser.title;
+      if (siteName) browser.siteName = siteName;
+      else delete browser.siteName;
       return { ...tab, browser };
     });
     if (!slotChanged) return tabs as ChatFileTab[];
