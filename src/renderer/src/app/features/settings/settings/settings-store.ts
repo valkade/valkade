@@ -131,7 +131,6 @@ import {
   parseManagedLlamaGpuOffload,
   parseManagedLlamaChatTemplateFile,
   parseManagedLlamaUbatchSize,
-  mmprojNameMatchesLanguage,
   readLlamaFlagValue,
   resolveMmprojPathForManagedSelection,
   resolveMmprojPathForManagedSource,
@@ -843,6 +842,15 @@ export class SettingsStore {
    * Apply cannot write a stale value back over it.
    */
   private confirmMoveTouched = false;
+  private readonly beforePersistHooks = new Set<() => void>();
+
+  /** Register a synchronous flush (e.g. pending flag draft) run right before Settings persists. */
+  registerBeforePersist(hook: () => void): () => void {
+    this.beforePersistHooks.add(hook);
+    return () => {
+      this.beforePersistHooks.delete(hook);
+    };
+  }
 
   constructor(
     private electron: ElectronService,
@@ -1114,7 +1122,13 @@ export class SettingsStore {
 
   /** Persist dirty settings without closing the window. */
   async applySettings(): Promise<void> {
-    if (this.settingsSaveAction() !== null || !this.settingsDirty()) {
+    if (this.settingsSaveAction() !== null) {
+      return;
+    }
+    for (const hook of [...this.beforePersistHooks]) {
+      hook();
+    }
+    if (!this.settingsDirty()) {
       return;
     }
     this.settingsSaveAction.set('apply');
@@ -2514,7 +2528,8 @@ export class SettingsStore {
       chatRunCommand = syncFlashAttnInManagedChatCommand(chatRunCommand, prevFa, platform);
     }
     const noMmproj = managedLlamaCommandHasNoMmproj(prevCmd);
-    const mmprojPath = noMmproj ? null : resolvedMmproj;
+    const keptMmproj = sameModel && opts.keepCustomFlags ? parseManagedLlamaMmproj(prevCmd) : null;
+    const mmprojPath = noMmproj ? null : (keptMmproj ?? resolvedMmproj);
     chatRunCommand = syncManagedVisionProjectorInChatCommand(
       chatRunCommand,
       { noMmproj, mmprojPath },
@@ -2739,19 +2754,15 @@ export class SettingsStore {
     if (!cmd.trim() || managedLlamaCommandHasNoMmproj(cmd)) {
       return;
     }
+    if (parseManagedLlamaMmproj(cmd)) {
+      return;
+    }
     const sel = parseManagedLlamaModelSelection(cmd);
     if (!sel) {
       return;
     }
     const mmprojPath = resolveMmprojPathForManagedSelection(sel, this.modelManagerCustomModels());
-    const current = parseManagedLlamaMmproj(cmd);
-    if (mmprojPath) {
-      if (current === mmprojPath) {
-        return;
-      }
-    } else if (!current) {
-      return;
-    } else if (sel.kind !== 'gguf' || mmprojNameMatchesLanguage(current, sel.absolutePath)) {
+    if (!mmprojPath) {
       return;
     }
     this.patchLlamaCppManaged({
