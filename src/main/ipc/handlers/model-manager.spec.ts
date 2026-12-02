@@ -73,7 +73,100 @@ describe('the quant files of a repo', () => {
 
   it('keep the MTP role for an MTP head', async () => {
     const files = await listFiles(['gemma-4-12B-it-Q4_0.gguf', 'mtp-gemma-4-12B-it-Q4_0.gguf']);
-    expect(files.map((f) => f.role)).toEqual([undefined, 'mtp']);
+    expect(files.map((f) => [f.fileName, f.quant, f.role])).toEqual([
+      ['gemma-4-12B-it-Q4_0.gguf', 'Q4_0', undefined],
+      ['mtp-gemma-4-12B-it-Q4_0.gguf', 'Q4_0', 'mtp'],
+    ]);
+  });
+
+  it('parse and order NVFP4, MXFP4, FP8, and multi-segment GGUF quants', async () => {
+    const files = await listFiles([
+      'model-IQ4_NL_L.gguf',
+      'model-Q4_K_M.gguf',
+      'model-MXFP4_MOE.gguf',
+      'Qwen3.8-27B-iMatrix-NVFP4-MTP.gguf',
+      'model-Q8_0.gguf',
+      'model-F8_E4M3.gguf',
+    ]);
+    expect(files.map((f) => [f.fileName, f.quant])).toEqual([
+      ['model-F8_E4M3.gguf', 'F8_E4M3'],
+      ['model-Q8_0.gguf', 'Q8_0'],
+      ['Qwen3.8-27B-iMatrix-NVFP4-MTP.gguf', 'NVFP4'],
+      ['model-MXFP4_MOE.gguf', 'MXFP4_MOE'],
+      ['model-Q4_K_M.gguf', 'Q4_K_M'],
+      ['model-IQ4_NL_L.gguf', 'IQ4_NL_L'],
+    ]);
+  });
+
+  it('fall back to file names when multiple same-role files share a parsed quant', async () => {
+    const files = await listFiles([
+      'Gemma-4-31B-IT-NVFP4-LOW.gguf',
+      'Gemma-4-31B-IT-NVFP4-HIGH.gguf',
+      'Gemma-4-31B-IT-Q8_0.gguf',
+    ]);
+    expect(files.map((f) => [f.fileName, f.quant])).toEqual([
+      ['Gemma-4-31B-IT-Q8_0.gguf', 'Q8_0'],
+      ['Gemma-4-31B-IT-NVFP4-HIGH.gguf', ''],
+      ['Gemma-4-31B-IT-NVFP4-LOW.gguf', ''],
+    ]);
+  });
+});
+
+describe('searching Hugging Face models', () => {
+  beforeEach(() => {
+    handlers.clear();
+    registerModelManagerIpc();
+  });
+
+  it('passes compound file types like gguf,nvfp4 to both models-json and api/models, even without a query', async () => {
+    const urls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        urls.push(String(url));
+        if (String(url).includes('/models-json')) {
+          return new Response(JSON.stringify({ numTotalItems: 42 }));
+        }
+        return new Response(
+          JSON.stringify([
+            { id: 'org/model-NVFP4-GGUF', downloads: 5000, likes: 120, lastModified: '2026-11-28', tags: ['gguf', 'nvfp4'] },
+          ]),
+        );
+      }),
+    );
+
+    const res = (await handlers.get('model-manager:search-hf')?.(
+      { sender: {} },
+      { query: '', limit: 30, skip: 0, fileType: 'gguf,nvfp4' },
+    )) as { ok: boolean; models: { id: string }[]; totalCount: number | null; totalPages: number | null };
+
+    expect(res.ok).toBe(true);
+    expect(res.models.map((m) => m.id)).toEqual(['org/model-NVFP4-GGUF']);
+    expect(res.totalCount).toBe(42);
+    expect(res.totalPages).toBe(2);
+
+    const countUrl = new URL(urls[0]!);
+    expect(countUrl.pathname).toBe('/models-json');
+    expect(countUrl.searchParams.get('other')).toBe('gguf,nvfp4');
+    expect(countUrl.searchParams.has('search')).toBe(false);
+
+    const apiUrl = new URL(urls[1]!);
+    expect(apiUrl.pathname).toBe('/api/models');
+    expect(apiUrl.searchParams.get('filter')).toBe('gguf,nvfp4');
+    expect(apiUrl.searchParams.has('search')).toBe(false);
+  });
+
+  it('still skips fetching when query is empty for plain gguf filter', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const res = (await handlers.get('model-manager:search-hf')?.(
+      { sender: {} },
+      { query: '', limit: 30, skip: 0, fileType: 'gguf' },
+    )) as { ok: boolean; models: unknown[]; totalCount: number };
+    expect(res.ok).toBe(true);
+    expect(res.models).toEqual([]);
+    expect(res.totalCount).toBe(0);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
 

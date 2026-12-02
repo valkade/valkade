@@ -497,6 +497,7 @@ export class SettingsStore {
   readonly hfFileTypeOptions: readonly { value: string; label: string }[] = [
     { value: '', label: 'All' },
     { value: 'gguf', label: 'GGUF' },
+    { value: 'gguf,nvfp4', label: 'NVFP4 (GGUF)' },
   ];
   /** Minimum-download threshold options (client-side filter). */
   readonly hfMinDownloadsOptions: readonly number[] = [0, 100, 1_000, 10_000, 100_000, 1_000_000];
@@ -2889,10 +2890,15 @@ export class SettingsStore {
     }
   }
 
+  private hfFileTypeBrowsesWithoutQuery(fileType: string): boolean {
+    return fileType.includes(',');
+  }
+
   async searchHuggingFaceModels(page = 0): Promise<void> {
     const query = this.modelManagerHfQuery().trim();
+    const fileType = this.modelManagerHfFileType().trim();
     const nextPage = Math.max(0, Math.floor(page));
-    if (!query) {
+    if (!query && !this.hfFileTypeBrowsesWithoutQuery(fileType)) {
       this.modelManagerHfRawResults.set([]);
       this.modelManagerHfPage.set(0);
       this.modelManagerHfTotalPages.set(0);
@@ -2908,7 +2914,7 @@ export class SettingsStore {
         token: this.modelManagerHfToken().trim(),
         limit,
         skip: nextPage * limit,
-        fileType: this.modelManagerHfFileType().trim(),
+        fileType,
       });
       if (!res.ok) {
         this.modelManagerStatus.set(res.error);
@@ -2962,12 +2968,17 @@ export class SettingsStore {
 
   /** File-type change is server-side → re-run the search from page 0. */
   onHfFileTypeChange(type: string): void {
+    const prev = this.modelManagerHfFileType();
     const next = (type || '').trim().toLowerCase();
-    if (next === this.modelManagerHfFileType()) {
+    if (next === prev) {
       return;
     }
     this.modelManagerHfFileType.set(next);
-    if (this.modelManagerHfQuery().trim()) {
+    if (
+      this.modelManagerHfQuery().trim() ||
+      this.hfFileTypeBrowsesWithoutQuery(next) ||
+      this.hfFileTypeBrowsesWithoutQuery(prev)
+    ) {
       void this.searchHuggingFaceModels(0);
     }
   }

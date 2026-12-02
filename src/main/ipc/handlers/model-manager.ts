@@ -715,7 +715,8 @@ export function registerModelManagerIpc(): void {
         const limit = Math.min(50, Math.max(1, Number(payload?.limit ?? 10) || 10));
         const skip = Math.max(0, Math.floor(Number(payload?.skip ?? 0) || 0));
         const fileType = String(payload?.fileType || '').trim().toLowerCase();
-        if (!query) {
+        // Compound file-type filters (e.g. "gguf,nvfp4") are narrow enough to browse without a text query.
+        if (!query && !fileType.includes(',')) {
           return { ok: true, models: [], hasMore: false, skip, limit, totalCount: 0, totalPages: 0 };
         }
         const token = String(payload?.token || '').trim();
@@ -734,13 +735,16 @@ export function registerModelManagerIpc(): void {
         if (skip === 0) {
           try {
             const countParams = new URLSearchParams({
-              search: query,
               sort: 'downloads',
               p: '0',
               withCount: 'true',
             });
+            if (query) {
+              countParams.set('search', query);
+            }
             if (fileType) {
-              countParams.set('filter', fileType);
+              // models-json uses `other` (comma-separated tags) rather than `filter`.
+              countParams.set('other', fileType);
             }
             const countResponse = await fetch(`https://huggingface.co/models-json?${countParams}`, {
               headers,
@@ -759,12 +763,14 @@ export function registerModelManagerIpc(): void {
         }
 
         const params = new URLSearchParams({
-          search: query,
           limit: String(limit),
           skip: String(skip),
           sort: 'downloads',
           direction: '-1',
         });
+        if (query) {
+          params.set('search', query);
+        }
         if (fileType) {
           params.set('filter', fileType);
         }
@@ -897,7 +903,7 @@ export function registerModelManagerIpc(): void {
           // Sizes are optional; ignore tree failures.
         }
 
-        const files: HuggingFaceModelFile[] = ggufFiles
+        const sortedFiles: HuggingFaceModelFile[] = ggufFiles
           .map((fileName): HuggingFaceModelFile => {
             const base = fileName.slice(0, -5); // strip ".gguf"
             return {
@@ -919,6 +925,19 @@ export function registerModelManagerIpc(): void {
               quantRank(a.quant) - quantRank(b.quant) ||
               a.fileName.localeCompare(b.fileName),
           );
+
+        // When multiple files with the same role share a parsed quant label (e.g. NVFP4-HIGH /
+        // NVFP4-LOW presets or sharded files), fall back to the file name so rows stay distinct.
+        const quantCounts = new Map<string, number>();
+        for (const f of sortedFiles) {
+          if (f.quant) {
+            const key = `${f.role ?? ''}::${f.quant}`;
+            quantCounts.set(key, (quantCounts.get(key) ?? 0) + 1);
+          }
+        }
+        const files: HuggingFaceModelFile[] = sortedFiles.map((f) =>
+          f.quant && (quantCounts.get(`${f.role ?? ''}::${f.quant}`) ?? 0) > 1 ? { ...f, quant: '' } : f,
+        );
 
         return { ok: true, files };
       } catch (e) {
@@ -996,12 +1015,15 @@ export function registerModelManagerIpc(): void {
 
 /**
  * Parse a GGUF quantization label from a file basename (without extension).
- * Matches llama.cpp quant tokens such as Q8_0, Q6_K, Q5_K_M, Q4_K_S, Q4_0,
- * Q3_K_L, Q2_K, IQ4_XS, IQ3_M, IQ2_XXS, IQ1_S, F16, BF16, F32.
+ * Matches llama.cpp quant tokens such as NVFP4, MXFP4, MXFP4_MOE, FP8, F8_E4M3,
+ * Q8_0, Q6_K, Q5_K_M, Q4_K_S, Q4_K_XL, Q4_0, Q3_K_L, Q2_K, IQ4_NL, IQ4_XS,
+ * IQ2_XXS, TQ1_0, BF16, F16, F32.
  */
 function parseGgufQuant(basename: string): string {
   const m =
-    /\b((?:IQ|Q)?\d[0-9]*K?_[A-Z0-9]+|[IQBF]\d{1,2}|BF16|F16|F32)\b/i.exec(basename);
+    /(?:^|[-_.\s/])((?:NV|MX)FP4(?:_(?:MOE|K|S|M|L|XL)){0,2}|(?:FP8|F8)(?:_E[45]M[23])?|(?:IQ|TQ|Q)\d+(?:_(?:K|NL|0|1|S|M|L|XL|XS|XXS)){1,2}|BF16|F16|F32|Q[2-8])(?=$|[-_.\s/])/i.exec(
+      basename,
+    );
   if (!m) {
     return '';
   }
@@ -1009,8 +1031,8 @@ function parseGgufQuant(basename: string): string {
 }
 
 /**
- * Sort order so higher-precision quants list first (Q8 → Q2 → IQ → F), with
- * unknown quants last. Lower rank value = listed earlier.
+ * Sort order so higher-precision quants list first (F → FP8 → Q8 → Q5 → NVFP4/MXFP4 → Q4 → Q2 → IQ → TQ),
+ * with unknown quants last. Lower rank value = listed earlier.
  */
 function quantRank(quant: string): number {
   const q = (quant || '').toUpperCase();
@@ -1020,18 +1042,23 @@ function quantRank(quant: string): number {
   if (q === 'F32') return 0;
   if (q === 'BF16') return 1;
   if (q === 'F16') return 2;
-  if (q === 'Q8_0') return 10;
-  if (q === 'Q6_K') return 11;
+  if (q.startsWith('FP8') || q.startsWith('F8')) return 8;
+  if (q === 'Q8_0' || q.startsWith('Q8_')) return 10;
+  if (q === 'Q6_K' || q.startsWith('Q6_')) return 11;
   if (q === 'Q5_K_M') return 12;
   if (q === 'Q5_K_S') return 13;
-  if (q === 'Q5_0' || q === 'Q5_1') return 14;
-  if (q === 'Q4_K_M') return 15;
-  if (q === 'Q4_K_S') return 16;
-  if (q === 'Q4_0' || q === 'Q4_1') return 17;
-  if (q === 'Q3_K_L') return 18;
-  if (q === 'Q3_K_M') return 19;
-  if (q === 'Q3_K_S') return 20;
-  if (q === 'Q2_K') return 21;
+  if (q === 'Q5_0' || q === 'Q5_1' || q.startsWith('Q5_')) return 14;
+  if (q.startsWith('NVFP4')) return 15;
+  if (q.startsWith('MXFP4')) return 16;
+  if (q === 'Q4_K_XL' || q === 'Q4_K_L') return 17;
+  if (q === 'Q4_K_M') return 18;
+  if (q === 'Q4_K_S') return 19;
+  if (q === 'Q4_0' || q === 'Q4_1' || q.startsWith('Q4_')) return 20;
+  if (q === 'Q3_K_L') return 21;
+  if (q === 'Q3_K_M') return 22;
+  if (q === 'Q3_K_S' || q.startsWith('Q3_')) return 23;
+  if (q === 'Q2_K' || q.startsWith('Q2_')) return 24;
   if (q.startsWith('IQ')) return 30;
+  if (q.startsWith('TQ')) return 35;
   return 100;
 }

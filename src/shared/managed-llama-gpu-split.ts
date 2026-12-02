@@ -95,7 +95,13 @@ function cacheTypeWeight(type: string | null): number {
   if (t === 'f16' || t === 'bf16') {
     return 2;
   }
-  return t.startsWith('q8') ? 1 : t.startsWith('q5') ? 0.625 : t.startsWith('q4') || t.startsWith('iq4') ? 0.5 : 2;
+  return t.startsWith('q8') || t.startsWith('f8')
+    ? 1
+    : t.startsWith('q5')
+      ? 0.625
+      : t.startsWith('q4') || t.startsWith('iq4')
+        ? 0.5
+        : 2;
 }
 
 /** KV cache size of a command's `-ctk` / `-ctv`, as a multiple of the `q8_0` size. */
@@ -148,6 +154,7 @@ const CACHE_ELEMENT_BYTES: Readonly<Record<string, number>> = {
   f32: 4,
   f16: 2,
   bf16: 2,
+  f8_e4m3: 1,
   q8_0: 34 / 32,
   q5_1: 24 / 32,
   q5_0: 22 / 32,

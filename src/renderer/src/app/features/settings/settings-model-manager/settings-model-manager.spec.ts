@@ -403,3 +403,57 @@ describe('featured tutorial targets', () => {
     fixture.destroy();
   });
 });
+
+describe('HF file type filters', () => {
+  it('offers NVFP4 (GGUF), searches Hub immediately when clicked, and restores Featured on reset', async () => {
+    const searchHf = vi.fn(async () => ({
+      ok: true as const,
+      models: [
+        {
+          id: 'cdiamond/Qwen3.8-27B-iMatrix-NVFP4-MTP-GGUF',
+          likes: 400,
+          downloads: 120000,
+          lastModified: '2026-11-28',
+          private: false,
+          gated: false,
+          tags: ['gguf', 'nvfp4'],
+        },
+      ],
+      hasMore: false,
+      skip: 0,
+      limit: 30,
+      totalCount: 1,
+      totalPages: 1,
+    }));
+    const { store, fixture } = setup({ modelManagerSearchHf: searchHf });
+    const el = await render(fixture);
+
+    el.querySelector<HTMLButtonElement>('.model-manager-filters-btn')?.click();
+    await render(fixture);
+
+    const chips = [...el.querySelectorAll<HTMLButtonElement>('.hf-filters-panel__chips .hf-filter-chip')];
+    expect(chips.map((c) => c.textContent?.trim())).toEqual(['All', 'GGUF', 'NVFP4 (GGUF)']);
+
+    const nvfp4Chip = chips.find((c) => c.textContent?.trim() === 'NVFP4 (GGUF)');
+    nvfp4Chip?.click();
+    await render(fixture);
+
+    expect(store.modelManagerHfFileType()).toBe('gguf,nvfp4');
+    expect(searchHf).toHaveBeenCalledWith({
+      query: '',
+      token: '',
+      limit: 30,
+      skip: 0,
+      fileType: 'gguf,nvfp4',
+    });
+    expect(el.querySelector('.mm-list__results')?.textContent).toContain('Qwen3.8-27B-iMatrix-NVFP4-MTP');
+
+    el.querySelector<HTMLButtonElement>('.hf-filters-panel__reset-btn')?.click();
+    await render(fixture);
+
+    expect(store.modelManagerHfFileType()).toBe('gguf');
+    expect(store.modelManagerHfRawResults()).toEqual([]);
+    expect(el.querySelector('[data-tutorial="featured-list"]')).toBeTruthy();
+    fixture.destroy();
+  });
+});
