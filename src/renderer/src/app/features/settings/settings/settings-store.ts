@@ -843,6 +843,7 @@ export class SettingsStore {
    */
   private confirmMoveTouched = false;
   private readonly beforePersistHooks = new Set<() => void>();
+  private hfSearchRequestGen = 0;
 
   /** Register a synchronous flush (e.g. pending flag draft) run right before Settings persists. */
   registerBeforePersist(hook: () => void): () => void {
@@ -850,6 +851,12 @@ export class SettingsStore {
     return () => {
       this.beforePersistHooks.delete(hook);
     };
+  }
+
+  private flushBeforePersistHooks(): void {
+    for (const hook of [...this.beforePersistHooks]) {
+      hook();
+    }
   }
 
   constructor(
@@ -1125,9 +1132,7 @@ export class SettingsStore {
     if (this.settingsSaveAction() !== null) {
       return;
     }
-    for (const hook of [...this.beforePersistHooks]) {
-      hook();
-    }
+    this.flushBeforePersistHooks();
     if (!this.settingsDirty()) {
       return;
     }
@@ -1144,6 +1149,7 @@ export class SettingsStore {
     if (this.settingsSaveAction() !== null) {
       return;
     }
+    this.flushBeforePersistHooks();
     if (this.settingsDirty()) {
       const proceed = (await this.themedConfirm.open(discardSettingsChangesPrompt())) === 'confirm';
       if (!proceed) {
@@ -1160,6 +1166,7 @@ export class SettingsStore {
     if (this.settingsSaveAction() !== null || this.settingsDirty()) {
       return;
     }
+    this.flushBeforePersistHooks();
     this.settingsSaveAction.set('ok');
     try {
       await this.flushPersistIfDirty();
@@ -2482,9 +2489,12 @@ export class SettingsStore {
     // What the last model's plan wrote doesn't come along: a tune may never land (OK during its read), and -hf gets none.
     const storedSelection = parseManagedLlamaModelSelection(stored.chatRunCommand);
     const sameModel =
-      source.kind === 'gguf' &&
-      storedSelection?.kind === 'gguf' &&
-      storedSelection.absolutePath === source.absolutePath.trim();
+      ((source.kind === 'gguf' || source.kind === 'hubRepo') &&
+        storedSelection?.kind === 'gguf' &&
+        storedSelection.absolutePath === source.absolutePath.trim()) ||
+      (source.kind === 'hf' &&
+        storedSelection?.kind === 'hf' &&
+        storedSelection.hfId === source.hfId.trim());
     const base: typeof stored =
       sameModel
         ? stored
@@ -2906,10 +2916,12 @@ export class SettingsStore {
   }
 
   async searchHuggingFaceModels(page = 0): Promise<void> {
+    const reqGen = ++this.hfSearchRequestGen;
     const query = this.modelManagerHfQuery().trim();
     const fileType = this.modelManagerHfFileType().trim();
     const nextPage = Math.max(0, Math.floor(page));
     if (!query && !this.hfFileTypeBrowsesWithoutQuery(fileType)) {
+      this.modelManagerHfBusy.set(false);
       this.modelManagerHfRawResults.set([]);
       this.modelManagerHfPage.set(0);
       this.modelManagerHfTotalPages.set(0);
@@ -2927,6 +2939,9 @@ export class SettingsStore {
         skip: nextPage * limit,
         fileType,
       });
+      if (reqGen !== this.hfSearchRequestGen) {
+        return;
+      }
       if (!res.ok) {
         this.modelManagerStatus.set(res.error);
         this.modelManagerHfRawResults.set([]);
@@ -2968,7 +2983,9 @@ export class SettingsStore {
       }
       this.alignHfPageWindow(nextPage);
     } finally {
-      this.modelManagerHfBusy.set(false);
+      if (reqGen === this.hfSearchRequestGen) {
+        this.modelManagerHfBusy.set(false);
+      }
     }
   }
 

@@ -381,4 +381,30 @@ describe('--mmproj flag editing', () => {
     store.flushBeforePersist();
     expect(command()).toContain('--mmproj /models/mmproj-F16.gguf');
   });
+
+  it('keeps multi-flag pastes intact, ignores empty --mmproj "", and strips --no-mmproj on fixInline', async () => {
+    const { fixture, electron, command } = setup({ command: `${BASE} --no-mmproj --mmproj=/models/a.gguf` });
+    electron.llamaServerFlagCatalog.mockResolvedValue({ ok: true as const, catalog: MMPROJ_CATALOG });
+    await render(fixture);
+
+    const cmp = fixture.componentInstance as unknown as {
+      flagQuery: { set(v: string): void };
+      onQueryEnter(e: Event): void;
+      fixInline(entry: { id: string; name: string; value: string | null }): void;
+      analysis(): { entries: { id: string; name: string; value: string | null }[] };
+    };
+    const inlineEntry = cmp.analysis().entries.find((e) => e.name === '--mmproj')!;
+    cmp.fixInline(inlineEntry);
+    expect(command()).not.toContain('--no-mmproj');
+    expect(command()).toContain('--mmproj /models/a.gguf');
+
+    const beforeEmpty = command();
+    cmp.flagQuery.set('--mmproj ""');
+    cmp.onQueryEnter({ preventDefault() {} } as Event);
+    expect(command()).toBe(beforeEmpty);
+
+    cmp.flagQuery.set('--mmproj /models/b.gguf --ctx-size 8192');
+    cmp.onQueryEnter({ preventDefault() {} } as Event);
+    expect(command()).toContain('--ctx-size 8192');
+  });
 });

@@ -168,14 +168,31 @@ function buildOverlayScanExpression(isMainFrame: boolean): string {
       };
     };
 
+    const parentAcrossShadow = (node) => {
+      if (!node) return null;
+      if (node.parentElement) return node.parentElement;
+      const root = typeof node.getRootNode === 'function' ? node.getRootNode() : null;
+      return root && root.host instanceof Element ? root.host : null;
+    };
+
+    const containsAcrossShadow = (anc, desc) => {
+      if (!anc || !desc) return false;
+      if (typeof anc.contains === 'function' && anc.contains(desc)) return true;
+      let cur = parentAcrossShadow(desc);
+      for (let d = 0; cur && d < 32; d++, cur = parentAcrossShadow(cur)) {
+        if (cur === anc) return true;
+      }
+      return false;
+    };
+
     const isVisible = (el, r, style) => {
       if (!r || r.width < 6 || r.height < 6) return false;
       if (!style) return false;
       if (style.display === 'none' || style.visibility === 'hidden') return false;
       const op = Number.parseFloat(style.opacity || '1');
       if (Number.isFinite(op) && op <= 0.01) return false;
-      let cur = el.parentElement;
-      for (let d = 0; cur && d < 6; d++, cur = cur.parentElement) {
+      let cur = parentAcrossShadow(el);
+      for (let d = 0; cur && d < 6; d++, cur = parentAcrossShadow(cur)) {
         if (cur === document.body || cur === document.documentElement) break;
         const ps = window.getComputedStyle(cur);
         const pop = Number.parseFloat(ps.opacity || '1');
@@ -211,9 +228,9 @@ function buildOverlayScanExpression(isMainFrame: boolean): string {
     const SKIP_AD_HINT_RE = /(ytp-skip-ad-button|ytp-ad-skip-button|videoaduiskipbutton|ima-skip-button|vjs-skip-button|skip[-_]?ad\\b|skipad\\b)/i;
     const SKIP_SHORT_RE = /^skip(\\s*(▶|►|>|›|»|→))?$/i;
 
-    const SKIP_INTRO_RE = /\\bskip\\s*(intro|opening|op)\\b/i;
-    const SKIP_RECAP_RE = /\\bskip\\s*(recap|previously)\\b/i;
-    const SKIP_CREDITS_RE = /\\bskip\\s*(credits|ending|ed|outro|preview)\\b/i;
+    const SKIP_INTRO_RE = /\\bskip\\s+(intro|opening|op)\\b/i;
+    const SKIP_RECAP_RE = /\\bskip\\s+(recap|previously)\\b/i;
+    const SKIP_CREDITS_RE = /\\bskip\\s+(credits|ending|ed|outro|preview)\\b/i;
     const SKIP_INTRO_HINT_RE = /(skip[-_]?intro|skip[-_]?opening)/i;
     const SKIP_RECAP_HINT_RE = /(skip[-_]?recap)/i;
     const SKIP_CREDITS_HINT_RE = /(skip[-_]?credits|skip[-_]?outro|skip[-_]?ending)/i;
@@ -234,7 +251,8 @@ function buildOverlayScanExpression(isMainFrame: boolean): string {
 
     const isInteractiveTag = (el) => {
       const tag = (el.tagName || '').toUpperCase();
-      if (tag === 'BUTTON' || tag === 'A') return true;
+      if (tag === 'BUTTON') return true;
+      if (tag === 'A' && el.hasAttribute('href')) return true;
       if (tag === 'INPUT') {
         const t = (el.getAttribute('type') || '').toLowerCase();
         return t === 'button' || t === 'submit' || t === 'image';
@@ -248,47 +266,58 @@ function buildOverlayScanExpression(isMainFrame: boolean): string {
 
     const promoteInteractive = (el, stopAt) => {
       if (isInteractiveTag(el)) return el;
-      let cur = el.parentElement;
-      for (let d = 0; cur && d < 3; d++, cur = cur.parentElement) {
+      const baseR = rectOf(el);
+      const baseArea = Math.max(1, baseR.width * baseR.height);
+      let cur = parentAcrossShadow(el);
+      for (let d = 0; cur && d < 3; d++, cur = parentAcrossShadow(cur)) {
         if (cur === stopAt || cur === document.body || cur === document.documentElement) break;
-        if (isInteractiveTag(cur)) return cur;
+        if (isInteractiveTag(cur)) {
+          const cr = rectOf(cur);
+          const cArea = cr.width * cr.height;
+          if (cr.width > 420 || cr.height > 200 || (baseR.width > 0 && baseR.height > 0 && cArea > baseArea * 4.5)) {
+            break;
+          }
+          return cur;
+        }
       }
       return el;
     };
 
-    // 1. Collect all <video> elements (piercing open Shadow DOM).
+    // 1. Discover all <video> elements without MAX_ELEMENTS truncation (piercing open Shadow DOM),
+    //    matching video-hook.ts's discovery order for video_index parity.
     const videos = [];
-    const allElements = [];
-    const walk = (root, depth) => {
-      if (!root || depth > 8 || allElements.length >= MAX_ELEMENTS) return;
+    const findVideos = (root, depth) => {
+      if (!root || depth > 8 || videos.length >= MAX_VIDEOS) return;
       const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
       let node = walker.nextNode();
-      while (node && allElements.length < MAX_ELEMENTS) {
-        allElements.push(node);
-        if (node.tagName === 'VIDEO' && videos.length < MAX_VIDEOS) {
+      while (node && videos.length < MAX_VIDEOS) {
+        if (node.tagName === 'VIDEO') {
           videos.push(node);
         }
         if (node.shadowRoot) {
-          walk(node.shadowRoot, depth + 1);
+          findVideos(node.shadowRoot, depth + 1);
         }
         node = walker.nextNode();
       }
     };
-    if (document.documentElement) walk(document.documentElement, 0);
+    if (document.documentElement) findVideos(document.documentElement, 0);
 
     // 2. Compute video rects, player containers, and container-level ad signals.
     const videoMeta = videos.map((video, idx) => {
       const r = rectOf(video);
+      const vStyle = window.getComputedStyle(video);
+      const visible = isVisible(video, r, vStyle);
       const aria = clip(video.getAttribute('aria-label') || '', 120);
       const title = clip(video.getAttribute('title') || '', 120);
       const labelName = aria || title;
       const label = labelName ? 'video "' + labelName + '"' : 'video';
 
-      let container = video.parentElement || null;
-      let bestContainer = container;
+      const start = parentAcrossShadow(video);
+      let bestContainer = start;
       const adSignals = [];
-      let cur = video.parentElement;
-      for (let depth = 0; cur && depth < 7; depth++, cur = cur.parentElement) {
+      const hasBox = r.width > 0 && r.height > 0;
+      let cur = start;
+      for (let depth = 0; cur && depth < 7; depth++, cur = parentAcrossShadow(cur)) {
         if (cur === document.body || cur === document.documentElement) break;
         const cr = rectOf(cur);
         const hints = getAttrHints(cur);
@@ -297,13 +326,15 @@ function buildOverlayScanExpression(isMainFrame: boolean): string {
           const sig = adAttr ? 'data-ad' : clip(hints, 60);
           if (sig && adSignals.indexOf(sig) === -1 && adSignals.length < 4) adSignals.push(sig);
         }
-        const bounded =
-          (r.width === 0 && r.height === 0) ||
-          (cr.width <= Math.max(r.width * 2.2, r.width + 240) &&
-            cr.height <= Math.max(r.height * 2.2, r.height + 240));
+        const bounded = hasBox
+          ? cr.width <= Math.max(r.width * 2.2, r.width + 240) &&
+            cr.height <= Math.max(r.height * 2.2, r.height + 240)
+          : PLAYER_CONTAINER_RE.test(hints);
         if (PLAYER_CONTAINER_RE.test(hints) && bounded) {
           bestContainer = cur;
-        } else if (bounded) {
+          break;
+        }
+        if (bounded) {
           bestContainer = cur;
         }
       }
@@ -312,15 +343,54 @@ function buildOverlayScanExpression(isMainFrame: boolean): string {
         frameVideoIndex: idx,
         video,
         rect: r,
+        visible,
         container: bestContainer,
         label,
         adSignals,
       };
     });
 
+    // 2b. Collect candidate elements: prioritize player containers and end-of-<body> overlay portals
+    //     before the general document walk so large SPAs (>6000 nodes) never miss overlays.
+    const allElements = [];
+    const seenWalked = new Set();
+    const walkInto = (root, depth, limit) => {
+      if (!root || depth > 8 || allElements.length >= limit) return;
+      if (root instanceof Element && !seenWalked.has(root)) {
+        seenWalked.add(root);
+        allElements.push(root);
+        if (root.shadowRoot) walkInto(root.shadowRoot, depth + 1, limit);
+      }
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+      let node = walker.nextNode();
+      while (node && allElements.length < limit) {
+        if (!seenWalked.has(node)) {
+          seenWalked.add(node);
+          allElements.push(node);
+        }
+        if (node.shadowRoot) {
+          walkInto(node.shadowRoot, depth + 1, limit);
+        }
+        node = walker.nextNode();
+      }
+    };
+    for (let i = 0; i < videoMeta.length; i++) {
+      if (videoMeta[i].container) walkInto(videoMeta[i].container, 0, MAX_ELEMENTS);
+    }
+    if (document.body && document.body.children) {
+      const bodyKids = document.body.children;
+      const tailStart = Math.max(0, bodyKids.length - 24);
+      for (let i = bodyKids.length - 1; i >= tailStart && allElements.length < MAX_ELEMENTS; i--) {
+        walkInto(bodyKids[i], 0, MAX_ELEMENTS);
+      }
+    }
+    if (document.documentElement && allElements.length < MAX_ELEMENTS) {
+      walkInto(document.documentElement, 0, MAX_ELEMENTS);
+    }
+
     const isInsideAdAncestor = (el) => {
       let cur = el;
-      for (let d = 0; cur && d < 6; d++, cur = cur.parentElement) {
+      for (let d = 0; cur && d < 6; d++, cur = parentAcrossShadow(cur)) {
         if (cur === document.body || cur === document.documentElement) break;
         const hints = getAttrHints(cur);
         if (AD_CONTAINER_RE.test(hints) || cur.getAttribute('data-ad') === 'true' || cur.getAttribute('data-ad-playing') === 'true') {
@@ -331,20 +401,22 @@ function buildOverlayScanExpression(isMainFrame: boolean): string {
     };
 
     const findOwnerVideo = (el, r) => {
-      let bestIdx = -1;
-      let overlaps = false;
+      let best = { index: -1, overlapsVideo: false, insideContainer: false, score: -1 };
       for (let i = 0; i < videoMeta.length; i++) {
         const vm = videoMeta[i];
-        const ov = overlapsRect(r, vm.rect, 48);
-        const inside = vm.container ? vm.container.contains(el) : false;
-        if (ov) {
-          return { index: i, overlapsVideo: true, insideContainer: inside };
-        }
-        if (inside && bestIdx < 0) {
-          bestIdx = i;
+        const exactOv = overlapsRect(r, vm.rect, 0);
+        const nearOv = exactOv || overlapsRect(r, vm.rect, 48);
+        const inside = vm.container ? containsAcrossShadow(vm.container, el) : false;
+        if (!nearOv && !inside) continue;
+        const score =
+          (vm.visible ? 100 : 0) +
+          (exactOv ? 40 : nearOv ? 20 : 0) +
+          (inside ? 30 : 0);
+        if (score > best.score) {
+          best = { index: i, overlapsVideo: nearOv, insideContainer: inside, score };
         }
       }
-      return { index: bestIdx, overlapsVideo: overlaps, insideContainer: bestIdx >= 0 };
+      return { index: best.index, overlapsVideo: best.overlapsVideo, insideContainer: best.insideContainer };
     };
 
     const parseCountdown = (text) => {
@@ -370,7 +442,7 @@ function buildOverlayScanExpression(isMainFrame: boolean): string {
       return { current: cur, total: tot, remainingAfterCurrent: tot - cur };
     };
 
-    const parseRemainingSeconds = (text) => {
+    const parseRemainingSeconds = (text, clockOnly) => {
       const clock = AD_DURATION_CLOCK_RE.exec(text);
       if (clock) {
         const mins = Number.parseInt(clock[1], 10);
@@ -378,6 +450,7 @@ function buildOverlayScanExpression(isMainFrame: boolean): string {
         const total = mins * 60 + secs;
         if (Number.isFinite(total) && total >= 0 && total <= 3600) return total;
       }
+      if (clockOnly) return undefined;
       const secMatch = AD_DURATION_SEC_RE.exec(text);
       if (secMatch) {
         const secs = Number.parseInt(secMatch[1], 10);
@@ -397,7 +470,7 @@ function buildOverlayScanExpression(isMainFrame: boolean): string {
         continue;
       }
       // Never classify a player wrapper that wraps a <video> itself as a clickable overlay button.
-      if (videos.some((v) => rawEl.contains(v))) continue;
+      if (videos.some((v) => containsAcrossShadow(rawEl, v))) continue;
 
       const rawText = clip(rawEl.innerText || rawEl.textContent || '', 140);
       const aria = clip(rawEl.getAttribute('aria-label') || '', 120);
@@ -410,7 +483,7 @@ function buildOverlayScanExpression(isMainFrame: boolean): string {
         continue;
       }
 
-      const quickSignal =
+      const rawIsActionSignal =
         SKIP_AD_TEXT_RE.test(combinedText) ||
         SKIP_AD_HINT_RE.test(hints) ||
         SKIP_SHORT_RE.test(rawText) ||
@@ -425,16 +498,18 @@ function buildOverlayScanExpression(isMainFrame: boolean): string {
         AD_CLOSE_HINT_RE.test(hints) ||
         GENERIC_CLOSE_TEXT_RE.test(rawText) ||
         GENERIC_CLOSE_TEXT_RE.test(aria) ||
-        GENERIC_CLOSE_TEXT_RE.test(title) ||
+        GENERIC_CLOSE_TEXT_RE.test(title);
+      const rawIsInfoSignal =
         COUNTDOWN_RE.test(combinedText) ||
         COUNTDOWN_HINT_RE.test(hints) ||
         AD_POD_PREFIXED_RE.test(combinedText) ||
         AD_BADGE_TEXT_RE.test(rawText) ||
         AD_BADGE_HINT_RE.test(hints);
-      if (!quickSignal) continue;
+      if (!rawIsActionSignal && !rawIsInfoSignal) continue;
 
-      const el = promoteInteractive(rawEl, null);
-      if (matchedByEl.has(el) || videos.some((v) => el.contains(v))) continue;
+      // Do not promote passive badges/countdowns onto enclosing ad click-through links.
+      const el = rawIsActionSignal && !COUNTDOWN_RE.test(combinedText) ? promoteInteractive(rawEl, null) : rawEl;
+      if (matchedByEl.has(el) || videos.some((v) => containsAcrossShadow(el, v))) continue;
 
       const r = rectOf(el);
       const style = window.getComputedStyle(el);
@@ -458,34 +533,31 @@ function buildOverlayScanExpression(isMainFrame: boolean): string {
       let kind = null;
       let countdownSeconds = parseCountdown(elCombined);
       const hasCountdown = countdownSeconds !== undefined || COUNTDOWN_RE.test(elCombined) || COUNTDOWN_HINT_RE.test(elHints);
+      const inVideoOrAdContext = nearVideo || inAdAncestor || !IS_MAIN_FRAME;
 
       if (SKIP_INTRO_RE.test(elCombined) || SKIP_INTRO_HINT_RE.test(elHints)) {
-        if (nearVideo || !IS_MAIN_FRAME || !hasVideosInFrame) kind = 'skip_intro';
+        if (nearVideo || !IS_MAIN_FRAME) kind = 'skip_intro';
       } else if (SKIP_RECAP_RE.test(elCombined) || SKIP_RECAP_HINT_RE.test(elHints)) {
-        if (nearVideo || !IS_MAIN_FRAME || !hasVideosInFrame) kind = 'skip_recap';
+        if (nearVideo || !IS_MAIN_FRAME) kind = 'skip_recap';
       } else if (SKIP_CREDITS_RE.test(elCombined) || SKIP_CREDITS_HINT_RE.test(elHints)) {
-        if (nearVideo || !IS_MAIN_FRAME || !hasVideosInFrame) kind = 'skip_credits';
-      } else if (SKIP_AD_TEXT_RE.test(elCombined) || SKIP_AD_HINT_RE.test(elHints)) {
-        if (hasCountdown && !interactive) {
-          kind = 'ad_countdown';
-        } else {
-          kind = 'skip_ad';
-        }
-      } else if ((SKIP_SHORT_RE.test(elText) || SKIP_SHORT_RE.test(elAria)) && interactive && (nearVideo || inAdAncestor || !IS_MAIN_FRAME)) {
+        if (nearVideo || !IS_MAIN_FRAME) kind = 'skip_credits';
+      } else if (hasCountdown && inVideoOrAdContext) {
+        kind = 'ad_countdown';
+      } else if ((SKIP_AD_TEXT_RE.test(elCombined) || SKIP_AD_HINT_RE.test(elHints)) && inVideoOrAdContext) {
         kind = 'skip_ad';
-      } else if (AD_CLOSE_TEXT_RE.test(elCombined) || AD_CLOSE_HINT_RE.test(elHints)) {
-        if (nearVideo || inAdAncestor || !IS_MAIN_FRAME) kind = 'ad_close';
+      } else if ((SKIP_SHORT_RE.test(elText) || SKIP_SHORT_RE.test(elAria)) && interactive && inVideoOrAdContext) {
+        kind = 'skip_ad';
+      } else if ((AD_CLOSE_TEXT_RE.test(elCombined) || AD_CLOSE_HINT_RE.test(elHints)) && inVideoOrAdContext) {
+        kind = 'ad_close';
       } else if (
         (GENERIC_CLOSE_TEXT_RE.test(elText) || GENERIC_CLOSE_TEXT_RE.test(elAria) || GENERIC_CLOSE_TEXT_RE.test(elTitle)) &&
         interactive &&
         ((owner.overlapsVideo && (inAdAncestor || owner.insideContainer)) || (!hasVideosInFrame && !IS_MAIN_FRAME && inAdAncestor))
       ) {
         kind = 'ad_close';
-      } else if (hasCountdown && (nearVideo || inAdAncestor || !IS_MAIN_FRAME)) {
-        kind = 'ad_countdown';
       } else if (
         (AD_BADGE_TEXT_RE.test(elText) || AD_POD_PREFIXED_RE.test(elCombined) || AD_BADGE_HINT_RE.test(elHints)) &&
-        (nearVideo || inAdAncestor || !IS_MAIN_FRAME)
+        inVideoOrAdContext
       ) {
         kind = 'ad_badge';
       }
@@ -496,7 +568,9 @@ function buildOverlayScanExpression(isMainFrame: boolean): string {
       const adPod = isAdBadgeOrCountdown
         ? parseAdPod(elCombined, !(inAdAncestor || AD_BADGE_HINT_RE.test(elHints)))
         : undefined;
-      const remainingSeconds = isAdBadgeOrCountdown ? parseRemainingSeconds(elCombined) : undefined;
+      const remainingSeconds = isAdBadgeOrCountdown
+        ? parseRemainingSeconds(elCombined, kind === 'ad_countdown' && countdownSeconds !== undefined)
+        : undefined;
 
       const disabled =
         Boolean(el.disabled) ||
@@ -507,7 +581,7 @@ function buildOverlayScanExpression(isMainFrame: boolean): string {
         kind !== 'ad_countdown' &&
         kind !== 'ad_badge' &&
         !disabled &&
-        countdownSeconds === undefined;
+        !hasCountdown;
 
       const displayName = elAria || elTitle || elText || kind.replace(/_/g, ' ');
       const rolePrefix = interactive ? 'button' : 'overlay';
@@ -539,23 +613,23 @@ function buildOverlayScanExpression(isMainFrame: boolean): string {
         if (i === j) continue;
         const other = candidates[j];
         if (other.kind !== c.kind) continue;
-        if (other.el.contains(c.el)) {
+        if (containsAcrossShadow(other.el, c.el)) {
           // Prefer the outer interactive button over an inner text span, unless inner is interactive and outer is not.
           if (isInteractiveTag(other.el) || !isInteractiveTag(c.el)) {
             shadowed = true;
             break;
           }
         }
-        if (c.el.contains(other.el) && !isInteractiveTag(c.el) && isInteractiveTag(other.el)) {
+        if (containsAcrossShadow(c.el, other.el) && !isInteractiveTag(c.el) && isInteractiveTag(other.el)) {
           shadowed = true;
           break;
         }
       }
       if (!shadowed) deduped.push(c);
-      if (deduped.length >= MAX_OVERLAYS) break;
     }
 
-    // Sort: actionable controls first (skip_ad > ad_close > skip_intro/recap/credits > countdown > badge).
+    // Sort: actionable controls first (skip_ad > ad_close > skip_intro/recap/credits > countdown > badge),
+    // then cap to MAX_OVERLAYS so late-DOM skip buttons are never dropped by earlier badges.
     const PRIORITY = {
       skip_ad: 0,
       ad_close: 1,
@@ -569,6 +643,9 @@ function buildOverlayScanExpression(isMainFrame: boolean): string {
       if (a.actionable !== b.actionable) return a.actionable ? -1 : 1;
       return (PRIORITY[a.kind] ?? 9) - (PRIORITY[b.kind] ?? 9);
     });
+    if (deduped.length > MAX_OVERLAYS) {
+      deduped.length = MAX_OVERLAYS;
+    }
 
     store.lastOverlayVideos = videoMeta.map((vm) => vm.video);
     store.lastOverlayList = deduped.map((d) => d.el);
@@ -668,8 +745,17 @@ export async function inspectVideoOverlays(
   const tree = await cdp.send<{ frameTree?: FrameTreeNode }>('Page.getFrameTree', undefined, INSPECT_TIMEOUT_MS);
   const frames = collectFrames(tree?.frameTree);
   const refMap: Record<string, string> = {};
-  const allVideos: Array<{ target: VideoOverlayTarget; backendNodeId?: number }> = [];
-  const detachedOverlays: VideoOverlayControl[] = [];
+  const allVideos: Array<{
+    target: VideoOverlayTarget;
+    backendNodeId?: number;
+    contextId: number;
+    pendingOverlays: RawOverlayItem[];
+  }> = [];
+  const pendingDetached: Array<{
+    contextId: number;
+    frameTag: 'main' | 'iframe';
+    raw: RawOverlayItem;
+  }> = [];
 
   for (const frame of frames) {
     let contextId: number | undefined;
@@ -707,14 +793,12 @@ export async function inspectVideoOverlays(
     const rawOverlays = Array.isArray(scan.overlays) ? scan.overlays : [];
     const frameTag: 'main' | 'iframe' = frame.isMainFrame ? 'main' : 'iframe';
 
-    const localVideoTargets = new Map<number, VideoOverlayTarget>();
+    const localEntries = new Map<number, (typeof allVideos)[number]>();
     for (const rv of rawVideos) {
       const backendNodeId = await resolveListBackendNodeId(cdp, contextId, 'lastOverlayVideos', rv.frameVideoIndex);
-      const videoRef = registerOrReuseRef(refs, refMap, backendNodeId, rv.label);
       const globalIdx = allVideos.length;
       const target: VideoOverlayTarget = {
         videoIndex: globalIdx,
-        ...(videoRef ? { videoRef } : {}),
         label: rv.label,
         frame: frameTag,
         adDetected: Boolean(rv.adDetected),
@@ -723,18 +807,64 @@ export async function inspectVideoOverlays(
         adSignals: Array.isArray(rv.adSignals) ? rv.adSignals : [],
         overlays: [],
       };
-      localVideoTargets.set(rv.frameVideoIndex, target);
-      allVideos.push({ target, ...(backendNodeId !== undefined ? { backendNodeId } : {}) });
+      const entry = {
+        target,
+        ...(backendNodeId !== undefined ? { backendNodeId } : {}),
+        contextId,
+        pendingOverlays: [] as RawOverlayItem[],
+      };
+      localEntries.set(rv.frameVideoIndex, entry);
+      allVideos.push(entry);
     }
 
     for (const ro of rawOverlays) {
+      const ownerEntry = ro.frameVideoIndex >= 0 ? localEntries.get(ro.frameVideoIndex) : undefined;
+      if (ownerEntry) {
+        ownerEntry.pendingOverlays.push(ro);
+      } else {
+        pendingDetached.push({ contextId, frameTag, raw: ro });
+      }
+    }
+  }
+
+  let selectedEntries = allVideos;
+  if (targetBackendNodeId !== undefined) {
+    const match = allVideos.find((v) => v.backendNodeId === targetBackendNodeId);
+    if (!match) {
+      throw new BrowserAgentError('NOT_INTERACTABLE', `Ref ${opts.ref} is not an HTML5 video element on this page.`);
+    }
+    selectedEntries = [match];
+  } else if (opts.videoIndex !== undefined) {
+    if (opts.videoIndex < 0 || opts.videoIndex >= allVideos.length) {
+      throw new BrowserAgentError(
+        'NOT_INTERACTABLE',
+        allVideos.length === 0
+          ? 'No HTML5 video elements were found on this page.'
+          : `No video at index ${opts.videoIndex} (found ${allVideos.length}).`,
+      );
+    }
+    selectedEntries = [allVideos[opts.videoIndex]!];
+  }
+
+  const needsOverlayRef = (ro: RawOverlayItem): boolean =>
+    Boolean(ro.actionable) ||
+    ro.kind === 'skip_ad' ||
+    ro.kind === 'ad_close' ||
+    ro.kind === 'skip_intro' ||
+    ro.kind === 'skip_recap' ||
+    ro.kind === 'skip_credits';
+
+  const selectedVideos: VideoOverlayTarget[] = [];
+  for (const entry of selectedEntries) {
+    const videoRef = registerOrReuseRef(refs, refMap, entry.backendNodeId, entry.target.label);
+    if (videoRef) entry.target.videoRef = videoRef;
+    for (const ro of entry.pendingOverlays) {
       let overlayRef: string | undefined;
-      if (ro.actionable || ro.kind === 'skip_ad' || ro.kind === 'ad_close' || ro.kind === 'skip_intro' || ro.kind === 'skip_recap' || ro.kind === 'skip_credits') {
-        const backendNodeId = await resolveListBackendNodeId(cdp, contextId, 'lastOverlayList', ro.overlayListIndex);
+      if (needsOverlayRef(ro)) {
+        const backendNodeId = await resolveListBackendNodeId(cdp, entry.contextId, 'lastOverlayList', ro.overlayListIndex);
         overlayRef = registerOrReuseRef(refs, refMap, backendNodeId, ro.label);
       }
-      const ownerTarget = ro.frameVideoIndex >= 0 ? localVideoTargets.get(ro.frameVideoIndex) : undefined;
-      const item: VideoOverlayControl = {
+      entry.target.overlays.push({
         kind: ro.kind,
         actionable: Boolean(ro.actionable),
         ...(overlayRef ? { ref: overlayRef } : {}),
@@ -743,38 +873,38 @@ export async function inspectVideoOverlays(
         ...(ro.countdownSeconds !== undefined ? { countdownSeconds: ro.countdownSeconds } : {}),
         ...(ro.remainingSeconds !== undefined ? { remainingSeconds: ro.remainingSeconds } : {}),
         ...(ro.adPod ? { adPod: ro.adPod } : {}),
-        ...(ownerTarget ? { videoIndex: ownerTarget.videoIndex } : {}),
-        ...(ownerTarget?.videoRef ? { videoRef: ownerTarget.videoRef } : {}),
-        frame: frameTag,
+        videoIndex: entry.target.videoIndex,
+        ...(entry.target.videoRef ? { videoRef: entry.target.videoRef } : {}),
+        frame: entry.target.frame,
         rect: ro.rect,
         overlapsVideo: Boolean(ro.overlapsVideo),
         ...(ro.disabled ? { disabled: true } : {}),
-      };
-      if (ownerTarget) {
-        ownerTarget.overlays.push(item);
-      } else {
-        detachedOverlays.push(item);
-      }
+      });
     }
+    selectedVideos.push(entry.target);
   }
 
-  let selectedVideos = allVideos.map((v) => v.target);
-  if (targetBackendNodeId !== undefined) {
-    const match = allVideos.find((v) => v.backendNodeId === targetBackendNodeId);
-    if (!match) {
-      throw new BrowserAgentError('NOT_INTERACTABLE', `Ref ${opts.ref} is not an HTML5 video element on this page.`);
+  const detachedOverlays: VideoOverlayControl[] = [];
+  for (const { contextId, frameTag, raw: ro } of pendingDetached) {
+    let overlayRef: string | undefined;
+    if (needsOverlayRef(ro)) {
+      const backendNodeId = await resolveListBackendNodeId(cdp, contextId, 'lastOverlayList', ro.overlayListIndex);
+      overlayRef = registerOrReuseRef(refs, refMap, backendNodeId, ro.label);
     }
-    selectedVideos = [match.target];
-  } else if (opts.videoIndex !== undefined) {
-    if (opts.videoIndex < 0 || opts.videoIndex >= selectedVideos.length) {
-      throw new BrowserAgentError(
-        'NOT_INTERACTABLE',
-        selectedVideos.length === 0
-          ? 'No HTML5 video elements were found on this page.'
-          : `No video at index ${opts.videoIndex} (found ${selectedVideos.length}).`,
-      );
-    }
-    selectedVideos = [selectedVideos[opts.videoIndex]!];
+    detachedOverlays.push({
+      kind: ro.kind,
+      actionable: Boolean(ro.actionable),
+      ...(overlayRef ? { ref: overlayRef } : {}),
+      label: ro.label,
+      text: ro.text,
+      ...(ro.countdownSeconds !== undefined ? { countdownSeconds: ro.countdownSeconds } : {}),
+      ...(ro.remainingSeconds !== undefined ? { remainingSeconds: ro.remainingSeconds } : {}),
+      ...(ro.adPod ? { adPod: ro.adPod } : {}),
+      frame: frameTag,
+      rect: ro.rect,
+      overlapsVideo: Boolean(ro.overlapsVideo),
+      ...(ro.disabled ? { disabled: true } : {}),
+    });
   }
 
   const adKinds = new Set<VideoOverlayKind>(['skip_ad', 'ad_close', 'ad_countdown', 'ad_badge']);

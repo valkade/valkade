@@ -88,6 +88,7 @@ const MEDIA_ROLES = new Set([
 const FLATTENED_ROLES = new Set(['generic', 'none', 'presentation', 'InlineTextBox', 'LineBreak', 'RootWebArea', 'WebArea', 'Section', 'paragraph', 'group', 'div']);
 const SHOWN_STATES = ['checked', 'selected', 'expanded', 'pressed', 'disabled', 'required', 'focused', 'readonly', 'invalid'];
 const MAX_NAME = 200;
+const MAX_LABEL = 240;
 const MIN_SUPPLEMENTAL_MEDIA_PX = 24;
 const MIN_SUPPLEMENTAL_SVG_PX = 48;
 const MAX_SUPPLEMENTAL_MEDIA = 60;
@@ -99,12 +100,36 @@ function str(value: AXValue | undefined): string {
 }
 
 function clip(text: string): string {
-  const oneLine = text.replace(/\s+/g, ' ').trim();
+  const oneLine = text.replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ').replace(/\s+/g, ' ').trim();
   return oneLine.length > MAX_NAME ? `${oneLine.slice(0, MAX_NAME - 1)}…` : oneLine;
 }
 
 function quote(text: string): string {
   return JSON.stringify(clip(text));
+}
+
+/**
+ * Format a ref label (`role "name"` or `role`) guaranteed to stay within `MAX_LABEL` characters
+ * so Electron's `RefTable` and Python's 240-char `_clean()` cache always agree verbatim.
+ */
+function formatRefLabel(role: string, name: string): { label: string; quotedName: string } {
+  const cleaned = clip(name);
+  if (!cleaned) return { label: role, quotedName: '' };
+  let quoted = JSON.stringify(cleaned);
+  let label = `${role} ${quoted}`;
+  if (label.length <= MAX_LABEL) return { label, quotedName: quoted };
+  const budget = Math.max(8, MAX_LABEL - role.length - 1);
+  let end = cleaned.length;
+  while (end > 1) {
+    end = Math.max(1, end - Math.max(1, Math.ceil((quoted.length - budget) / 2)));
+    quoted = JSON.stringify(`${cleaned.slice(0, end)}…`);
+    if (quoted.length <= budget) break;
+  }
+  label = `${role} ${quoted}`;
+  if (label.length > MAX_LABEL) {
+    label = label.slice(0, MAX_LABEL);
+  }
+  return { label, quotedName: quoted };
 }
 
 function prop(node: AXNode, name: string): unknown {
@@ -181,6 +206,37 @@ export function extractMediaElementHints(snapshot: DomSnapshotPayload | null | u
       return false;
     };
 
+    const layoutIndexByNode = new Map<number, number>();
+    for (let li = 0; li < layoutNodes.length; li++) {
+      const ni = layoutNodes[li];
+      if (typeof ni === 'number' && !layoutIndexByNode.has(ni)) {
+        layoutIndexByNode.set(ni, li);
+      }
+    }
+
+    const hasZeroOpacityAncestor = (nodeIdx: number): boolean => {
+      if (!Array.isArray(parentIndices) || !Array.isArray(layoutStyles)) return false;
+      let cur = parentIndices[nodeIdx];
+      let hops = 0;
+      while (typeof cur === 'number' && cur >= 0 && cur < nodeNames.length && hops++ < 64) {
+        const pli = layoutIndexByNode.get(cur);
+        if (pli !== undefined) {
+          const pStyles = layoutStyles[pli];
+          if (Array.isArray(pStyles) && pStyles[1] !== undefined) {
+            const opStr = strings[pStyles[1]!] ?? '';
+            if (opStr !== '') {
+              const opacity = Number(opStr);
+              if (Number.isFinite(opacity) && opacity <= 0) return true;
+            }
+          }
+        }
+        const next = parentIndices[cur];
+        if (next === cur) break;
+        cur = next;
+      }
+      return false;
+    };
+
     for (let li = 0; li < layoutNodes.length; li++) {
       const ni = layoutNodes[li]!;
       const tag = strings[nodeNames[ni]!] ?? '';
@@ -200,12 +256,16 @@ export function extractMediaElementHints(snapshot: DomSnapshotPayload | null | u
           if (Number.isFinite(opacity) && opacity <= 0) continue;
         }
       }
+      if (hasZeroOpacityAncestor(ni)) continue;
 
       const bounds = layoutBounds[li];
       if (!Array.isArray(bounds) || bounds.length < 4) continue;
+      const rawX = bounds[0]!;
+      const rawY = bounds[1]!;
       const rawW = bounds[2]!;
       const rawH = bounds[3]!;
-      if (!Number.isFinite(rawW) || !Number.isFinite(rawH)) continue;
+      if (!Number.isFinite(rawX) || !Number.isFinite(rawY) || !Number.isFinite(rawW) || !Number.isFinite(rawH)) continue;
+      if (rawX + rawW <= 0 || rawY + rawH <= 0) continue;
       const width = Math.round(rawW / dpr);
       const height = Math.round(rawH / dpr);
       if (width < 1 || height < 1) continue;
@@ -277,17 +337,15 @@ export function buildAxSnapshot(nodes: readonly AXNode[], refs: RefTable, opts: 
       const isMedia = MEDIA_ROLES.has(role);
       const hint = isMedia && typeof node.backendDOMNodeId === 'number' ? hintsByNode.get(node.backendDOMNodeId) : undefined;
       const effectiveName = name.trim() || (hint?.name ?? '');
+      const formatted = formatRefLabel(role, effectiveName);
       const parts = [role];
-      if (effectiveName) parts.push(quote(effectiveName));
+      if (formatted.quotedName) parts.push(formatted.quotedName);
       const focusable = prop(node, 'focusable') === true;
       const interactive = (INTERACTIVE_ROLES.has(role) || focusable) && prop(node, 'disabled') !== true;
-      if ((interactive || isMedia) && typeof node.backendDOMNodeId === 'number') {
-        const label = effectiveName ? `${role} ${quote(effectiveName)}` : role;
-        const ref = refs.refFor(node.backendDOMNodeId, label);
-        parts.push(`[ref=${ref}]`);
-        refLabels[ref] = label;
-        refCount++;
-        emittedNodes.add(node.backendDOMNodeId);
+      const needsRef = (interactive || isMedia) && typeof node.backendDOMNodeId === 'number';
+      const pendingRef = needsRef ? refs.peekRefFor(node.backendDOMNodeId!) : undefined;
+      if (pendingRef) {
+        parts.push(`[ref=${pendingRef}]`);
       }
       if (hint) {
         parts.push(`[${hint.width}x${hint.height}]`);
@@ -308,6 +366,12 @@ export function buildAxSnapshot(nodes: readonly AXNode[], refs: RefTable, opts: 
         if (typeof url === 'string' && url && !url.startsWith('javascript:')) parts.push(`[url=${clip(url)}]`);
       }
       if (!emit(depth, parts.join(' '))) return false;
+      if (needsRef) {
+        const ref = refs.refFor(node.backendDOMNodeId!, formatted.label);
+        refLabels[ref] = formatted.label;
+        refCount++;
+        emittedNodes.add(node.backendDOMNodeId!);
+      }
       childDepth = depth + 1;
     }
     for (const childId of node.childIds ?? []) {
@@ -327,11 +391,12 @@ export function buildAxSnapshot(nodes: readonly AXNode[], refs: RefTable, opts: 
       if (emittedNodes.has(hint.backendNodeId)) continue;
       const minSize = hint.kind === 'svg' ? MIN_SUPPLEMENTAL_SVG_PX : MIN_SUPPLEMENTAL_MEDIA_PX;
       if (hint.width < minSize || hint.height < minSize) continue;
-      const label = hint.name ? `${hint.kind} ${quote(hint.name)}` : hint.kind;
-      const ref = refs.refFor(hint.backendNodeId, label);
+      const formatted = formatRefLabel(hint.kind, hint.name);
+      const pendingRef = refs.peekRefFor(hint.backendNodeId);
       visited++;
-      if (!emit(0, `${label} [ref=${ref}] [${hint.width}x${hint.height}]`)) break;
-      refLabels[ref] = label;
+      if (!emit(0, `${formatted.label} [ref=${pendingRef}] [${hint.width}x${hint.height}]`)) break;
+      const ref = refs.refFor(hint.backendNodeId, formatted.label);
+      refLabels[ref] = formatted.label;
       refCount++;
       emittedNodes.add(hint.backendNodeId);
       added++;

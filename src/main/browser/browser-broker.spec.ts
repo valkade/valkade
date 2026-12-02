@@ -86,6 +86,8 @@ describe('browser broker', () => {
     expect((await call('key', { session_id: 's', key: 'v', modifiers: ['ctrl'] })).status).toBe(403);
     expect((await call('history', { session_id: 's', action: 'close' })).status).toBe(400);
     expect((await call('wait', { session_id: 's', timeout_ms: 99_999 })).status).toBe(400);
+    expect((await call('snapshot', { session_id: 's', max_chars: -10 })).status).toBe(400);
+    expect((await call('snapshot', { session_id: 's', max_chars: 50 })).status).toBe(400);
     expect((await call('screenshot', { session_id: 's', full_page: 'yes' })).status).toBe(400);
     expect((await call('screenshot', { session_id: 's', ref: 'bad' })).status).toBe(400);
     expect((await call('screenshot', { session_id: 's', ref: 'e4', full_page: true })).status).toBe(400);

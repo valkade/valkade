@@ -367,7 +367,7 @@
                       <button
                         type='button'
                         class='deps-btn'
-                        [class.deps-btn--primary]='!!variantHint(dep) || !!channelHint(dep) || !!updateHint(dep)'
+                        [class.deps-btn--primary]="dep.state === 'installed' && (!!variantHint(dep) || !!channelHint(dep) || !!updateHint(dep))"
                         [disabled]='isBusy(dep.id)'
                         (click)='reinstall(dep)'
                       >

@@ -110,6 +110,25 @@ describe('the quant files of a repo', () => {
       ['Gemma-4-31B-IT-NVFP4-LOW.gguf', ''],
     ]);
   });
+
+  it('use the rightmost quant token when base precision appears in the prefix, and rank bare Q* / Q5_K_L properly', async () => {
+    const files = await listFiles([
+      'DeepSeek-V3-FP8-Q4_K_M.gguf',
+      'DeepSeek-V3-FP8-NVFP4.gguf',
+      'Model-Q5_K_S.gguf',
+      'Model-Q5_K_L.gguf',
+      'Model-Q8.gguf',
+      'Model-IQ4_XS.gguf',
+    ]);
+    expect(files.map((f) => [f.fileName, f.quant])).toEqual([
+      ['Model-Q8.gguf', 'Q8'],
+      ['Model-Q5_K_L.gguf', 'Q5_K_L'],
+      ['Model-Q5_K_S.gguf', 'Q5_K_S'],
+      ['DeepSeek-V3-FP8-NVFP4.gguf', 'NVFP4'],
+      ['DeepSeek-V3-FP8-Q4_K_M.gguf', 'Q4_K_M'],
+      ['Model-IQ4_XS.gguf', 'IQ4_XS'],
+    ]);
+  });
 });
 
 describe('searching Hugging Face models', () => {

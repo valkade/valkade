@@ -254,4 +254,38 @@ describe('video-hook', () => {
     });
     expect(released).toEqual(['vid-1', 'ctrl-0', 'ctrl-1']);
   });
+
+  it('validates numeric control inputs and honors AbortSignal before mutating Runtime.evaluate', async () => {
+    const refs = new RefTable();
+    const ac = new AbortController();
+    const { cdp, sendCommand } = makeFakeCdp((method, params) => {
+      if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main' } } };
+      if (method === 'Page.createIsolatedWorld') return { executionContextId: 10 };
+      if (method === 'Runtime.evaluate') {
+        if (params?.['userGesture']) {
+          throw new Error('should not execute mutating Runtime.evaluate after abort');
+        }
+        if (params?.['returnByValue'] === true) {
+          // Abort mid-enumeration to verify controlVideo stops before dispatching userGesture eval.
+          ac.abort();
+          return { result: { value: [sampleRaw()] } };
+        }
+        return { result: { objectId: 'vid-1' } };
+      }
+      if (method === 'DOM.describeNode') return { node: { backendNodeId: 101 } };
+      if (method === 'Runtime.releaseObject') return {};
+      throw new Error(`Unexpected ${method}`);
+    });
+
+    await expect(controlVideo(cdp, refs, { action: 'set_rate', rate: Number.NaN })).rejects.toMatchObject({
+      code: 'NOT_INTERACTABLE',
+    });
+    await expect(controlVideo(cdp, refs, { action: 'set_volume', volume: 2 })).rejects.toMatchObject({
+      code: 'NOT_INTERACTABLE',
+    });
+    await expect(controlVideo(cdp, refs, { action: 'play', signal: ac.signal })).rejects.toMatchObject({
+      code: 'USER_TOOK_OVER',
+    });
+    expect(sendCommand.mock.calls.some(([, p]) => (p as Record<string, unknown> | undefined)?.['userGesture'])).toBe(false);
+  });
 });

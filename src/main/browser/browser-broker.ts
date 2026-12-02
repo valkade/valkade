@@ -236,8 +236,15 @@ async function run(op: BrowserBrokerOp, sessionId: string, body: Record<string, 
     case 'tabs':
       return { tabs: agent.listTabs(sessionId) };
     case 'snapshot': {
-      const maxChars = typeof body['max_chars'] === 'number' && Number.isInteger(body['max_chars']) ? (body['max_chars'] as number) : undefined;
-      const snap = await agent.snapshot(sessionId, { ...tab, ...(maxChars ? { maxChars } : {}) });
+      const rawMax = body['max_chars'];
+      let maxChars: number | undefined;
+      if (rawMax !== undefined && rawMax !== null) {
+        if (typeof rawMax !== 'number' || !Number.isInteger(rawMax) || rawMax < 100 || rawMax > 30_000) {
+          throw new BadRequest('max_chars must be an integer between 100 and 30000.');
+        }
+        maxChars = rawMax;
+      }
+      const snap = await agent.snapshot(sessionId, { ...tab, ...(maxChars !== undefined ? { maxChars } : {}) });
       return {
         tab_id: snap.tabId, url: snap.url, title: snap.title, text: snap.text, refs: snap.refs,
         ref_count: snap.refCount, truncated: snap.truncated, generation: snap.generation,

@@ -20,6 +20,7 @@ import {
   parseManagedLlamaGpuOffload,
   preferredLlamaFlagName,
   removeLlamaEntry,
+  scanLlamaCommandTokens,
   setLlamaEntryValue,
   shortCudaGpuName,
   syncManagedVisionProjectorInChatCommand,
@@ -432,8 +433,15 @@ export class LlamaRunCommandComponent {
   constructor() {
     void this.loadCatalog();
     void this.electron.llamaServerTotalRam().then((bytes) => this.totalRamBytes.set(bytes));
+    let prevModelId: string | undefined;
+    let hasSeenModel = false;
     effect(() => {
       const id = this.s.selectedModel()?.id;
+      if (hasSeenModel && id !== prevModelId) {
+        this.cancelDraft();
+      }
+      hasSeenModel = true;
+      prevModelId = id;
       void this.refreshLaunched(id);
     });
     effect(() => {
@@ -464,6 +472,7 @@ export class LlamaRunCommandComponent {
       unregisterBeforePersist?.();
       clearInterval(timer);
       this.commitRawEdit();
+      this.commitDraft();
     });
   }
 
@@ -697,6 +706,17 @@ export class LlamaRunCommandComponent {
 
   /** ``--x=y`` to the ``--x y`` form llama-server accepts. */
   protected fixInline(entry: LlamaCommandEntry): void {
+    const val = (entry.value ?? '').trim();
+    if (MMPROJ_FLAGS.has(entry.name) && val) {
+      this.save(
+        syncManagedVisionProjectorInChatCommand(
+          this.command(),
+          { noMmproj: false, mmprojPath: val },
+          this.platform,
+        ),
+      );
+      return;
+    }
     this.save(setLlamaEntryValue(this.command(), entry, entry.value ?? '', this.platform));
   }
 
@@ -777,9 +797,9 @@ export class LlamaRunCommandComponent {
     const top = this.suggestions()[0];
     const typed = this.flagQuery().trim();
     if (typed.startsWith('-') && /\s/.test(typed)) {
-      const mmMatch = /^(?:--mmproj|-mm)\s+(.+)$/.exec(typed);
-      if (mmMatch) {
-        const rawVal = mmMatch[1]!.trim().replace(/^(['"])(.*)\1$/, '$2');
+      const tokens = scanLlamaCommandTokens(typed);
+      if (tokens.length === 2 && MMPROJ_FLAGS.has(tokens[0]!.text)) {
+        const rawVal = tokens[1]!.text.trim();
         if (rawVal) {
           this.save(
             syncManagedVisionProjectorInChatCommand(
@@ -788,9 +808,9 @@ export class LlamaRunCommandComponent {
               this.platform,
             ),
           );
-          this.flagQuery.set('');
-          return;
         }
+        this.flagQuery.set('');
+        return;
       }
       this.save(`${this.command().trim()} ${typed}`);
       this.flagQuery.set('');

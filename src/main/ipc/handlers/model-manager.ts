@@ -1020,14 +1020,15 @@ export function registerModelManagerIpc(): void {
  * IQ2_XXS, TQ1_0, BF16, F16, F32.
  */
 function parseGgufQuant(basename: string): string {
-  const m =
-    /(?:^|[-_.\s/])((?:NV|MX)FP4(?:_(?:MOE|K|S|M|L|XL)){0,2}|(?:FP8|F8)(?:_E[45]M[23])?|(?:IQ|TQ|Q)\d+(?:_(?:K|NL|0|1|S|M|L|XL|XS|XXS)){1,2}|BF16|F16|F32|Q[2-8])(?=$|[-_.\s/])/i.exec(
-      basename,
-    );
-  if (!m) {
-    return '';
+  const re =
+    /(?:^|[-_.\s/])((?:NV|MX)FP4(?:_(?:MOE|K|S|M|L|XL)){0,2}|(?:FP8|F8)(?:_E[45]M[23])?|(?:IQ|TQ|Q)\d+(?:_(?:K|NL|0|1|S|M|L|XL|XS|XXS)){1,2}|BF16|F16|F32|Q[2-8])(?=$|[-_.\s/])/gi;
+  let last = '';
+  for (const m of basename.matchAll(re)) {
+    if (m[1]) {
+      last = m[1].toUpperCase();
+    }
   }
-  return m[1].toUpperCase();
+  return last;
 }
 
 /**
@@ -1043,21 +1044,22 @@ function quantRank(quant: string): number {
   if (q === 'BF16') return 1;
   if (q === 'F16') return 2;
   if (q.startsWith('FP8') || q.startsWith('F8')) return 8;
-  if (q === 'Q8_0' || q.startsWith('Q8_')) return 10;
-  if (q === 'Q6_K' || q.startsWith('Q6_')) return 11;
-  if (q === 'Q5_K_M') return 12;
-  if (q === 'Q5_K_S') return 13;
-  if (q === 'Q5_0' || q === 'Q5_1' || q.startsWith('Q5_')) return 14;
-  if (q.startsWith('NVFP4')) return 15;
-  if (q.startsWith('MXFP4')) return 16;
-  if (q === 'Q4_K_XL' || q === 'Q4_K_L') return 17;
-  if (q === 'Q4_K_M') return 18;
-  if (q === 'Q4_K_S') return 19;
-  if (q === 'Q4_0' || q === 'Q4_1' || q.startsWith('Q4_')) return 20;
-  if (q === 'Q3_K_L') return 21;
-  if (q === 'Q3_K_M') return 22;
-  if (q === 'Q3_K_S' || q.startsWith('Q3_')) return 23;
-  if (q === 'Q2_K' || q.startsWith('Q2_')) return 24;
+  if (q === 'Q8' || q === 'Q8_0' || q.startsWith('Q8_')) return 10;
+  if (q === 'Q6' || q === 'Q6_K' || q.startsWith('Q6_')) return 11;
+  if (q === 'Q5_K_XL' || q === 'Q5_K_L') return 12;
+  if (q === 'Q5_K_M') return 13;
+  if (q === 'Q5_K_S') return 14;
+  if (q === 'Q5' || q === 'Q5_0' || q === 'Q5_1' || q.startsWith('Q5_')) return 15;
+  if (q.startsWith('NVFP4')) return 16;
+  if (q.startsWith('MXFP4')) return 17;
+  if (q === 'Q4_K_XL' || q === 'Q4_K_L') return 18;
+  if (q === 'Q4_K_M') return 19;
+  if (q === 'Q4_K_S') return 20;
+  if (q === 'Q4' || q === 'Q4_0' || q === 'Q4_1' || q.startsWith('Q4_')) return 21;
+  if (q === 'Q3_K_L') return 22;
+  if (q === 'Q3_K_M') return 23;
+  if (q === 'Q3' || q === 'Q3_K_S' || q.startsWith('Q3_')) return 24;
+  if (q === 'Q2' || q === 'Q2_K' || q.startsWith('Q2_')) return 25;
   if (q.startsWith('IQ')) return 30;
   if (q.startsWith('TQ')) return 35;
   return 100;

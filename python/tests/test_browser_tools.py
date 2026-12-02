@@ -818,3 +818,44 @@ async def test_video_overlays_read_only_fencing_ref_merge_and_click_handoff(brow
     assert 'Tool error' in await bt.browser_video_overlays_tool.ainvoke({'ref': 'e9', 'video_index': 0})
     assert 'Tool error' in await bt.browser_video_overlays_tool.ainvoke({'video_index': -1})
     assert len(browser_env.requests) == before
+
+
+@pytest.mark.asyncio
+async def test_video_control_handles_int_captions_track_unicode_digits_and_timestamp_rollover(browser_env):
+    assert bt._format_timestamp(59.96) == '1:00.0'
+    assert bt._format_timestamp(3599.96) == '1:00:00.0'
+
+    browser_env.responses.append({'tab_id': _TAB, 'url': 'https://example.com/v', 'title': 'V', 'text': '', 'refs': {}})
+    await bt.browser_snapshot_tool.ainvoke({})
+
+    browser_env.responses.append(
+        {
+            'tab_id': _TAB,
+            'url': 'https://example.com/v',
+            'title': 'V',
+            'action': 'captions',
+            'video': {'index': 0, 'paused': False, 'currentTime': 1.0, 'duration': 60.0},
+            'refs': {},
+        }
+    )
+    out = await bt.browser_video_control_tool.ainvoke(
+        {'action': 'captions', 'captions_mode': 'showing', 'captions_track': 0}
+    )
+    assert 'Tool error' not in out
+    assert browser_env.requests[-1].body['captions_track'] == 0
+
+    browser_env.responses.append(
+        {
+            'tab_id': _TAB,
+            'url': 'https://example.com/v',
+            'title': 'V',
+            'action': 'captions',
+            'video': {'index': 0, 'paused': False, 'currentTime': 1.0, 'duration': 60.0},
+            'refs': {},
+        }
+    )
+    out2 = await bt.browser_video_control_tool.ainvoke(
+        {'action': 'captions', 'captions_mode': 'showing', 'captions_track': '²'}
+    )
+    assert 'Tool error' not in out2
+    assert browser_env.requests[-1].body['captions_track'] == '²'

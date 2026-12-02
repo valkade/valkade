@@ -817,3 +817,38 @@ def test_install_invalid_channel_raises(
     monkeypatch.setattr(ls, 'llama_server_binary', lambda: tmp_path / 'llama-server')
     with pytest.raises(RuntimeError, match='Unsupported llama-server channel'):
         ls.install(variant='cpu', channel='beta')
+
+
+def test_fetch_latest_nightly_tag_prefers_highest_build_number(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import io
+    import json
+
+    releases = [
+        {
+            'tag_name': 'b12900',
+            'draft': False,
+            'prerelease': True,
+            'assets': [{'name': 'llama-b12900-bin-win-cpu-x64.zip'}],
+        },
+        {
+            'tag_name': 'b12950',
+            'draft': False,
+            'prerelease': True,
+            'assets': [{'name': 'llama-b12950-bin-win-cpu-x64.zip'}],
+        },
+    ]
+
+    class _FakeResp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(ls.sys, 'platform', 'win32')
+    monkeypatch.setattr(ls.platform, 'machine', lambda: 'AMD64')
+    monkeypatch.setattr(ls, 'urlopen', lambda req, timeout=20: _FakeResp(json.dumps(releases).encode('utf-8')))
+
+    assert ls._fetch_latest_nightly_tag('cpu') == 'b12950'

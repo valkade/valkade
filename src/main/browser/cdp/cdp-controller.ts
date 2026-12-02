@@ -23,7 +23,7 @@ import {
   type DomSnapshotPayload,
 } from './ax-snapshot';
 import type { CdpSession } from './cdp-session';
-import type { RefTable } from './element-refs';
+import { RefTable } from './element-refs';
 import {
   controlVideo,
   inspectVideos,
@@ -184,7 +184,7 @@ export class CdpController {
     return { ...snap, generation: this.host.refs.generation };
   }
 
-  async screenshot(opts: { fullPage?: boolean; ref?: string; expectLabel?: string } = {}): Promise<ScreenshotResult> {
+  async screenshot(opts: { fullPage?: boolean; ref?: string; expectLabel?: string; allowScroll?: boolean } = {}): Promise<ScreenshotResult> {
     const ref = opts.ref?.trim() || undefined;
     const fullPage = !ref && opts.fullPage === true;
     const backendNodeId = ref ? this.resolve(ref, opts.expectLabel) : undefined;
@@ -193,7 +193,7 @@ export class CdpController {
       const params: Record<string, unknown> = { format: 'png', fromSurface: true };
       let viewportRect: BrowserCaptureRect | undefined;
       if (backendNodeId !== undefined) {
-        const target = await this.elementClipFor(backendNodeId);
+        const target = await this.elementClipFor(backendNodeId, opts.allowScroll !== false);
         params['captureBeyondViewport'] = true;
         params['clip'] = target.clip;
         viewportRect = target.viewportRect;
@@ -437,7 +437,10 @@ export class CdpController {
       if (!wantText) {
         return true;
       }
-      const snap = await this.snapshot();
+      // Poll AX text with a scratch RefTable (and no DOMSnapshot) so waiting never mutates
+      // live RefTable labels or pays full DOM snapshot cost on every 200ms poll.
+      const { nodes } = await this.host.cdp.send<{ nodes: AXNode[] }>('Accessibility.getFullAXTree');
+      const snap = buildAxSnapshot(nodes, new RefTable(), DEFAULT_AX_SNAPSHOT_OPTIONS);
       return snap.text.toLowerCase().includes(wantText);
     };
 
@@ -486,6 +489,7 @@ export class CdpController {
     const result = await controlVideo(this.host.cdp, this.host.refs, {
       ...opts,
       ...(ref ? { ref } : {}),
+      signal: lease.signal,
     });
     this.assertLive(lease);
     return result;
@@ -593,51 +597,68 @@ export class CdpController {
     return node;
   }
 
-  /** Document-space CSS clip rect for an element, scrolled into view so lazy images paint. */
-  private async elementClipFor(backendNodeId: number): Promise<{
+  /** Document-space CSS clip rect for an element, optionally scrolled into view so lazy images paint. */
+  private async elementClipFor(
+    backendNodeId: number,
+    allowScroll = true,
+  ): Promise<{
     clip: { x: number; y: number; width: number; height: number; scale: number };
     viewportRect?: BrowserCaptureRect;
   }> {
-    await this.host.cdp.send('DOM.scrollIntoViewIfNeeded', { backendNodeId }).catch(() => undefined);
-    let quads: number[][] = [];
-    try {
-      const res = await this.host.cdp.send<{ quads?: number[][] }>('DOM.getContentQuads', { backendNodeId });
-      if (Array.isArray(res?.quads)) quads = res.quads;
-    } catch {
-      // Fall back to box model below.
-    }
-    if (!quads.some((q) => Array.isArray(q) && q.length >= 8)) {
+    const boxFromQuads = (quads: number[][]): { minX: number; minY: number; maxX: number; maxY: number } | null => {
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const quad of quads) {
+        if (!Array.isArray(quad) || quad.length < 8) continue;
+        for (let i = 0; i < 8; i += 2) {
+          const qx = quad[i]!;
+          const qy = quad[i + 1]!;
+          if (!Number.isFinite(qx) || !Number.isFinite(qy)) continue;
+          if (qx < minX) minX = qx;
+          if (qx > maxX) maxX = qx;
+          if (qy < minY) minY = qy;
+          if (qy > maxY) maxY = qy;
+        }
+      }
+      if (!Number.isFinite(minX) || !Number.isFinite(minY) || maxX - minX < 1 || maxY - minY < 1) {
+        return null;
+      }
+      return { minX, minY, maxX, maxY };
+    };
+
+    const readElementBox = async (): Promise<{ minX: number; minY: number; maxX: number; maxY: number } | null> => {
+      try {
+        const res = await this.host.cdp.send<{ quads?: number[][] }>('DOM.getContentQuads', { backendNodeId });
+        if (Array.isArray(res?.quads)) {
+          const box = boxFromQuads(res.quads);
+          if (box) return box;
+        }
+      } catch {
+        // Fall back to box model below.
+      }
       try {
         const res = await this.host.cdp.send<{ model?: { content?: number[]; border?: number[] } }>('DOM.getBoxModel', { backendNodeId });
-        const fallback = res?.model?.content?.length && res.model.content.length >= 8
-          ? res.model.content
-          : res?.model?.border;
-        if (Array.isArray(fallback) && fallback.length >= 8) {
-          quads = [fallback];
-        }
+        const contentBox = Array.isArray(res?.model?.content) ? boxFromQuads([res.model.content]) : null;
+        if (contentBox) return contentBox;
+        const borderBox = Array.isArray(res?.model?.border) ? boxFromQuads([res.model.border]) : null;
+        if (borderBox) return borderBox;
       } catch {
         // Handled as NOT_INTERACTABLE below.
       }
+      return null;
+    };
+
+    const vp = this.host.viewportCss();
+    if (allowScroll) {
+      await this.host.cdp.send('DOM.scrollIntoViewIfNeeded', { backendNodeId }).catch(() => undefined);
     }
-    let minX = Infinity;
-    let minY = Infinity;
-    let maxX = -Infinity;
-    let maxY = -Infinity;
-    for (const quad of quads) {
-      if (!Array.isArray(quad) || quad.length < 8) continue;
-      for (let i = 0; i < 8; i += 2) {
-        const qx = quad[i]!;
-        const qy = quad[i + 1]!;
-        if (!Number.isFinite(qx) || !Number.isFinite(qy)) continue;
-        if (qx < minX) minX = qx;
-        if (qx > maxX) maxX = qx;
-        if (qy < minY) minY = qy;
-        if (qy > maxY) maxY = qy;
-      }
-    }
-    if (!Number.isFinite(minX) || !Number.isFinite(minY) || maxX - minX < 1 || maxY - minY < 1) {
+    const box = await readElementBox();
+    if (!box) {
       throw new BrowserAgentError('NOT_INTERACTABLE', 'That element has no visible box to screenshot; take a new snapshot.');
     }
+    const { minX, minY, maxX, maxY } = box;
     let pageX = 0;
     let pageY = 0;
     try {
@@ -645,9 +666,9 @@ export class CdpController {
         cssLayoutViewport?: { pageX?: number; pageY?: number };
         cssVisualViewport?: { pageX?: number; pageY?: number };
       }>('Page.getLayoutMetrics');
-      const vp = metrics?.cssLayoutViewport ?? metrics?.cssVisualViewport;
-      if (vp?.pageX && Number.isFinite(vp.pageX)) pageX = vp.pageX;
-      if (vp?.pageY && Number.isFinite(vp.pageY)) pageY = vp.pageY;
+      const layoutVp = metrics?.cssVisualViewport ?? metrics?.cssLayoutViewport;
+      if (layoutVp?.pageX && Number.isFinite(layoutVp.pageX)) pageX = layoutVp.pageX;
+      if (layoutVp?.pageY && Number.isFinite(layoutVp.pageY)) pageY = layoutVp.pageY;
     } catch {
       // Fall back to (0, 0) if layout metrics are unavailable.
     }
@@ -663,7 +684,6 @@ export class CdpController {
     const dpr = Number.isFinite(this.host.scaleFactor) && this.host.scaleFactor > 0 ? this.host.scaleFactor : 1;
     const maxOutEdge = Math.max(width * dpr, height * dpr);
     const scale = maxOutEdge > SCREENSHOT_MAX_FULL_PAGE_HEIGHT ? SCREENSHOT_MAX_FULL_PAGE_HEIGHT / maxOutEdge : 1;
-    const vp = this.host.viewportCss();
     const vx1 = Math.max(0, minX);
     const vy1 = Math.max(0, minY);
     const vx2 = vp.width > 0 ? Math.min(vp.width, maxX) : maxX;

@@ -1019,6 +1019,7 @@ function summarizeToolInput(toolName: string, input: unknown, workspaceRoot: str
       parts.push(rec['captions_mode'].trim());
     }
     if (typeof rec['ref'] === 'string' && rec['ref'].trim()) parts.push(`(${rec['ref'].trim()})`);
+    else if (typeof rec['video_index'] === 'number') parts.push(`(#${rec['video_index']})`);
     return parts.join(' ').slice(0, 140);
   }
   if (toolName === 'mcp__valkade__browser_screenshot') {

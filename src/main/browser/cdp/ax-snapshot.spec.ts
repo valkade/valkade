@@ -482,4 +482,115 @@ describe('CdpController actions & cleanup', () => {
     await expect(controller.screenshot({ ref: hiddenRef })).rejects.toMatchObject({ code: 'NOT_INTERACTABLE' });
     await expect(controller.screenshot({ ref: 'e999' })).rejects.toMatchObject({ code: 'REF_NOT_FOUND' });
   });
+
+  it('caps formatted ref labels to 240 chars, strips control chars, avoids phantom refs on truncation, and filters ancestor opacity:0 / off-document media', () => {
+    const refs = new RefTable();
+    const quoted = 'a"b\\c\u0007'.repeat(60);
+    const snap = buildAxSnapshot(
+      [
+        { nodeId: '1', role: { value: 'RootWebArea' }, childIds: ['2', '3'] },
+        { nodeId: '2', parentId: '1', role: { value: 'button' }, name: { value: quoted }, backendDOMNodeId: 10 },
+        { nodeId: '3', parentId: '1', role: { value: 'button' }, name: { value: 'Second Button' }, backendDOMNodeId: 11 },
+      ],
+      refs,
+      { maxChars: 260, maxNodes: 100 },
+    );
+    expect(snap.truncated).toBe(true);
+    expect(Object.keys(snap.refs)).toEqual(['e1']);
+    expect(snap.refCount).toBe(1);
+    expect(snap.refs['e1']!.length).toBeLessThanOrEqual(240);
+    expect(snap.refs['e1']).not.toMatch(/[\x00-\x1f\x7f-\x9f]/);
+    expect(refs.hasNode(11)).toBe(false);
+
+    const hints = extractMediaElementHints({
+      strings: ['DIV', 'IMG', 'visible', '0', '1', 'alt', 'Fade', 'OffDoc', 'Ok'],
+      documents: [
+        {
+          nodes: {
+            nodeName: [0, 1, 1, 1],
+            parentIndex: [-1, 0, -1, -1],
+            backendNodeId: [1, 2, 3, 4],
+            attributes: [[], [5, 6], [5, 7], [5, 8]],
+          },
+          layout: {
+            nodeIndex: [0, 1, 2, 3],
+            bounds: [
+              [0, 0, 200, 200],
+              [10, 10, 100, 100],
+              [-500, 10, 100, 100],
+              [20, 20, 100, 100],
+            ],
+            styles: [
+              [2, 3], // ancestor opacity: 0
+              [2, 4], // child opacity: 1
+              [2, 4], // off-document x+w <= 0
+              [2, 4], // visible on-document
+            ],
+          },
+        },
+      ],
+    });
+    expect(hints.map((h) => h.backendNodeId)).toEqual([4]);
+  });
+
+  it('waitFor(text) does not mutate live RefTable labels or call DOMSnapshot, and allowScroll:false skips scrollIntoView', async () => {
+    const { host, controller, refs } = makeTestHost();
+    const png = (width: number, height: number): string => {
+      const buf = Buffer.alloc(33);
+      Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).copy(buf, 0);
+      buf.writeUInt32BE(13, 8);
+      buf.write('IHDR', 12, 'ascii');
+      buf.writeUInt32BE(width, 16);
+      buf.writeUInt32BE(height, 20);
+      return buf.toString('base64');
+    };
+    const skipRef = refs.refFor(55, 'Skip Ad');
+    const borderRef = refs.refFor(56, 'button "Icon"');
+    const send = host.cdp.send as ReturnType<typeof vi.fn>;
+    send.mockImplementation(async (method: string, params?: Record<string, unknown>) => {
+      if (method === 'Accessibility.getFullAXTree') {
+        return {
+          nodes: [
+            { nodeId: '1', role: { value: 'RootWebArea' }, childIds: ['2'] },
+            { nodeId: '2', parentId: '1', role: { value: 'button' }, name: { value: 'Skip Ad' }, backendDOMNodeId: 55 },
+          ],
+        };
+      }
+      if (method === 'DOM.getContentQuads') {
+        // Degenerate 0x0 content quad -> should fall back to DOM.getBoxModel border box.
+        return { quads: [[10, 20, 10, 20, 10, 20, 10, 20]] };
+      }
+      if (method === 'DOM.getBoxModel') {
+        return {
+          model: {
+            content: [10, 20, 10, 20, 10, 20, 10, 20],
+            border: [10, 20, 50, 20, 50, 60, 10, 60],
+          },
+        };
+      }
+      if (method === 'Page.getLayoutMetrics') {
+        return {
+          cssLayoutViewport: { pageX: 0, pageY: 100 },
+          cssVisualViewport: { pageX: 0.5, pageY: 100.5 },
+        };
+      }
+      if (method === 'Page.captureScreenshot') return { data: png(40, 40) };
+      if (method === 'DOM.scrollIntoViewIfNeeded') return {};
+      throw new Error(`unexpected ${method} ${JSON.stringify(params)}`);
+    });
+
+    const waited = await controller.waitFor({ text: 'Skip Ad', timeoutMs: 500 }, async () => undefined);
+    expect(waited.matched).toBe(true);
+    expect(refs.label(skipRef)).toBe('Skip Ad');
+    expect(send.mock.calls.map((c) => c[0])).not.toContain('DOMSnapshot.captureSnapshot');
+
+    send.mockClear();
+    await controller.screenshot({ ref: borderRef, allowScroll: false });
+    expect(send.mock.calls.map((c) => c[0])).not.toContain('DOM.scrollIntoViewIfNeeded');
+    expect(send).toHaveBeenLastCalledWith(
+      'Page.captureScreenshot',
+      expect.objectContaining({ clip: { x: 10.5, y: 120.5, width: 40, height: 40, scale: 1 } }),
+      15_000,
+    );
+  });
 });

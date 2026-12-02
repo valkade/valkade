@@ -175,15 +175,19 @@ export class BrowserAgentController {
     return this.withTab(sessionId, tabId, async (host) => {
       await this.waitForInitialLoad(host);
       await this.assertPagePolicy(host);
+      const allowScroll = !this.manager.arbiter.state(tabId).userHold;
       const captured = await host.controller.screenshot({
         fullPage: opts.fullPage === true,
         ...(opts.ref ? { ref: opts.ref } : {}),
         ...(opts.expectLabel ? { expectLabel: opts.expectLabel } : {}),
+        allowScroll,
       });
-      this.manager.notifyScreenshotCapture?.(tabId, {
-        fullPage: captured.fullPage,
-        ...(captured.viewportRect ? { rect: captured.viewportRect } : {}),
-      });
+      if (!opts.ref || captured.viewportRect) {
+        this.manager.notifyScreenshotCapture?.(tabId, {
+          fullPage: captured.fullPage,
+          ...(captured.viewportRect ? { rect: captured.viewportRect } : {}),
+        });
+      }
       const png = Buffer.from(captured.pngBase64, 'base64');
       let imageUrl: string;
       try {

@@ -172,6 +172,7 @@ export interface VideoControlOptions {
   volume?: number;
   captionsMode?: VideoCaptionMode;
   captionsTrack?: string | number;
+  signal?: AbortSignal;
 }
 
 export interface VideoControlResult {
@@ -358,20 +359,41 @@ function buildInspectExpression(includeCues: boolean, includeControls: boolean):
       return clipText([id, cls, tid].filter(Boolean).join(' '), 220);
     };
 
+    const parentAcrossShadow = (node) => {
+      if (!node) return null;
+      if (node.parentElement) return node.parentElement;
+      const root = typeof node.getRootNode === 'function' ? node.getRootNode() : null;
+      return root && root.host instanceof Element ? root.host : null;
+    };
+
+    const containsAcrossShadow = (anc, desc) => {
+      if (!anc || !desc) return false;
+      if (typeof anc.contains === 'function' && anc.contains(desc)) return true;
+      let cur = parentAcrossShadow(desc);
+      for (let d = 0; cur && d < 32; d++, cur = parentAcrossShadow(cur)) {
+        if (cur === anc) return true;
+      }
+      return false;
+    };
+
     const findPlayerContainer = (video, vRect) => {
-      let best = video.parentElement || null;
-      let cur = video.parentElement;
-      for (let d = 0; cur && d < 7; d++, cur = cur.parentElement) {
+      const start = parentAcrossShadow(video);
+      let best = start;
+      let cur = start;
+      const hasBox = vRect.width > 0 && vRect.height > 0;
+      for (let d = 0; cur && d < 7; d++, cur = parentAcrossShadow(cur)) {
         if (cur === document.body || cur === document.documentElement) break;
         const cr = cur.getBoundingClientRect();
         const hints = attrHints(cur);
-        const bounded =
-          (vRect.width === 0 && vRect.height === 0) ||
-          (cr.width <= Math.max(vRect.width * 2.2, vRect.width + 240) &&
-            cr.height <= Math.max(vRect.height * 2.2, vRect.height + 240));
+        const bounded = hasBox
+          ? cr.width <= Math.max(vRect.width * 2.2, vRect.width + 240) &&
+            cr.height <= Math.max(vRect.height * 2.2, vRect.height + 240)
+          : PLAYER_CONTAINER_RE.test(hints);
         if (PLAYER_CONTAINER_RE.test(hints) && bounded) {
           best = cur;
-        } else if (bounded) {
+          break;
+        }
+        if (bounded) {
           best = cur;
         }
       }
@@ -419,20 +441,20 @@ function buildInspectExpression(includeCues: boolean, includeControls: boolean):
         return 'seek_bar';
       }
       const s = combined + ' ' + hints;
+      if (/(ytp-remote-button|\\b(cast|airplay|chromecast|play\\s+on\\s+tv)\\b)/i.test(s)) return 'cast';
+      if (/(ytp-next-button|\\bplay\\s+next\\b|\\bnext(\\s+(video|episode|track))?\\b)/i.test(s)) return 'next';
+      if (/(ytp-prev-button|\\bplay\\s+prev(ious)?\\b|\\bprev(ious)?(\\s+(video|episode|track))?\\b)/i.test(s)) return 'previous';
       if (/(ytp-play-button|vjs-play-control|\\b(play|pause|replay)\\b)/i.test(s)) return 'play_pause';
       if (/(ytp-mute-button|vjs-mute-control|\\b(mute|unmute)\\b)/i.test(s)) return 'mute';
       if (/(ytp-subtitles-button|vjs-subs-caps|\\b(captions?|subtitles?|closed\\s*captions?|cc)\\b)/i.test(s)) return 'captions';
       if (/(vjs-playback-rate|\\b(playback\\s*speed|playback\\s*rate|speed)\\b)/i.test(s)) return 'playback_speed';
-      if (/(\\b(quality|resolution|1080p|720p|4k|hd)\\b)/i.test(s)) return 'quality';
       if (/(ytp-settings-button|\\b(settings|gear|preferences|options)\\b)/i.test(s)) return 'settings';
+      if (/(\\b(quality|resolution|1080p|720p|4k|hd)\\b)/i.test(s)) return 'quality';
       if (/(ytp-fullscreen-button|vjs-fullscreen-control|\\b(full\\s*screen|exit\\s*full\\s*screen)\\b)/i.test(s)) return 'fullscreen';
       if (/(ytp-pip-button|vjs-picture-in-picture|\\b(picture[\\s-]*in[\\s-]*picture|pip)\\b)/i.test(s)) return 'pip';
       if (/(ytp-size-button|\\b(theater|theatre|cinema|wide\\s*view|default\\s*view)\\b)/i.test(s)) return 'theater';
       if (/(ytp-miniplayer-button|\\bmini\\s*player\\b)/i.test(s)) return 'miniplayer';
-      if (/(ytp-next-button|\\bnext(\\s+(video|episode|track))?\\b)/i.test(s)) return 'next';
-      if (/(ytp-prev-button|\\bprev(ious)?(\\s+(video|episode|track))?\\b)/i.test(s)) return 'previous';
       if (/(ytp-chapter|\\bchapters?\\b)/i.test(s)) return 'chapters';
-      if (/(ytp-remote-button|\\b(cast|airplay|chromecast|play\\s+on\\s+tv)\\b)/i.test(s)) return 'cast';
       return 'other';
     };
 
@@ -471,6 +493,7 @@ function buildInspectExpression(includeCues: boolean, includeControls: boolean):
         }
       };
       walkContainer(container, 0);
+      if (container.shadowRoot) walkContainer(container.shadowRoot, 1);
 
       const controlEls = [];
       const items = [];
@@ -478,7 +501,7 @@ function buildInspectExpression(includeCues: boolean, includeControls: boolean):
 
       for (let i = 0; i < walked.length && items.length < MAX_CONTROLS_PER_VIDEO; i++) {
         const el = walked[i];
-        if (el === video || el.contains(video) || seen.has(el)) continue;
+        if (el === video || containsAcrossShadow(el, video) || seen.has(el)) continue;
         if (!isControlCandidate(el)) continue;
 
         const r = el.getBoundingClientRect();
@@ -508,8 +531,8 @@ function buildInspectExpression(includeCues: boolean, includeControls: boolean):
           hiddenByStyle = true;
         }
 
-        let anc = el.parentElement;
-        for (let d = 0; anc && d < 7; d++, anc = anc.parentElement) {
+        let anc = parentAcrossShadow(el);
+        for (let d = 0; anc && d < 7; d++, anc = parentAcrossShadow(anc)) {
           const ah = attrHints(anc);
           if (CONTROL_BAR_RE.test(ah)) inControlBar = true;
           if (AUTOHIDE_RE.test(ah)) controlsAutoHidden = true;
@@ -701,7 +724,7 @@ function buildInspectExpression(includeCues: boolean, includeControls: boolean):
         live,
         currentTime,
         duration,
-        playbackRate: round3(video.playbackRate || 1),
+        playbackRate: round3(typeof video.playbackRate === 'number' && Number.isFinite(video.playbackRate) ? video.playbackRate : 1),
         muted: Boolean(video.muted),
         volume: round3(video.volume),
         readyState: Number(video.readyState) || 0,
@@ -781,6 +804,9 @@ function buildControlExpression(frameIndex: number, opts: VideoControlOptions): 
       });
 
     const clampTime = (v, target) => {
+      if (typeof target !== 'number' || !Number.isFinite(target)) {
+        return Number.isFinite(v.currentTime) ? v.currentTime : 0;
+      }
       const dur = v.duration;
       const clampedLow = Math.max(0, target);
       if (typeof dur === 'number' && Number.isFinite(dur) && dur >= 0) {
@@ -829,6 +855,9 @@ function buildControlExpression(frameIndex: number, opts: VideoControlOptions): 
           break;
         }
         case 'set_rate': {
+          if (typeof cfg.rate !== 'number' || !Number.isFinite(cfg.rate)) {
+            return { ok: false, errorCode: 'NOT_INTERACTABLE', message: 'Invalid playback rate.' };
+          }
           video.playbackRate = cfg.rate;
           break;
         }
@@ -841,6 +870,9 @@ function buildControlExpression(frameIndex: number, opts: VideoControlOptions): 
           break;
         }
         case 'set_volume': {
+          if (typeof cfg.volume !== 'number' || !Number.isFinite(cfg.volume)) {
+            return { ok: false, errorCode: 'NOT_INTERACTABLE', message: 'Invalid volume.' };
+          }
           video.volume = cfg.volume;
           break;
         }
@@ -859,8 +891,10 @@ function buildControlExpression(frameIndex: number, opts: VideoControlOptions): 
               const q = cfg.captionsTrack.trim().toLowerCase();
               for (let i = 0; i < count; i++) {
                 const t = tracks[i];
+                const lang = String(t.language || '').toLowerCase();
                 if (
-                  String(t.language || '').toLowerCase() === q ||
+                  lang === q ||
+                  lang.startsWith(q + '-') ||
                   String(t.label || '').toLowerCase().includes(q) ||
                   String(t.kind || '').toLowerCase() === q
                 ) {
@@ -970,94 +1004,187 @@ function choosePrimaryIndex(items: LocatedVideo[]): number {
   return bestIdx;
 }
 
-async function enumerateVideos(
+function assertSignalLive(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw signal.reason instanceof BrowserAgentError
+      ? signal.reason
+      : new BrowserAgentError('USER_TOOK_OVER', 'The user has taken over this tab.');
+  }
+}
+
+function raceWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  assertSignalLive(signal);
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(
+        signal.reason instanceof BrowserAgentError
+          ? signal.reason
+          : new BrowserAgentError('USER_TOOK_OVER', 'The user has taken over this tab.'),
+      );
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (val) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(val);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
+function validateControlOptions(opts: VideoControlOptions): void {
+  switch (opts.action) {
+    case 'seek': {
+      const hasTime = opts.timeSeconds !== undefined;
+      const hasDelta = opts.deltaSeconds !== undefined;
+      if (hasTime === hasDelta) {
+        throw new BrowserAgentError('NOT_INTERACTABLE', 'Seek requires either timeSeconds or deltaSeconds.');
+      }
+      if (hasTime && (!Number.isFinite(opts.timeSeconds) || opts.timeSeconds! < 0 || opts.timeSeconds! > VIDEO_SEEK_MAX_SECONDS)) {
+        throw new BrowserAgentError('NOT_INTERACTABLE', `timeSeconds must be between 0 and ${VIDEO_SEEK_MAX_SECONDS}.`);
+      }
+      if (hasDelta && (!Number.isFinite(opts.deltaSeconds) || Math.abs(opts.deltaSeconds!) > VIDEO_SEEK_MAX_SECONDS)) {
+        throw new BrowserAgentError('NOT_INTERACTABLE', `deltaSeconds must be between -${VIDEO_SEEK_MAX_SECONDS} and ${VIDEO_SEEK_MAX_SECONDS}.`);
+      }
+      break;
+    }
+    case 'step_frame': {
+      const frames = opts.frames ?? 1;
+      if (!Number.isInteger(frames) || frames === 0 || frames < VIDEO_STEP_FRAMES_MIN || frames > VIDEO_STEP_FRAMES_MAX) {
+        throw new BrowserAgentError('NOT_INTERACTABLE', `frames must be a non-zero integer between ${VIDEO_STEP_FRAMES_MIN} and ${VIDEO_STEP_FRAMES_MAX}.`);
+      }
+      break;
+    }
+    case 'set_rate': {
+      if (typeof opts.rate !== 'number' || !Number.isFinite(opts.rate) || opts.rate < VIDEO_RATE_MIN || opts.rate > VIDEO_RATE_MAX) {
+        throw new BrowserAgentError('NOT_INTERACTABLE', `rate must be between ${VIDEO_RATE_MIN} and ${VIDEO_RATE_MAX}.`);
+      }
+      break;
+    }
+    case 'set_volume': {
+      if (typeof opts.volume !== 'number' || !Number.isFinite(opts.volume) || opts.volume < VIDEO_VOLUME_MIN || opts.volume > VIDEO_VOLUME_MAX) {
+        throw new BrowserAgentError('NOT_INTERACTABLE', `volume must be between ${VIDEO_VOLUME_MIN} and ${VIDEO_VOLUME_MAX}.`);
+      }
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+async function resolveVideoControlsAndRefs(
   cdp: CdpSession,
   refs: RefTable,
+  refMap: Record<string, string>,
+  items: LocatedVideo[],
+  includeControls: boolean,
+): Promise<void> {
+  for (const item of items) {
+    const ref = registerOrReuseRef(refs, refMap, item.backendNodeId, item.raw.label);
+    if (ref) item.ref = ref;
+    if (includeControls && item.raw.controls) {
+      const resolvedItems: VideoCustomControl[] = [];
+      for (const ctrl of item.raw.controls.items ?? []) {
+        const { controlIndex, ...rest } = ctrl;
+        const ctrlNodeId = await resolveIsolatedBackendNodeId(
+          cdp,
+          item.contextId,
+          `globalThis.__valkadeVideoHook?.lastControlLists?.[${item.frameIndex}]?.[${controlIndex}] ?? null`,
+        );
+        const ctrlRef = registerOrReuseRef(refs, refMap, ctrlNodeId, rest.label);
+        resolvedItems.push({ ...rest, ...(ctrlRef ? { ref: ctrlRef } : {}) });
+      }
+      item.resolvedControls = {
+        nativeControls: Boolean(item.raw.controls.nativeControls),
+        controlsAutoHidden: Boolean(item.raw.controls.controlsAutoHidden),
+        items: resolvedItems,
+      };
+    }
+  }
+}
+
+async function enumerateVideos(
+  cdp: CdpSession,
   includeCues: boolean,
   includeControls: boolean,
-): Promise<{ located: LocatedVideo[]; refMap: Record<string, string> }> {
-  const tree = await cdp.send<{ frameTree?: FrameTreeNode }>('Page.getFrameTree', undefined, INSPECT_TIMEOUT_MS);
+  signal?: AbortSignal,
+): Promise<LocatedVideo[]> {
+  assertSignalLive(signal);
+  const tree = await raceWithSignal(
+    cdp.send<{ frameTree?: FrameTreeNode }>('Page.getFrameTree', undefined, INSPECT_TIMEOUT_MS),
+    signal,
+  );
   const frames = collectFrames(tree?.frameTree);
   const located: LocatedVideo[] = [];
-  const refMap: Record<string, string> = {};
   const expr = buildInspectExpression(includeCues, includeControls);
 
   for (const frame of frames) {
+    assertSignalLive(signal);
     if (located.length >= MAX_VIDEOS_TOTAL) break;
     let contextId: number | undefined;
     try {
-      const world = await cdp.send<{ executionContextId?: number }>(
-        'Page.createIsolatedWorld',
-        { frameId: frame.frameId, worldName: VIDEO_HOOK_WORLD_NAME },
-        INSPECT_TIMEOUT_MS,
+      const world = await raceWithSignal(
+        cdp.send<{ executionContextId?: number }>(
+          'Page.createIsolatedWorld',
+          { frameId: frame.frameId, worldName: VIDEO_HOOK_WORLD_NAME },
+          INSPECT_TIMEOUT_MS,
+        ),
+        signal,
       );
       contextId = world?.executionContextId;
-    } catch {
+    } catch (err) {
+      if (signal?.aborted) throw err;
       continue;
     }
     if (typeof contextId !== 'number') continue;
 
     let evalOut: { result?: { value?: unknown }; exceptionDetails?: unknown } | null = null;
     try {
-      evalOut = await cdp.send<{ result?: { value?: unknown }; exceptionDetails?: unknown }>(
-        'Runtime.evaluate',
-        {
-          contextId,
-          expression: expr,
-          returnByValue: true,
-          awaitPromise: false,
-        },
-        INSPECT_TIMEOUT_MS,
+      evalOut = await raceWithSignal(
+        cdp.send<{ result?: { value?: unknown }; exceptionDetails?: unknown }>(
+          'Runtime.evaluate',
+          {
+            contextId,
+            expression: expr,
+            returnByValue: true,
+            awaitPromise: false,
+          },
+          INSPECT_TIMEOUT_MS,
+        ),
+        signal,
       );
-    } catch {
+    } catch (err) {
+      if (signal?.aborted) throw err;
       continue;
     }
     if (evalOut?.exceptionDetails || !Array.isArray(evalOut?.result?.value)) continue;
 
     const raws = evalOut.result.value as RawVideoSnapshot[];
     for (const raw of raws) {
+      assertSignalLive(signal);
       if (located.length >= MAX_VIDEOS_TOTAL) break;
       const backendNodeId = await resolveIsolatedBackendNodeId(
         cdp,
         contextId,
         `globalThis.__valkadeVideoHook?.lastList?.[${raw.frameIndex}] ?? null`,
       );
-      const ref = registerOrReuseRef(refs, refMap, backendNodeId, raw.label);
-
-      let resolvedControls: VideoControlsSchema | undefined;
-      if (includeControls && raw.controls) {
-        const items: VideoCustomControl[] = [];
-        for (const item of raw.controls.items ?? []) {
-          const { controlIndex, ...rest } = item;
-          const ctrlNodeId = await resolveIsolatedBackendNodeId(
-            cdp,
-            contextId,
-            `globalThis.__valkadeVideoHook?.lastControlLists?.[${raw.frameIndex}]?.[${controlIndex}] ?? null`,
-          );
-          const ctrlRef = registerOrReuseRef(refs, refMap, ctrlNodeId, rest.label);
-          items.push({ ...rest, ...(ctrlRef ? { ref: ctrlRef } : {}) });
-        }
-        resolvedControls = {
-          nativeControls: Boolean(raw.controls.nativeControls),
-          controlsAutoHidden: Boolean(raw.controls.controlsAutoHidden),
-          items,
-        };
-      }
-
       located.push({
         frameId: frame.frameId,
         isMainFrame: frame.isMainFrame,
         contextId,
         frameIndex: raw.frameIndex,
         raw,
-        ...(resolvedControls ? { resolvedControls } : {}),
         ...(backendNodeId !== undefined ? { backendNodeId } : {}),
-        ...(ref ? { ref } : {}),
       });
     }
   }
 
-  return { located, refMap };
+  return located;
 }
 
 function toPublicState(item: LocatedVideo, index: number, primary: boolean): VideoPlayerState {
@@ -1083,28 +1210,35 @@ export async function inspectVideos(
   if (opts.ref) {
     targetBackendNodeId = refs.resolve(opts.ref);
   }
-  const { located, refMap } = await enumerateVideos(cdp, refs, includeCues, includeControls);
+  const located = await enumerateVideos(cdp, includeCues, includeControls);
   const primaryIdx = choosePrimaryIndex(located);
 
-  let videos = located.map((item, idx) => toPublicState(item, idx, idx === primaryIdx));
+  let selectedIndices: number[];
   if (targetBackendNodeId !== undefined) {
     const matchIdx = located.findIndex((item) => item.backendNodeId === targetBackendNodeId);
     if (matchIdx < 0) {
       throw new BrowserAgentError('NOT_INTERACTABLE', `Ref ${opts.ref} is not an HTML5 video element on this page.`);
     }
-    videos = [videos[matchIdx]!];
+    selectedIndices = [matchIdx];
   } else if (opts.videoIndex !== undefined) {
-    if (opts.videoIndex < 0 || opts.videoIndex >= videos.length) {
+    if (opts.videoIndex < 0 || opts.videoIndex >= located.length) {
       throw new BrowserAgentError(
         'NOT_INTERACTABLE',
-        videos.length === 0
+        located.length === 0
           ? 'No HTML5 video elements were found on this page.'
-          : `No video at index ${opts.videoIndex} (found ${videos.length}).`,
+          : `No video at index ${opts.videoIndex} (found ${located.length}).`,
       );
     }
-    videos = [videos[opts.videoIndex]!];
+    selectedIndices = [opts.videoIndex];
+  } else {
+    selectedIndices = located.map((_, idx) => idx);
   }
 
+  const refMap: Record<string, string> = {};
+  const selectedLocated = selectedIndices.map((idx) => located[idx]!);
+  await resolveVideoControlsAndRefs(cdp, refs, refMap, selectedLocated, includeControls);
+
+  const videos = selectedIndices.map((idx) => toPublicState(located[idx]!, idx, idx === primaryIdx));
   return { videos, refs: refMap, generation: refs.generation };
 }
 
@@ -1113,12 +1247,14 @@ export async function controlVideo(
   refs: RefTable,
   opts: VideoControlOptions,
 ): Promise<VideoControlResult> {
+  assertSignalLive(opts.signal);
+  validateControlOptions(opts);
   let targetBackendNodeId: number | undefined;
   if (opts.ref) {
     targetBackendNodeId = refs.resolve(opts.ref);
   }
 
-  const { located } = await enumerateVideos(cdp, refs, false, false);
+  const located = await enumerateVideos(cdp, false, false, opts.signal);
   if (located.length === 0) {
     throw new BrowserAgentError('NOT_INTERACTABLE', 'No HTML5 video elements were found on this page.');
   }
@@ -1141,20 +1277,24 @@ export async function controlVideo(
     targetIdx = choosePrimaryIndex(located);
   }
 
+  assertSignalLive(opts.signal);
   const target = located[targetIdx]!;
-  const ctrlRes = await cdp.send<{
-    result?: { value?: { ok?: boolean; errorCode?: string; message?: string; note?: string } };
-    exceptionDetails?: { text?: string };
-  }>(
-    'Runtime.evaluate',
-    {
-      contextId: target.contextId,
-      expression: buildControlExpression(target.frameIndex, opts),
-      returnByValue: true,
-      awaitPromise: true,
-      userGesture: true,
-    },
-    CONTROL_TIMEOUT_MS,
+  const ctrlRes = await raceWithSignal(
+    cdp.send<{
+      result?: { value?: { ok?: boolean; errorCode?: string; message?: string; note?: string } };
+      exceptionDetails?: { text?: string };
+    }>(
+      'Runtime.evaluate',
+      {
+        contextId: target.contextId,
+        expression: buildControlExpression(target.frameIndex, opts),
+        returnByValue: true,
+        awaitPromise: true,
+        userGesture: true,
+      },
+      CONTROL_TIMEOUT_MS,
+    ),
+    opts.signal,
   );
 
   if (ctrlRes?.exceptionDetails) {
@@ -1168,30 +1308,34 @@ export async function controlVideo(
     );
   }
 
+  assertSignalLive(opts.signal);
   // Re-inspect to return the updated state (including any newly active cues & hook events).
-  const after = await enumerateVideos(cdp, refs, true, false);
-  const primaryIdx = choosePrimaryIndex(after.located);
+  const afterLocated = await enumerateVideos(cdp, true, false, opts.signal);
+  const primaryIdx = choosePrimaryIndex(afterLocated);
   let afterIdx =
     target.backendNodeId !== undefined
-      ? after.located.findIndex((item) => item.backendNodeId === target.backendNodeId)
+      ? afterLocated.findIndex((item) => item.backendNodeId === target.backendNodeId)
       : -1;
   if (afterIdx < 0) {
-    afterIdx = after.located.findIndex(
+    afterIdx = afterLocated.findIndex(
       (item) => item.frameId === target.frameId && item.frameIndex === target.frameIndex,
     );
   }
   if (afterIdx < 0) {
-    afterIdx = Math.min(targetIdx, after.located.length - 1);
+    afterIdx = Math.min(targetIdx, afterLocated.length - 1);
   }
   if (afterIdx < 0) {
     throw new BrowserAgentError('NOT_INTERACTABLE', 'The video element disappeared after applying the action.');
   }
 
-  const updated = toPublicState(after.located[afterIdx]!, afterIdx, afterIdx === primaryIdx);
+  const refMap: Record<string, string> = {};
+  await resolveVideoControlsAndRefs(cdp, refs, refMap, [afterLocated[afterIdx]!], false);
+
+  const updated = toPublicState(afterLocated[afterIdx]!, afterIdx, afterIdx === primaryIdx);
   return {
     action: opts.action,
     video: updated,
-    refs: after.refMap,
+    refs: refMap,
     generation: refs.generation,
     ...(value.note ? { note: value.note } : {}),
   };

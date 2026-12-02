@@ -551,7 +551,9 @@ export class Dependencies implements OnInit, OnDestroy {
     if (!this.isLlamaServer(dep)) return null;
     const selected = this.isNightlySelected(dep);
     if (selected) return 'nightly';
-    if (installedLlamaChannel(dep) === 'nightly') return 'stable';
+    if (this.llamaNightlyChoice() === false || installedLlamaChannel(dep) === 'nightly') {
+      return 'stable';
+    }
     return null;
   }
 

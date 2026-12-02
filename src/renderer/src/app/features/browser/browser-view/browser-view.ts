@@ -316,13 +316,14 @@ export class BrowserViewComponent {
 
   private syncAgentRipple(tabId: string | null, pointer: { x: number; y: number; clickSeq: number; at: number } | null): void {
     if (!tabId || !pointer) {
-      if (this.lastRippleKey && this.lastRippleKey.tabId !== tabId) {
+      if (this.lastRippleKey) {
         this.lastRippleKey = null;
         this.clearAgentRipples();
       }
       return;
     }
     if (!this.lastRippleKey || this.lastRippleKey.tabId !== tabId) {
+      this.clearAgentRipples();
       this.lastRippleKey = { tabId, clickSeq: pointer.clickSeq };
       if (pointer.clickSeq > 0 && Date.now() - pointer.at < 250) {
         this.spawnAgentRipple(pointer.x, pointer.y);
@@ -356,13 +357,14 @@ export class BrowserViewComponent {
     capture: { rect?: BrowserCaptureRect; seq: number; at: number } | null,
   ): void {
     if (!tabId || !capture) {
-      if (this.lastCaptureKey && this.lastCaptureKey.tabId !== tabId) {
+      if (this.lastCaptureKey) {
         this.lastCaptureKey = null;
         this.clearCaptureEffects();
       }
       return;
     }
     if (!this.lastCaptureKey || this.lastCaptureKey.tabId !== tabId) {
+      this.clearCaptureEffects();
       this.lastCaptureKey = { tabId, seq: capture.seq };
       if (capture.seq > 0 && Date.now() - capture.at < CAPTURE_FX_STALE_MS) {
         this.spawnCaptureEffect(capture.rect);

@@ -568,17 +568,22 @@ def browser_presentation(tool_name: str, tool_input: dict[str, Any]) -> tuple[st
                 summary = f'Seek {sign}{delta}s'
         elif action == 'step_frame':
             frames = tool_input.get('frames', 1)
-            sign = '+' if isinstance(frames, int) and frames > 0 else ''
+            sign = '+' if isinstance(frames, int) and not isinstance(frames, bool) and frames > 0 else ''
             summary = f'Step {sign}{frames} frame(s)'
         elif action == 'set_rate':
             summary = f'Set playback rate to {tool_input.get("rate")}x'
         elif action == 'set_volume':
             vol = tool_input.get('volume')
-            pct = f'{round(float(vol) * 100)}%' if isinstance(vol, (int, float)) else str(vol)
+            pct = (
+                f'{round(float(vol) * 100)}%'
+                if isinstance(vol, (int, float)) and not isinstance(vol, bool) and math.isfinite(vol)
+                else str(vol)
+            )
             summary = f'Set volume to {pct}'
         elif action == 'captions':
             mode = str(tool_input.get('captions_mode') or '').strip().lower()
-            track = str(tool_input.get('captions_track') or '').strip()
+            raw_track = tool_input.get('captions_track')
+            track = '' if raw_track is None else str(raw_track).strip()
             summary = f'Captions: {mode}' + (f' ({_clean(track, 40)})' if track else '')
         else:
             summary = {
@@ -1225,13 +1230,13 @@ async def browser_type_tool(
 def _format_timestamp(seconds: Any) -> str:
     if not isinstance(seconds, (int, float)) or isinstance(seconds, bool) or not math.isfinite(seconds):
         return '?:??'
-    total = max(0.0, float(seconds))
-    hrs = int(total // 3600)
-    mins = int((total % 3600) // 60)
-    secs = total % 60.0
+    tenths = round(max(0.0, float(seconds)) * 10)
+    total_secs, frac = divmod(tenths, 10)
+    mins, secs = divmod(total_secs, 60)
+    hrs, mins = divmod(mins, 60)
     if hrs > 0:
-        return f'{hrs}:{mins:02d}:{secs:04.1f}'
-    return f'{mins}:{secs:04.1f}'
+        return f'{hrs}:{mins:02d}:{secs:02d}.{frac}'
+    return f'{mins}:{secs:02d}.{frac}'
 
 
 def _format_video_player(video: dict[str, Any]) -> str:
@@ -1726,7 +1731,7 @@ async def browser_video_control_tool(
     rate: Annotated[float | None, 'playback rate 0.25..4.0 (for action="set_rate")'] = None,
     volume: Annotated[float | None, 'volume 0.0..1.0 (for action="set_volume")'] = None,
     captions_mode: Annotated[str, 'showing, hidden, or disabled (for action="captions")'] = '',
-    captions_track: Annotated[str, 'optional track index (e.g. "0") or language/label (e.g. "en") (for action="captions")'] = '',
+    captions_track: Annotated[str | int, 'optional track index (e.g. 0 or "0") or language/label (e.g. "en") (for action="captions")'] = '',
     tab_id: Annotated[str, _TAB_ID_HINT] = '',
 ) -> str:
     act = str(action or '').strip().lower()
@@ -1791,11 +1796,13 @@ async def browser_video_control_tool(
             return 'Tool error: `captions_mode` must be showing, hidden, or disabled.'
         body['captions_mode'] = mode
         gate_input['captions_mode'] = mode
-        track_str = str(captions_track or '').strip()
+        if isinstance(captions_track, bool):
+            return 'Tool error: `captions_track` must be a track index or language/label.'
+        track_str = '' if captions_track is None else str(captions_track).strip()
         if track_str:
             if len(track_str) > 80:
                 return 'Tool error: `captions_track` is too long (max 80 characters).'
-            if track_str.isdigit():
+            if track_str.isascii() and track_str.isdigit():
                 idx = int(track_str)
                 if not 0 <= idx <= _VIDEO_INDEX_MAX:
                     return f'Tool error: `captions_track` index must be between 0 and {_VIDEO_INDEX_MAX}.'
