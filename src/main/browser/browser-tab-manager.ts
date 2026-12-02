@@ -56,6 +56,7 @@ interface TabRecord {
   tabId: string;
   url: string;
   title: string;
+  siteName: string;
   faviconDataUrl: string | null;
   savedHistory: SavedNavigationHistory | null;
   ephemeral: boolean;
@@ -220,6 +221,7 @@ export class BrowserTabManager implements BrowserTabLookup {
       tabId: req.tabId,
       url,
       title: sanitizeBrowserTitle(req.title),
+      siteName: '',
       faviconDataUrl: null,
       savedHistory: null,
       ephemeral: req.ephemeral === true,
@@ -344,6 +346,7 @@ export class BrowserTabManager implements BrowserTabLookup {
       ...(record.openerTabId ? { openerTabId: record.openerTabId } : {}),
       initialUrl: record.url,
       initialTitle: record.title,
+      initialSiteName: record.siteName,
       initialFaviconDataUrl: record.faviconDataUrl,
       viewport: record.viewport,
       refs: record.refs,
@@ -359,6 +362,7 @@ export class BrowserTabManager implements BrowserTabLookup {
         if (live) {
           live.url = state.url;
           live.title = state.title;
+          live.siteName = state.siteName;
           live.faviconDataUrl = state.faviconDataUrl;
         }
         this.deps.push(BROWSER_IPC.tabState, state);
@@ -684,6 +688,7 @@ export class BrowserTabManager implements BrowserTabLookup {
     if (!host) return;
     record.url = host.currentUrl() || record.url;
     record.title = host.title() || record.title;
+    record.siteName = host.siteName() || record.siteName;
     record.faviconDataUrl = host.faviconDataUrl() ?? record.faviconDataUrl;
     record.savedHistory = host.captureHistory() ?? record.savedHistory;
     record.host = null;
@@ -703,6 +708,7 @@ export class BrowserTabManager implements BrowserTabLookup {
       tabId: record.tabId,
       url: record.url,
       title: sanitizeBrowserTitle(record.title),
+      siteName: record.siteName,
       faviconDataUrl: record.faviconDataUrl,
       loading: false,
       canGoBack: !!saved && saved.index > 0,

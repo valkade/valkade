@@ -6,7 +6,7 @@ const MAX_BYTES = 256 * 1024;
 const TIMEOUT_MS = 5000;
 
 /** Read a Fetch response body with a strict byte cap so chunked responses cannot OOM main. */
-async function readBoundedBody(response: Response, maxBytes: number): Promise<Buffer | null> {
+export async function readBoundedBody(response: Response, maxBytes: number): Promise<Buffer | null> {
   if (!response.body) {
     const bytes = Buffer.from(await response.arrayBuffer());
     return bytes.length > 0 && bytes.length <= maxBytes ? bytes : null;

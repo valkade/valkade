@@ -8,7 +8,7 @@ import type { TutorialProgress } from './tutorial';
 import type { ScreenshotRetentionSettings } from '../screenshot-retention';
 import type { BrowserSettings } from '../browser/browser-settings';
 import { isBrowserTabUuid } from '../browser/browser-tab-id';
-import { normalizeBrowserUrl, sanitizeBrowserTitle } from '../browser/browser-url';
+import { normalizeBrowserUrl, sanitizeBrowserSiteName, sanitizeBrowserTitle } from '../browser/browser-url';
 import {
   QWEN_REASONING_EFFORT_VALUES,
   type ChatTemplateReasoningCaps,
@@ -1127,6 +1127,8 @@ export interface WorkspacePersistedBrowserTab {
   id: string;
   url: string;
   title?: string;
+  /** Site short name used as the tab label. */
+  siteName?: string;
 }
 
 /** One persisted editor tab (no ephemeral build-plan / preview-only fields). */
@@ -1210,7 +1212,7 @@ function normalizePersistedBrowserTab(raw: unknown): { tab: WorkspacePersistedOp
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return null;
   }
-  const o = raw as { id?: unknown; url?: unknown; title?: unknown };
+  const o = raw as { id?: unknown; url?: unknown; title?: unknown; siteName?: unknown };
   if (!isBrowserTabUuid(o.id)) {
     return null;
   }
@@ -1219,8 +1221,14 @@ function normalizePersistedBrowserTab(raw: unknown): { tab: WorkspacePersistedOp
     return null;
   }
   const title = sanitizeBrowserTitle(o.title);
-  const browser: WorkspacePersistedBrowserTab = title ? { id: o.id, url, title } : { id: o.id, url };
-  return { tab: { browser }, migrated: url !== o.url || (o.title != null && title !== o.title) };
+  const siteName = sanitizeBrowserSiteName(o.siteName);
+  const browser: WorkspacePersistedBrowserTab = { id: o.id, url };
+  if (title) browser.title = title;
+  if (siteName) browser.siteName = siteName;
+  return {
+    tab: { browser },
+    migrated: url !== o.url || (o.title != null && title !== o.title) || (o.siteName != null && siteName !== o.siteName),
+  };
 }
 
 function normalizePersistedOpenTab(raw: unknown): { tab: WorkspacePersistedOpenTab; migrated: boolean } | null {

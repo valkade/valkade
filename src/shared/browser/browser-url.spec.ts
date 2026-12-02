@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { normalizeBrowserSettings, DEFAULT_BROWSER_SETTINGS } from './browser-settings';
 import { browserTabId, browserTabUuid, isBrowserTabUuid } from './browser-tab-id';
-import { normalizeBrowserUrl, resolveAddressBarInput, sanitizeBrowserTitle } from './browser-url';
+import { browserHostLabel, normalizeBrowserUrl, resolveAddressBarInput, sanitizeBrowserSiteName, sanitizeBrowserTitle } from './browser-url';
 
 const SEARCH = 'https://search.example/?q={query}';
 
@@ -55,6 +55,24 @@ describe('sanitizeBrowserTitle', () => {
     expect(sanitizeBrowserTitle('A\u0000B\nC')).toBe('A B C');
     expect(sanitizeBrowserTitle('x'.repeat(500))).toHaveLength(200);
     expect(sanitizeBrowserTitle(undefined)).toBe('');
+  });
+});
+
+describe('sanitizeBrowserSiteName', () => {
+  it('keeps short names and refuses long ones', () => {
+    expect(sanitizeBrowserSiteName('  Git\nHub ')).toBe('Git Hub');
+    expect(sanitizeBrowserSiteName('x'.repeat(40))).toHaveLength(40);
+    expect(sanitizeBrowserSiteName('x'.repeat(41))).toBe('');
+    expect(sanitizeBrowserSiteName(42)).toBe('');
+  });
+});
+
+describe('browserHostLabel', () => {
+  it('drops www. and ignores non-web URLs', () => {
+    expect(browserHostLabel('https://www.github.com/a')).toBe('github.com');
+    expect(browserHostLabel('http://localhost:4200/')).toBe('localhost');
+    expect(browserHostLabel('about:blank')).toBe('');
+    expect(browserHostLabel('not a url')).toBe('');
   });
 });
 

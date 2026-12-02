@@ -298,6 +298,21 @@ describe('browser tabs in persisted open tabs', () => {
     expect(state?.tabs[0]).toEqual({ browser: { id, url: 'https://example.com/x', title: 'A B' } });
   });
 
+  it('keeps a valid site name and drops an over-long one', () => {
+    const kept = normalizeWorkspaceOpenTabsState({
+      tabs: [{ browser: { id, url: 'https://example.com/', title: 'Home', siteName: 'Example' } }],
+      activeTabId: null,
+    });
+    expect(kept.migrated).toBe(false);
+    expect(kept.state?.tabs[0]).toEqual({ browser: { id, url: 'https://example.com/', title: 'Home', siteName: 'Example' } });
+    const dropped = normalizeWorkspaceOpenTabsState({
+      tabs: [{ browser: { id, url: 'https://example.com/', siteName: 'x'.repeat(41) } }],
+      activeTabId: null,
+    });
+    expect(dropped.migrated).toBe(true);
+    expect(dropped.state?.tabs[0]).toEqual({ browser: { id, url: 'https://example.com/' } });
+  });
+
   it.each([
     { browser: { id: 'not-a-uuid', url: 'https://example.com/' } },
     { browser: { id, url: 'javascript:alert(1)' } },

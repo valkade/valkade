@@ -62,6 +62,7 @@ interface FakeHostHandle {
   deps: BrowserTabHostDeps;
   url: string;
   title: string;
+  siteName: string;
   favicon: string | null;
   audible: boolean;
   throttled: boolean;
@@ -82,6 +83,7 @@ function makeFakeHost(deps: BrowserTabHostDeps): FakeHostHandle {
     deps,
     url: deps.initialUrl || 'about:blank',
     title: deps.initialTitle || '',
+    siteName: deps.initialSiteName || '',
     favicon: deps.initialFaviconDataUrl ?? null,
     audible: false,
     throttled: true,
@@ -123,6 +125,7 @@ function makeFakeHost(deps: BrowserTabHostDeps): FakeHostHandle {
       tabId: deps.tabId,
       url: handle.url,
       title: handle.title,
+      siteName: handle.siteName,
       faviconDataUrl: handle.favicon,
       loading: false,
       canGoBack: !!handle.savedHistory && handle.savedHistory.index > 0,
@@ -159,6 +162,7 @@ function makeFakeHost(deps: BrowserTabHostDeps): FakeHostHandle {
     setFocused: handle.setFocused,
     currentUrl: () => handle.url,
     title: () => handle.title,
+    siteName: () => handle.siteName,
     faviconDataUrl: () => handle.favicon,
     isAudible: () => handle.audible,
     isLoading: () => false,
@@ -214,7 +218,7 @@ describe('BrowserTabManager deloading, LRU, throttling, GPU fallback, and epheme
     vi.useRealTimers();
   });
 
-  it('deloads idle background tabs after idleUnloadMinutes and preserves history, title, and favicon on wake', () => {
+  it('deloads idle background tabs after idleUnloadMinutes and preserves history, title, site name, and favicon on wake', () => {
     manager.createTab({ tabId: T1, url: 'https://a.example/page2' });
     const viewer = { postMessage: vi.fn(), mainFrame: { isDestroyed: () => false } as any };
     const attached = manager.attachView(T1, viewer, { width: 800, height: 600, scaleFactor: 1 }, true, { supportsSharedTexture: true });
@@ -224,6 +228,7 @@ describe('BrowserTabManager deloading, LRU, throttling, GPU fallback, and epheme
     expect(h1.throttled).toBe(false);
 
     h1.title = 'Page Two';
+    h1.siteName = 'Example';
     h1.favicon = 'data:image/png;base64,abc';
     h1.savedHistory = {
       index: 1,
@@ -249,6 +254,7 @@ describe('BrowserTabManager deloading, LRU, throttling, GPU fallback, and epheme
     expect(sleeping.unloaded).toBe(true);
     expect(sleeping.renderMode).toBeNull();
     expect(sleeping.title).toBe('Page Two');
+    expect(sleeping.siteName).toBe('Example');
     expect(sleeping.faviconDataUrl).toBe('data:image/png;base64,abc');
     expect(sleeping.canGoBack).toBe(true);
     expect(sleeping.canGoForward).toBe(true);
@@ -260,6 +266,7 @@ describe('BrowserTabManager deloading, LRU, throttling, GPU fallback, and epheme
     expect(h2.restoredHistories[0]!.index).toBe(1);
     expect(h2.loadedUrls).toHaveLength(0);
     expect(h2.deps.initialFaviconDataUrl).toBe('data:image/png;base64,abc');
+    expect(h2.deps.initialSiteName).toBe('Example');
   });
 
   it('evicts the least-recently-used background tab when exceeding maxActiveTabs', () => {

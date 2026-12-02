@@ -69,6 +69,8 @@ export interface BrowserTabState {
   tabId: string;
   url: string;
   title: string;
+  /** The site's short name (manifest `short_name`, `application-name`, …) for tab labels; '' if none. */
+  siteName: string;
   faviconDataUrl: string | null;
   loading: boolean;
   canGoBack: boolean;

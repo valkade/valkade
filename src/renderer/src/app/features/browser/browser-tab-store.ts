@@ -23,6 +23,13 @@ import type {
 import type { BrowserApi } from '../../../../../preload/apis/browser-api';
 import { ElectronService } from '../../core/electron.service';
 
+/** What editor-grid tabs mirror from a live browser tab (label + persistence). */
+export interface BrowserTabMeta {
+  url: string;
+  title: string;
+  siteName: string;
+}
+
 const UNAVAILABLE = { ok: false as const, error: 'unavailable' };
 const MAX_NOTICES = 4;
 const MAX_DOWNLOADS = 5;
@@ -81,11 +88,11 @@ export class BrowserTabStore {
   readonly tabOpened$ = new Subject<BrowserTabOpenedEvent>();
   readonly tabClosed$ = new Subject<string>();
 
-  /** Committed URL and title per tab, for syncing editor-grid tab labels and persistence. */
+  /** Committed URL, title and site short name per tab, for syncing editor-grid tab labels and persistence. */
   readonly committedMeta = computed(() => {
-    const out = new Map<string, { url: string; title: string }>();
-    for (const [id, state] of this.statesSignal()) out.set(id, { url: state.url, title: state.title });
-    return out as ReadonlyMap<string, { url: string; title: string }>;
+    const out = new Map<string, BrowserTabMeta>();
+    for (const [id, state] of this.statesSignal()) out.set(id, { url: state.url, title: state.title, siteName: state.siteName });
+    return out as ReadonlyMap<string, BrowserTabMeta>;
   });
 
   constructor() {
