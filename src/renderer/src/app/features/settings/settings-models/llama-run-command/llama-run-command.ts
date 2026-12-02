@@ -18,6 +18,7 @@ import {
   normalizeLlamaCommandInput,
   overcommittedCards,
   parseManagedLlamaGpuOffload,
+  parseManagedLlamaMmproj,
   preferredLlamaFlagName,
   removeLlamaEntry,
   scanLlamaCommandTokens,
@@ -127,8 +128,8 @@ const NO_MMPROJ_FLAG = '--no-mmproj';
 const MMPROJ_FLAGS = new Set(['-mm', '--mmproj']);
 const CHAT_TEMPLATE_FILE_FLAG = '--chat-template-file';
 const FILE_VALUE_HINT_RE = /FILE|FNAME|PATH/;
-/** Keeps the live VRAM warning current while a server runs. Each sample starts a short PowerShell. */
-const VRAM_REFRESH_MS = 30_000;
+/** Keeps the live VRAM gauges and overcommit warning current while the Settings window is visible. */
+const VRAM_REFRESH_MS = 5_000;
 
 /**
  * Editor for the managed ``llama-server`` chat command. The saved command stays the single source
@@ -148,6 +149,7 @@ export class LlamaRunCommandComponent {
   private readonly destroyRef = inject(DestroyRef);
   private readonly platform = detectShellQuotingPlatform();
   private rawEdited = false;
+  private fallbackVramGen = 0;
 
   protected readonly view = signal<RunCommandView>('flags');
   protected readonly catalog = signal<LlamaFlagCatalog | null>(null);
@@ -160,8 +162,19 @@ export class LlamaRunCommandComponent {
   private readonly launchedCommand = signal<string | null>(null);
   /** This machine's RAM: a small one gets a prompt cache limit at start. */
   private readonly totalRamBytes = signal<number | null>(null);
+  /** On-disk size of the command's `--mmproj` projector, when set. */
+  private readonly mmprojFileSize = signal<{ path: string; bytes: number } | null>(null);
 
   protected readonly command = computed(() => this.s.selectedLlamaCppManaged().chatRunCommand);
+  private readonly mmprojPath = computed(() => parseManagedLlamaMmproj(this.command()));
+  private readonly mmprojSizeBytes = computed(() => {
+    const path = this.mmprojPath();
+    if (!path) {
+      return 0;
+    }
+    const stat = this.mmprojFileSize();
+    return stat?.path === path ? stat.bytes : 0;
+  });
 
   /** Settings the backend sends on every request, which beat the server's startup defaults. */
   private readonly requestOverrides = computed(() => {
@@ -303,6 +316,7 @@ export class LlamaRunCommandComponent {
       this.s.managedVramUsage(),
       this.s.managedGgufProfile(),
       this.s.managedDraftModelBytes(),
+      this.mmprojSizeBytes(),
     ),
   );
   /** The worst card, so a tight one never hides one that is over. */
@@ -437,15 +451,22 @@ export class LlamaRunCommandComponent {
     let hasSeenModel = false;
     effect(() => {
       const id = this.s.selectedModel()?.id;
-      if (hasSeenModel && id !== prevModelId) {
+      const modelSwitched = hasSeenModel && id !== prevModelId;
+      if (modelSwitched) {
         this.cancelDraft();
       }
       hasSeenModel = true;
       prevModelId = id;
       void this.refreshLaunched(id);
+      if (modelSwitched) {
+        void this.refreshVramUsage();
+      }
     });
     effect(() => {
       void this.refreshGgufSize(this.s.managedGgufPath());
+    });
+    effect(() => {
+      void this.refreshMmprojSize(this.mmprojPath());
     });
     for (const path of [this.s.managedGgufPath, this.s.managedMtpCompanionPath, this.s.managedDraftModelPath]) {
       effect(() => {
@@ -453,14 +474,26 @@ export class LlamaRunCommandComponent {
       });
     }
     void this.refreshVramUsage();
-    this.electron.llamaServerLifecycle$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe(() => {
+    const onServerChange = (): void => {
       void this.loadCatalog();
       void this.refreshLaunched(this.s.selectedModel()?.id);
       void this.refreshVramUsage();
-    });
+    };
+    this.electron.llamaServerLifecycle$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe(onServerChange);
+    this.electron.llamaServerProcessExit$?.pipe(takeUntilDestroyed(this.destroyRef)).subscribe(onServerChange);
+    const onFocusOrVisible = (): void => {
+      if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
+        void this.refreshVramUsage();
+      }
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('focus', onFocusOrVisible);
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onFocusOrVisible);
+    }
     const timer = setInterval(() => {
-      // An overcommit alert says "right now", so it has to keep checking until it clears.
-      if (this.launchedCommand() || this.vramOvercommitted().length) {
+      if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
         void this.refreshVramUsage();
       }
     }, VRAM_REFRESH_MS);
@@ -471,13 +504,27 @@ export class LlamaRunCommandComponent {
     this.destroyRef.onDestroy(() => {
       unregisterBeforePersist?.();
       clearInterval(timer);
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('focus', onFocusOrVisible);
+      }
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onFocusOrVisible);
+      }
       this.commitRawEdit();
       this.commitDraft();
     });
   }
 
   private async refreshVramUsage(): Promise<void> {
-    this.s.managedVramUsage.set(await this.electron.llamaServerVramUsage());
+    if (typeof this.s.refreshManagedVramUsage === 'function') {
+      await this.s.refreshManagedVramUsage();
+      return;
+    }
+    const gen = ++this.fallbackVramGen;
+    const usage = await this.electron.llamaServerVramUsage();
+    if (gen === this.fallbackVramGen && (usage.length > 0 || !this.s.cudaGpus().length)) {
+      this.s.managedVramUsage.set(usage);
+    }
   }
 
   private async refreshGgufSize(path: string | null): Promise<void> {
@@ -485,8 +532,18 @@ export class LlamaRunCommandComponent {
       return;
     }
     const bytes = await this.electron.llamaServerGgufSize({ path });
-    if (bytes !== null) {
+    if (bytes !== null && this.s.managedGgufPath() === path) {
       this.s.managedGgufFileSize.set({ path, bytes });
+    }
+  }
+
+  private async refreshMmprojSize(path: string | null): Promise<void> {
+    if (!path) {
+      return;
+    }
+    const bytes = await this.electron.llamaServerGgufSize({ path });
+    if (bytes !== null && this.mmprojPath() === path) {
+      this.mmprojFileSize.set({ path, bytes });
     }
   }
 

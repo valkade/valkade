@@ -754,6 +754,7 @@ export class SettingsStore {
   });
   /** What each card has allocated now, counting what `nvidia-smi` leaves out. */
   readonly managedVramUsage = signal<readonly GpuVramCardUsage[]>([]);
+  private vramUsageGen = 0;
   /** On-disk size read from main. A hub repo's inventory size covers its whole folder, not this file. */
   readonly managedGgufFileSize = signal<{ path: string; bytes: number } | null>(null);
   readonly managedGgufSizeBytes = computed((): number | null => {
@@ -2603,6 +2604,19 @@ export class SettingsStore {
   }
 
   /**
+   * Sample live per-card VRAM usage and store it when this reply is still the latest.
+   * Keeps an earlier reading if a transient failure comes back empty while CUDA GPUs are present.
+   */
+  async refreshManagedVramUsage(): Promise<readonly GpuVramCardUsage[]> {
+    const gen = ++this.vramUsageGen;
+    const usage = await this.electron.llamaServerVramUsage();
+    if (gen === this.vramUsageGen && (usage.length > 0 || !this.cudaGpus().length)) {
+      this.managedVramUsage.set(usage);
+    }
+    return usage;
+  }
+
+  /**
    * The part of a pick that needs the GGUF header, which arrives after the pick is saved. A ``-hf`` model
    * may not be on disk yet, so it gets none of this. ``previous`` is the command whose custom flags the
    * pick carried over; empty when it dropped them. When the header can't be read, the last model's plan
@@ -2623,10 +2637,9 @@ export class SettingsStore {
     const [profile, companion, usage, projectorBytes] = await Promise.all([
       this.loadManagedGgufProfile(sel.absolutePath),
       this.loadManagedGgufProfile(companionPath),
-      this.electron.llamaServerVramUsage(),
+      this.refreshManagedVramUsage(),
       projectorPath ? this.electron.llamaServerGgufSize({ path: projectorPath }) : null,
     ]);
-    this.managedVramUsage.set(usage);
     const model = this.selectedModel();
     const managed = model?.llamaCppManaged;
     // The user may have picked or edited something else during the read.

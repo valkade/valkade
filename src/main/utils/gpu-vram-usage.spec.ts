@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { assignAdaptersToCudaCards, parseGpuVramSample, parseNvidiaSmiMemoryUsed } from './gpu-vram-usage';
+import {
+  aggregateGpuVramSamples,
+  assignAdaptersToCudaCards,
+  parseGpuVramSample,
+  parseNvidiaSmiMemoryUsed,
+} from './gpu-vram-usage';
 
 const GB = 1024 * 1024 * 1024;
 
@@ -35,6 +40,28 @@ describe('parseGpuVramSample', () => {
   it('returns nothing for output it cannot read', () => {
     expect(parseGpuVramSample('not json')).toEqual([]);
     expect(parseGpuVramSample('{}')).toEqual([]);
+  });
+
+  it('merges extra known llama-server PIDs so an exiting server is not counted as other apps', () => {
+    const json = JSON.stringify({
+      llama: [],
+      samples: [
+        { i: 'pid_4242_luid_0x00000000_0x0000ee44_phys_0', v: 20 * GB },
+        { i: 'pid_100_luid_0x00000000_0x0000ee44_phys_0', v: 2 * GB },
+        { i: 'luid_0x00000000_0x0000ee44_phys_0', v: 22 * GB },
+      ],
+    });
+    const adapters = parseGpuVramSample(json, [4242]);
+    expect(adapters[0]?.dedicatedMb).toBe(22 * 1024);
+    expect(adapters[0]?.llamaMb).toBe(20 * 1024);
+  });
+
+  it('keeps idle 0-byte adapters from raw counter aggregation', () => {
+    const adapters = aggregateGpuVramSamples(
+      [{ i: 'luid_0x00000000_0x0000fcee_phys_0', v: 0 }],
+      [],
+    );
+    expect(adapters).toEqual([{ key: '0x00000000_0x0000fcee', adapterMb: 0, dedicatedMb: 0, llamaMb: 0 }]);
   });
 });
 
@@ -103,5 +130,48 @@ describe('assignAdaptersToCudaCards', () => {
       { cudaIndex: 1, usedMb: 100 },
     ]);
     expect(usage).toHaveLength(1);
+  });
+
+  it('keeps a unique DXGI model match even when WDDM and NVML diverge during load or overcommit', () => {
+    const adapters = [
+      { key: '0x0_0x1', adapterMb: 28000, dedicatedMb: 34000, llamaMb: 24000 },
+      { key: '0x0_0x2', adapterMb: 0, dedicatedMb: 0, llamaMb: 0 },
+    ];
+    const names = new Map([
+      ['0x0_0x1', 'NVIDIA GeForce RTX 5090'],
+      ['0x0_0x2', 'NVIDIA GeForce RTX 5070 Ti'],
+    ]);
+    const usage = assignAdaptersToCudaCards(
+      adapters,
+      [
+        { cudaIndex: 0, usedMb: 5000, name: 'nvidia  geforce rtx 5090' },
+        { cudaIndex: 1, usedMb: 300, name: 'NVIDIA GeForce RTX 5070 Ti' },
+      ],
+      names,
+    );
+    expect(usage).toEqual([
+      { cudaIndex: 0, dedicatedMb: 34000, otherMb: 10000 },
+      { cudaIndex: 1, dedicatedMb: 0, otherMb: 0 },
+    ]);
+  });
+
+  it('never pairs an NVIDIA card with an adapter known to belong to another GPU (e.g. iGPU)', () => {
+    const adapters = [
+      { key: '0x0_0xigpu', adapterMb: 400, dedicatedMb: 400, llamaMb: 0 },
+      { key: '0x0_0x5090', adapterMb: 4800, dedicatedMb: 6000, llamaMb: 0 },
+    ];
+    const names = new Map([
+      ['0x0_0xigpu', 'AMD Radeon(TM) Graphics'],
+      ['0x0_0x5090', 'NVIDIA GeForce RTX 5090'],
+    ]);
+    const usage = assignAdaptersToCudaCards(
+      adapters,
+      [
+        { cudaIndex: 0, usedMb: 4800, name: 'NVIDIA GeForce RTX 5090' },
+        { cudaIndex: 1, usedMb: 300, name: 'NVIDIA GeForce RTX 5070 Ti' },
+      ],
+      names,
+    );
+    expect(usage).toEqual([{ cudaIndex: 0, dedicatedMb: 6000, otherMb: 6000 }]);
   });
 });

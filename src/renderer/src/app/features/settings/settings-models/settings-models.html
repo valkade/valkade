@@ -1116,7 +1116,11 @@
 
               <hr class='settings-divider' />
 
-              <details class='advanced-tuning' [attr.data-tutorial]="connection.provider === 'llamacpp' ? 'sources-advanced-section' : null">
+              <details
+                class='advanced-tuning'
+                [attr.data-tutorial]="connection.provider === 'llamacpp' ? 'sources-advanced-section' : null"
+                (toggle)="connection.provider === 'llamacpp' && $any($event.target).open && s.refreshManagedVramUsage()"
+              >
                 <summary [attr.data-tutorial]="connection.provider === 'llamacpp' ? 'sources-advanced' : null">Advanced</summary>
                 <div class='form-section'>
                 @if (connection.provider === 'llamacpp') {

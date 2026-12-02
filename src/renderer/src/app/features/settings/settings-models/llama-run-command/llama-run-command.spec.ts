@@ -2,7 +2,7 @@ import { signal } from '@angular/core';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import { Subject } from 'rxjs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CudaGpuDevice, GgufProfile, LlamaFlagCatalog, ManagedMtpHead } from '@shared/index';
+import type { CudaGpuDevice, GgufProfile, GpuVramCardUsage, LlamaFlagCatalog, ManagedMtpHead } from '@shared/index';
 import { ElectronService } from '../../../../core/electron.service';
 import { lucideAppProviders } from '../../../../lucide-setup';
 import { SettingsStore } from '../../settings/settings-store';
@@ -21,11 +21,12 @@ function setup(opts: {
   totalRam?: number | null;
 }) {
   const command = signal(opts.command ?? `${BASE} -dev CUDA1`);
+  const selectedModel = signal({ id: 'm1' });
   const beforePersistHooks = new Set<() => void>();
   const store = {
     selectedLlamaCppManaged: () => ({ chatRunCommand: command(), embeddingRunCommand: '' }),
     selectedResolved: () => ({ optimizationPreset: 'generic', maxOutputTokens: 0 }),
-    selectedModel: () => ({ id: 'm1' }),
+    selectedModel,
     cudaGpus: signal(opts.gpus ?? [RTX5090, RTX5070TI]),
     managedGgufPath: () => '/m/gemma.gguf',
     managedMtpCompanionPath: () => '/m/mtp-gemma.gguf',
@@ -33,7 +34,7 @@ function setup(opts: {
     managedGgufSizeBytes: () => null,
     managedGgufProfile: signal(opts.profile ?? null),
     managedDraftModelBytes: () => undefined,
-    managedVramUsage: signal([]),
+    managedVramUsage: signal<GpuVramCardUsage[]>([]),
     managedGpuAdvice: () => ({ mode: 'single', primaryCudaIndex: 0, reason: '', tensorSplit: '31,16' }),
     managedMtpHead: signal(opts.head ?? null),
     managedLlamaPortToken: '{{PORT}}',
@@ -51,6 +52,7 @@ function setup(opts: {
   const electron = {
     llamaServerNctx$: new Subject<Record<string, number>>(),
     llamaServerLifecycle$: new Subject<unknown>(),
+    llamaServerProcessExit$: new Subject<unknown>(),
     llamaServerFlagCatalog: vi.fn(
       async (): Promise<{ ok: true; catalog: LlamaFlagCatalog } | { ok: false; error: string }> => ({
         ok: false,
@@ -58,8 +60,8 @@ function setup(opts: {
       }),
     ),
     llamaServerLaunchedCommand: vi.fn(async () => ({ ok: true as const, command: null })),
-    llamaServerVramUsage: vi.fn(async () => []),
-    llamaServerGgufSize: vi.fn(async () => null),
+    llamaServerVramUsage: vi.fn(async (): Promise<GpuVramCardUsage[]> => []),
+    llamaServerGgufSize: vi.fn(async (_payload?: { path: string }): Promise<number | null> => null),
     llamaServerTotalRam: vi.fn(async () => opts.totalRam ?? null),
     openFileDialog: vi.fn(),
   };
@@ -406,5 +408,99 @@ describe('--mmproj flag editing', () => {
     cmp.flagQuery.set('--mmproj /models/b.gguf --ctx-size 8192');
     cmp.onQueryEnter({ preventDefault() {} } as Event);
     expect(command()).toContain('--ctx-size 8192');
+  });
+});
+
+describe('live VRAM refresh', () => {
+  it('refreshes VRAM on process exit, window focus, model switch, and periodic polling while idle', async () => {
+    vi.useFakeTimers();
+    try {
+      const { fixture, store, electron } = setup({});
+      electron.llamaServerVramUsage.mockResolvedValue([{ cudaIndex: 0, dedicatedMb: 6000, otherMb: 6000 }]);
+      await render(fixture);
+      expect(electron.llamaServerVramUsage).toHaveBeenCalledTimes(1);
+
+      electron.llamaServerVramUsage.mockResolvedValue([{ cudaIndex: 0, dedicatedMb: 2000, otherMb: 2000 }]);
+      electron.llamaServerProcessExit$.next({ modelId: 'm1', stream: 'chat', code: 0, signal: null });
+      await vi.waitFor(() => expect(store.managedVramUsage()[0]?.otherMb).toBe(2000));
+
+      electron.llamaServerVramUsage.mockResolvedValue([{ cudaIndex: 0, dedicatedMb: 1500, otherMb: 1500 }]);
+      window.dispatchEvent(new Event('focus'));
+      await vi.waitFor(() => expect(store.managedVramUsage()[0]?.otherMb).toBe(1500));
+
+      electron.llamaServerVramUsage.mockResolvedValue([{ cudaIndex: 0, dedicatedMb: 1200, otherMb: 1200 }]);
+      store.selectedModel.set({ id: 'm2' });
+      fixture.detectChanges();
+      await vi.waitFor(() => expect(store.managedVramUsage()[0]?.otherMb).toBe(1200));
+
+      // Even with no server running (idle), periodic polling still refreshes.
+      electron.llamaServerVramUsage.mockResolvedValue([{ cudaIndex: 0, dedicatedMb: 800, otherMb: 800 }]);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(store.managedVramUsage()[0]?.otherMb).toBe(800);
+
+      fixture.destroy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the previous reading on a transient empty sample and ignores out-of-order replies', async () => {
+    const { fixture, store, electron } = setup({});
+    await render(fixture);
+
+    let resolveSlow!: (usage: GpuVramCardUsage[]) => void;
+    const slow = new Promise<GpuVramCardUsage[]>((resolve) => {
+      resolveSlow = resolve;
+    });
+    electron.llamaServerVramUsage.mockReturnValueOnce(slow);
+    window.dispatchEvent(new Event('focus'));
+
+    electron.llamaServerVramUsage.mockResolvedValueOnce([{ cudaIndex: 0, dedicatedMb: 3000, otherMb: 3000 }]);
+    window.dispatchEvent(new Event('focus'));
+    await vi.waitFor(() => expect(store.managedVramUsage()[0]?.otherMb).toBe(3000));
+
+    // Stale earlier call resolving late must not overwrite the newer reading.
+    resolveSlow([{ cudaIndex: 0, dedicatedMb: 9000, otherMb: 9000 }]);
+    await Promise.resolve();
+    expect(store.managedVramUsage()[0]?.otherMb).toBe(3000);
+
+    // Transient empty result must not wipe a valid reading while GPUs are present.
+    electron.llamaServerVramUsage.mockResolvedValueOnce([]);
+    window.dispatchEvent(new Event('focus'));
+    await Promise.resolve();
+    expect(store.managedVramUsage()[0]?.otherMb).toBe(3000);
+    fixture.destroy();
+  });
+
+  it('accounts for --mmproj projector bytes in the VRAM gauge when set and drops them when removed', async () => {
+    const profile: GgufProfile = {
+      contextTrain: 4096,
+      embeddingOut: 4096,
+      nextnLayers: 0,
+      tensorBytes: 4 * 1024 ** 3,
+      hostBytes: 0,
+      headBytes: 0,
+      recurrentStateBytes: 0,
+      fullKeys: 8192,
+      fullValues: 8192,
+      maxFullKey: 1024,
+      swaKeys: 0,
+      swaValues: 0,
+      slidingWindow: 0,
+      cacheLengths: [256],
+    };
+    const { fixture, electron, command } = setup({
+      command: `${BASE} -dev CUDA1 --mmproj /m/mmproj.gguf`,
+      profile,
+    });
+    electron.llamaServerGgufSize.mockImplementation(async (payload?: { path: string }) =>
+      payload?.path === '/m/mmproj.gguf' ? 2 * 1024 ** 3 : null,
+    );
+    const withMmproj = (await render(fixture)).querySelectorAll('.run-gauge')[1]?.textContent ?? '';
+    expect(withMmproj).toMatch(/About 6\.\d of 15\.9 GB/);
+
+    command.set(`${BASE} -dev CUDA1`);
+    const withoutMmproj = (await render(fixture)).querySelectorAll('.run-gauge')[1]?.textContent ?? '';
+    expect(withoutMmproj).toMatch(/About 4\.\d of 15\.9 GB/);
   });
 });
