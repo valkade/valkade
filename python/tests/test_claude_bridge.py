@@ -867,8 +867,9 @@ def test_mcp_browser_tools_follow_header_setting_mode_and_subagent(monkeypatch) 
         'browser_scroll',
         'browser_press_key',
         'browser_history',
+        'browser_video_control',
     }
-    reads = {'browser_tabs', 'browser_snapshot', 'browser_screenshot', 'browser_wait'}
+    reads = {'browser_tabs', 'browser_snapshot', 'browser_screenshot', 'browser_wait', 'browser_video_state', 'browser_video_overlays'}
 
     def names(headers: dict[str, str]) -> set[str]:
         with TestClient(app) as client:

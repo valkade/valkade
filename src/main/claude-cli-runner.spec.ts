@@ -2253,17 +2253,19 @@ describe('integrated browser tools on the Claude Code bridge', () => {
   it('auto-allows reads, leaves actions to the approval card, and hides actions in Ask mode', () => {
     const editor = buildClaudeCliArgs({ ...base, applyMode: true, composerMode: 'agent', allowBrowserControl: true });
     expect(listAfter(editor, '--allowedTools')).toEqual(
-      expect.arrayContaining(['mcp__valkade__browser_tabs', 'mcp__valkade__browser_snapshot', 'mcp__valkade__browser_screenshot', 'mcp__valkade__browser_wait']),
+      expect.arrayContaining(['mcp__valkade__browser_tabs', 'mcp__valkade__browser_snapshot', 'mcp__valkade__browser_screenshot', 'mcp__valkade__browser_wait', 'mcp__valkade__browser_video_state', 'mcp__valkade__browser_video_overlays']),
     );
     expect(listAfter(editor, '--allowedTools')).not.toContain('mcp__valkade__browser_click');
     expect(listAfter(editor, '--allowedTools')).not.toContain('mcp__valkade__browser_scroll');
+    expect(listAfter(editor, '--allowedTools')).not.toContain('mcp__valkade__browser_video_control');
     expect(listAfter(editor, '--disallowedTools')).not.toContain('mcp__valkade__browser_click');
     expect(listAfter(editor, '--disallowedTools')).not.toContain('mcp__valkade__browser_press_key');
+    expect(listAfter(editor, '--disallowedTools')).not.toContain('mcp__valkade__browser_video_control');
     expect(editor.join('\n')).toContain('browser_snapshot');
 
     const ask = buildClaudeCliArgs({ ...base, applyMode: false, composerMode: 'ask', allowBrowserControl: true });
     expect(listAfter(ask, '--allowedTools')).toEqual(
-      expect.arrayContaining(['mcp__valkade__browser_snapshot', 'mcp__valkade__browser_screenshot', 'mcp__valkade__browser_wait']),
+      expect.arrayContaining(['mcp__valkade__browser_snapshot', 'mcp__valkade__browser_screenshot', 'mcp__valkade__browser_wait', 'mcp__valkade__browser_video_state', 'mcp__valkade__browser_video_overlays']),
     );
     expect(listAfter(ask, '--disallowedTools')).toEqual(
       expect.arrayContaining([
@@ -2273,12 +2275,13 @@ describe('integrated browser tools on the Claude Code bridge', () => {
         'mcp__valkade__browser_scroll',
         'mcp__valkade__browser_press_key',
         'mcp__valkade__browser_history',
+        'mcp__valkade__browser_video_control',
       ]),
     );
 
     const off = buildClaudeCliArgs({ ...base, applyMode: true, composerMode: 'agent' });
     expect(listAfter(off, '--disallowedTools')).toEqual(
-      expect.arrayContaining(['mcp__valkade__browser_tabs', 'mcp__valkade__browser_wait', 'mcp__valkade__browser_click', 'mcp__valkade__browser_history']),
+      expect.arrayContaining(['mcp__valkade__browser_tabs', 'mcp__valkade__browser_wait', 'mcp__valkade__browser_video_state', 'mcp__valkade__browser_video_overlays', 'mcp__valkade__browser_click', 'mcp__valkade__browser_history', 'mcp__valkade__browser_video_control']),
     );
   });
 
@@ -2286,18 +2289,27 @@ describe('integrated browser tools on the Claude Code bridge', () => {
     expect(isReadOnlyValkadeBridgeTool('mcp__valkade__browser_snapshot')).toBe(true);
     expect(isReadOnlyValkadeBridgeTool('mcp__valkade__browser_wait')).toBe(true);
     expect(isReadOnlyValkadeBridgeTool('mcp__valkade__browser_screenshot')).toBe(true);
+    expect(isReadOnlyValkadeBridgeTool('mcp__valkade__browser_video_state')).toBe(true);
+    expect(isReadOnlyValkadeBridgeTool('mcp__valkade__browser_video_overlays')).toBe(true);
     expect(isReadOnlyValkadeBridgeTool('mcp__valkade__browser_click')).toBe(false);
     expect(isReadOnlyValkadeBridgeTool('mcp__valkade__browser_hover')).toBe(false);
     expect(isReadOnlyValkadeBridgeTool('mcp__valkade__browser_scroll')).toBe(false);
     expect(isReadOnlyValkadeBridgeTool('mcp__valkade__browser_press_key')).toBe(false);
     expect(isReadOnlyValkadeBridgeTool('mcp__valkade__browser_history')).toBe(false);
+    expect(isReadOnlyValkadeBridgeTool('mcp__valkade__browser_video_control')).toBe(false);
     expect(formatClaudeToolLabel('mcp__valkade__browser_navigate')).toBe('Open page in browser');
     expect(formatClaudeToolLabel('mcp__valkade__browser_wait')).toBe('Wait for browser page');
     expect(formatClaudeToolLabel('mcp__valkade__browser_screenshot')).toBe('Screenshot browser page');
+    expect(formatClaudeToolLabel('mcp__valkade__browser_video_state')).toBe('Inspect browser video');
+    expect(formatClaudeToolLabel('mcp__valkade__browser_video_overlays')).toBe('Inspect video skip/ad overlays');
+    expect(formatClaudeToolLabel('mcp__valkade__browser_video_control')).toBe('Control browser video');
     expect(formatClaudeToolLabel('mcp__valkade__browser_scroll')).toBe('Scroll in browser');
     expect(toolPillLabel({ streamTag: 'tool-trail:1', label: 'mcp__valkade__browser_click', text: '', toolTarget: '' }).verb).toBe('Click');
     expect(toolPillLabel({ streamTag: 'tool-trail:1', label: 'mcp__valkade__browser_hover', text: '', toolTarget: '' }).verb).toBe('Hover');
     expect(toolPillLabel({ streamTag: 'tool-trail:1', label: 'mcp__valkade__browser_history', text: '', toolTarget: '' }).verb).toBe('History');
     expect(toolPillLabel({ streamTag: 'tool-trail:1', label: 'mcp__valkade__browser_screenshot', text: '', toolTarget: '' }).verb).toBe('Screenshot page');
+    expect(toolPillLabel({ streamTag: 'tool-trail:1', label: 'mcp__valkade__browser_video_state', text: '', toolTarget: '' }).verb).toBe('Inspect video');
+    expect(toolPillLabel({ streamTag: 'tool-trail:1', label: 'mcp__valkade__browser_video_overlays', text: '', toolTarget: '' }).verb).toBe('Inspect video overlays');
+    expect(toolPillLabel({ streamTag: 'tool-trail:1', label: 'mcp__valkade__browser_video_control', text: '', toolTarget: '' }).verb).toBe('Control video');
   });
 });

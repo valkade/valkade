@@ -24,6 +24,19 @@ import {
 } from './ax-snapshot';
 import type { CdpSession } from './cdp-session';
 import type { RefTable } from './element-refs';
+import {
+  controlVideo,
+  inspectVideos,
+  type VideoControlOptions,
+  type VideoControlResult,
+  type VideoInspectOptions,
+  type VideoInspectResult,
+} from './video-hook';
+import {
+  inspectVideoOverlays,
+  type VideoOverlayInspectOptions,
+  type VideoOverlayInspectResult,
+} from './video-overlays';
 
 export type AgentScrollDirection = 'down' | 'up' | 'left' | 'right';
 export type AgentHistoryAction = 'back' | 'forward' | 'reload';
@@ -438,6 +451,44 @@ export class CdpController {
       }
       await wait(Math.min(WAIT_POLL_MS, remaining));
     }
+  }
+
+  /** Read-only HTML5 `<video>` inspection via an isolated-world CDP hook. */
+  async videoState(opts: VideoInspectOptions & { expectLabel?: string } = {}): Promise<VideoInspectResult> {
+    const ref = opts.ref?.trim() || undefined;
+    if (ref) this.resolve(ref, opts.expectLabel);
+    return inspectVideos(this.host.cdp, this.host.refs, {
+      ...(ref ? { ref } : {}),
+      ...(opts.videoIndex !== undefined ? { videoIndex: opts.videoIndex } : {}),
+      ...(opts.includeCues !== undefined ? { includeCues: opts.includeCues } : {}),
+      ...(opts.includeControls !== undefined ? { includeControls: opts.includeControls } : {}),
+    });
+  }
+
+  /** Read-only inspection of video player overlays (skip buttons, ad close buttons, countdowns, ad badges). */
+  async videoOverlays(opts: VideoOverlayInspectOptions & { expectLabel?: string } = {}): Promise<VideoOverlayInspectResult> {
+    const ref = opts.ref?.trim() || undefined;
+    if (ref) this.resolve(ref, opts.expectLabel);
+    return inspectVideoOverlays(this.host.cdp, this.host.refs, {
+      ...(ref ? { ref } : {}),
+      ...(opts.videoIndex !== undefined ? { videoIndex: opts.videoIndex } : {}),
+    });
+  }
+
+  /** Mutating HTML5 `<video>` control via an isolated-world CDP hook (with userGesture). */
+  async videoControl(
+    lease: ControlLease,
+    opts: VideoControlOptions & { expectLabel?: string },
+  ): Promise<VideoControlResult> {
+    this.assertLive(lease);
+    const ref = opts.ref?.trim() || undefined;
+    if (ref) this.resolve(ref, opts.expectLabel);
+    const result = await controlVideo(this.host.cdp, this.host.refs, {
+      ...opts,
+      ...(ref ? { ref } : {}),
+    });
+    this.assertLive(lease);
+    return result;
   }
 
   async type(lease: ControlLease, ref: string, text: string, opts: { expectLabel?: string; submit?: boolean; clear?: boolean } = {}): Promise<PageResult> {

@@ -64,7 +64,45 @@ try {
           '<img id="gallery" alt="" src="' + MAGENTA_SVG + '" style="position:absolute;left:300px;top:950px;width:100px;height:70px;display:block">' +
           '<canvas id="chart" aria-label="Yellow Chart" width="90" height="60" style="position:absolute;left:450px;top:20px;width:90px;height:60px;display:block"></canvas>' +
           '<svg id="diagram" width="80" height="60" style="position:absolute;left:560px;top:20px;display:block"><rect width="80" height="60" fill="rgb(0,255,255)"/></svg>' +
-          '<script>window._keys=[];window.addEventListener("keydown",(e)=>window._keys.push(e.key));const c=document.getElementById("chart").getContext("2d");c.fillStyle="rgb(255,255,0)";c.fillRect(0,0,90,60);</script>' +
+          '<div id="player" class="html5-video-player ad-showing ytp-autohide" style="position:absolute;left:300px;top:140px;width:160px;height:90px" onmouseenter="this.classList.remove(\\'ytp-autohide\\');const bar=document.getElementById(\\'custom-controls\\');bar.style.opacity=\\'1\\';bar.style.pointerEvents=\\'auto\\'" onmouseleave="this.classList.add(\\'ytp-autohide\\');const bar=document.getElementById(\\'custom-controls\\');bar.style.opacity=\\'0\\';bar.style.pointerEvents=\\'none\\'">' +
+            '<video id="clip" aria-label="Demo Clip" muted playsinline style="width:160px;height:90px;display:block;background:rgb(0,180,0)"></video>' +
+            '<div id="custom-controls" class="ytp-chrome-bottom" style="position:absolute;left:0;right:0;top:44px;height:20px;opacity:0;pointer-events:none;display:flex;gap:2px;z-index:2">' +
+              '<button id="ctrl-play" class="ytp-play-button" aria-label="Play (k)" style="width:24px;height:18px;font-size:9px">Play</button>' +
+              '<button id="ctrl-settings" class="ytp-settings-button" aria-label="Settings" aria-expanded="false" style="width:28px;height:18px;font-size:9px" onclick="window._settingsOpened=true;this.setAttribute(\\'aria-expanded\\',\\'true\\')">Set</button>' +
+              '<button id="ctrl-fs" class="ytp-fullscreen-button" aria-label="Full screen (f)" style="width:24px;height:18px;font-size:9px">FS</button>' +
+              '<input id="ctrl-seek" type="range" aria-label="Seek slider" min="0" max="100" value="25" style="width:40px;height:14px">' +
+              '<div style="display:none"><button id="closed-menu-item">Quality 1080p</button></div>' +
+            '</div>' +
+            '<span id="ad-badge" class="ytp-ad-simple-ad-badge" style="position:absolute;left:4px;top:4px;font-size:10px;background:#fff">Ad 1 of 2 · 0:15</span>' +
+            '<button id="skip-ad" class="ytp-skip-ad-button" style="position:absolute;right:4px;bottom:4px;width:64px;height:22px;font-size:10px" onclick="window._adSkipped=(window._adSkipped||0)+1;if(window._adSkipped===1){document.getElementById(\\'ad-badge\\').textContent=\\'Sponsored (2 of 2) · 0:08\\';}else{document.getElementById(\\'player\\').classList.remove(\\'ad-showing\\');document.getElementById(\\'ad-badge\\').style.display=\\'none\\';document.getElementById(\\'close-ad\\').style.display=\\'none\\';document.getElementById(\\'ad-countdown\\').style.display=\\'none\\';this.style.display=\\'none\\';}">Skip Ad</button>' +
+            '<button id="close-ad" class="ytp-ad-overlay-close-button" aria-label="Close ad" style="position:absolute;right:4px;top:4px;width:20px;height:20px;font-size:10px" onclick="window._adClosed=true;this.style.display=\\'none\\'">×</button>' +
+            '<div id="ad-countdown" class="ytp-ad-preview-text" style="position:absolute;left:4px;bottom:4px;width:58px;height:16px;font-size:10px;background:#fff">Skip in 4</div>' +
+            '<button id="hidden-skip" class="ytp-skip-ad-button" style="position:absolute;left:4px;top:24px;width:50px;height:18px;opacity:0">Skip Ad</button>' +
+          '</div>' +
+          '<button id="page-close" style="position:absolute;left:10px;top:320px;width:60px;height:24px">Close</button>' +
+          '<script>' +
+            'window._keys=[];window.addEventListener("keydown",(e)=>window._keys.push(e.key));' +
+            'const c=document.getElementById("chart").getContext("2d");c.fillStyle="rgb(255,255,0)";c.fillRect(0,0,90,60);' +
+            'const vc=document.createElement("canvas");vc.width=160;vc.height=90;const vx=vc.getContext("2d");vx.fillStyle="rgb(0,180,0)";vx.fillRect(0,0,160,90);' +
+            'const vid=document.getElementById("clip");' +
+            'const tr=vid.addTextTrack("captions","English","en");tr.mode="disabled";' +
+            'if(typeof VTTCue==="function"){tr.addCue(new VTTCue(0,120,"Demo caption cue"));}' +
+            'window._videoReady=false;' +
+            '(function(){' +
+              'const stream=vc.captureStream(15);' +
+              'const rec=new MediaRecorder(stream,{mimeType:"video/webm"});' +
+              'const chunks=[];' +
+              'rec.ondataavailable=(e)=>{if(e.data&&e.data.size)chunks.push(e.data);};' +
+              'rec.onstop=()=>{' +
+                'stream.getTracks().forEach((t)=>t.stop());' +
+                'vid.addEventListener("loadeddata",()=>{window._videoReady=true;},{once:true});' +
+                'vid.src=URL.createObjectURL(new Blob(chunks,{type:"video/webm"}));' +
+              '};' +
+              'rec.start();' +
+              'let tick=0;const iv=setInterval(()=>{vx.fillStyle=tick++%2?"rgb(0,200,0)":"rgb(0,180,0)";vx.fillRect(0,0,160,90);},50);' +
+              'setTimeout(()=>{clearInterval(iv);rec.stop();},450);' +
+            '})();' +
+          '</script>' +
           '</body></html>';
         const step = (name) => console.log('[smoke] ' + name);
         const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -204,6 +242,96 @@ try {
             unnamedResults.some((p) => p.w === 80 && p.h === 60 && p.bgra[0] === 255 && p.bgra[1] === 255 && p.bgra[2] === 0),
             'cyan svg captured accurately: ' + JSON.stringify(unnamedResults),
           );
+
+          step('agent HTML5 video hook: isolated world, playback control, seek, step_frame, captions, events, and frame capture');
+          await until(async () => (await host.wc.executeJavaScript('window._videoReady === true')) === true, 'video blob loaded');
+          const vidState0 = await agent.videoState('sess-1', { tabId });
+          assert.equal(vidState0.videos.length, 1, 'found HTML5 video');
+          const v0 = vidState0.videos[0];
+          assert.equal(v0.label, 'video "Demo Clip"');
+          assert.ok(v0.ref, 'video has a RefTable ref');
+          assert.equal(v0.sourceType, 'blob');
+          assert.equal(v0.textTracks.length, 1, 'textTrack discovered');
+          assert.equal(await host.wc.executeJavaScript('typeof window.__valkadeVideoHook'), 'undefined', 'video hook stays invisible to page main world');
+
+          const played = await agent.videoControl('sess-1', { tabId, ref: v0.ref, action: 'play' });
+          assert.equal(played.video.paused, false, 'video play succeeded with userGesture');
+          assert.ok(played.video.recentEvents.some((e) => e.type === 'play'), 'play event recorded by hook');
+
+          const rated = await agent.videoControl('sess-1', { tabId, ref: v0.ref, action: 'set_rate', rate: 1.5 });
+          assert.equal(rated.video.playbackRate, 1.5, 'playbackRate updated');
+
+          const vol = await agent.videoControl('sess-1', { tabId, ref: v0.ref, action: 'set_volume', volume: 0.4 });
+          assert.equal(vol.video.volume, 0.4, 'volume updated');
+
+          const sought = await agent.videoControl('sess-1', { tabId, ref: v0.ref, action: 'seek', timeSeconds: 0.1 });
+          assert.ok(sought.video.currentTime >= 0.05, 'video seek moved currentTime');
+
+          const stepped = await agent.videoControl('sess-1', { tabId, ref: v0.ref, action: 'step_frame', frames: 3 });
+          assert.equal(stepped.video.paused, true, 'step_frame pauses playback');
+          assert.ok(stepped.video.recentEvents.some((e) => e.type === 'seeked'), 'seeked event recorded by hook');
+
+          const caps = await agent.videoControl('sess-1', { tabId, ref: v0.ref, action: 'captions', captionsMode: 'showing', captionsTrack: 'en' });
+          assert.equal(caps.video.textTracks[0].mode, 'showing', 'captions track enabled');
+          assert.ok(caps.video.activeCues.some((c) => c.text.includes('Demo caption cue')), 'active caption cue read');
+
+          const vidShot = await agent.screenshot('sess-1', { tabId, ref: v0.ref });
+          const vidPx = centerBgra(vidShot.dataBase64);
+          assert.equal(vidPx.w, 160, 'video element screenshot width');
+          assert.equal(vidPx.h, 90, 'video element screenshot height');
+
+          step('agent video overlays: detect sequential 2-ad pod, skip_ad, ad_close, countdown, ignore hidden/distant close, and step through pod');
+          const ov1 = await agent.videoOverlays('sess-1', { tabId });
+          assert.equal(ov1.adDetected, true, 'adDetected is true');
+          assert.deepEqual(ov1.adPod, { current: 1, total: 2, remainingAfterCurrent: 1 }, 'parsed Ad 1 of 2 pod');
+          assert.equal(ov1.adRemainingSeconds, 15, 'parsed 0:15 remaining');
+          assert.equal(ov1.videos.length, 1, 'video overlay group returned');
+          const ovList = ov1.videos[0].overlays;
+          const skipBtn = ovList.find((o) => o.kind === 'skip_ad' && o.actionable);
+          const closeBtn = ovList.find((o) => o.kind === 'ad_close' && o.actionable);
+          const countdown = ovList.find((o) => o.kind === 'ad_countdown');
+          assert.ok(skipBtn && skipBtn.ref, 'clickable skip_ad ref detected: ' + JSON.stringify(ovList));
+          assert.ok(closeBtn && closeBtn.ref, 'clickable ad_close ref detected: ' + JSON.stringify(ovList));
+          assert.ok(countdown && !countdown.actionable && countdown.countdownSeconds === 4, 'ad_countdown parsed 4s');
+          assert.equal(ovList.filter((o) => o.kind === 'skip_ad').length, 1, 'opacity:0 hidden skip button excluded');
+          assert.equal(ovList.filter((o) => o.kind === 'ad_close').length, 1, 'distant page Close button excluded');
+          await agent.click('sess-1', { tabId, ref: skipBtn.ref });
+          assert.equal(await host.wc.executeJavaScript('window._adSkipped'), 1, 'first skip transitioned to Ad 2 of 2');
+
+          const ov2 = await agent.videoOverlays('sess-1', { tabId });
+          assert.equal(ov2.adDetected, true, 'adDetected remains true for Ad 2 of 2');
+          assert.deepEqual(ov2.adPod, { current: 2, total: 2, remainingAfterCurrent: 0 }, 'parsed Sponsored (2 of 2) pod');
+          assert.equal(ov2.adRemainingSeconds, 8, 'parsed 0:08 remaining');
+          const skipBtn2 = ov2.videos[0].overlays.find((o) => o.kind === 'skip_ad' && o.actionable);
+          assert.ok(skipBtn2 && skipBtn2.ref, 'Ad 2 skip_ad ref detected');
+          await agent.click('sess-1', { tabId, ref: skipBtn2.ref });
+          assert.equal(await host.wc.executeJavaScript('window._adSkipped'), 2, 'second skip cleared ad pod');
+
+          const ov3 = await agent.videoOverlays('sess-1', { tabId });
+          assert.equal(ov3.adDetected, false, 'adDetected cleared after sequential pod finished: ' + JSON.stringify(ov3));
+          assert.equal(ov3.adPod, undefined, 'adPod cleared after sequential pod finished');
+
+          step('agent video_state custom control schema: hover-hidden discovery -> hover reveal -> click settings ref');
+          // Move pointer off player so auto-hide engages (as in a real player when user isn't hovering).
+          await agent.hover('sess-1', { tabId, ref: ref('button "Paint"') });
+          const hiddenVidState = await agent.videoState('sess-1', { tabId, ref: v0.ref });
+          const hiddenControls = hiddenVidState.videos[0].controls;
+          assert.equal(hiddenControls.controlsAutoHidden, true, 'videoState detected auto-hidden custom controls');
+          const playCtrl0 = hiddenControls.items.find((c) => c.kind === 'play_pause');
+          const settingsCtrl0 = hiddenControls.items.find((c) => c.kind === 'settings');
+          const fsCtrl0 = hiddenControls.items.find((c) => c.kind === 'fullscreen');
+          const seekCtrl0 = hiddenControls.items.find((c) => c.kind === 'seek_bar');
+          assert.ok(playCtrl0 && playCtrl0.visibility === 'hover_hidden' && playCtrl0.shortcut === 'k', 'play_pause shortcut & hover_hidden detected');
+          assert.ok(settingsCtrl0 && settingsCtrl0.ref && settingsCtrl0.visibility === 'hover_hidden' && settingsCtrl0.expanded === false, 'settings control detected');
+          assert.ok(fsCtrl0 && fsCtrl0.shortcut === 'f', 'fullscreen shortcut detected');
+          assert.ok(seekCtrl0 && seekCtrl0.valueNow === 25, 'seek_bar slider value detected');
+          assert.equal(hiddenControls.items.some((c) => c.kind === 'quality'), false, 'display:none closed submenu excluded');
+          await agent.hover('sess-1', { tabId, ref: v0.ref });
+          const afterHoverVid = await agent.videoState('sess-1', { tabId, ref: v0.ref });
+          const settingsCtrl1 = afterHoverVid.videos[0].controls.items.find((c) => c.kind === 'settings');
+          assert.ok(settingsCtrl1 && settingsCtrl1.visibility === 'visible', 'hover revealed custom controls');
+          await agent.click('sess-1', { tabId, ref: settingsCtrl1.ref });
+          assert.equal(await host.wc.executeJavaScript('window._settingsOpened === true'), true, 'clicking custom settings ref worked');
 
           step('take-over');
           manager.dispatchUserInput(tabId, { kind: 'key', type: 'down', key: 'x', code: 'KeyX', modifiers: [], repeat: false });

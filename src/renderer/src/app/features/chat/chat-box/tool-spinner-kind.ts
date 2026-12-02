@@ -71,6 +71,8 @@ const WEB_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
   'browser_snapshot',
   'browser_screenshot',
   'browser_wait',
+  'browser_video_state',
+  'browser_video_overlays',
   'browser_navigate',
   'browser_click',
   'browser_hover',
@@ -78,6 +80,7 @@ const WEB_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
   'browser_scroll',
   'browser_press_key',
   'browser_history',
+  'browser_video_control',
   'WebSearch',
   'WebFetch',
 ]);

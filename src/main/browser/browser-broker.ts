@@ -29,6 +29,20 @@ import {
   type AgentScrollDirection,
 } from './cdp/cdp-controller';
 import {
+  VIDEO_CAPTION_MODES,
+  VIDEO_CONTROL_ACTIONS,
+  VIDEO_INDEX_MAX,
+  VIDEO_RATE_MAX,
+  VIDEO_RATE_MIN,
+  VIDEO_SEEK_MAX_SECONDS,
+  VIDEO_STEP_FRAMES_MAX,
+  VIDEO_STEP_FRAMES_MIN,
+  VIDEO_VOLUME_MAX,
+  VIDEO_VOLUME_MIN,
+  type VideoCaptionMode,
+  type VideoControlAction,
+} from './cdp/video-hook';
+import {
   blockedAgentKeyReason,
   electronKeyCode,
   normalizeAgentKey,
@@ -40,6 +54,8 @@ export const BROWSER_BROKER_OPS = [
   'snapshot',
   'screenshot',
   'wait',
+  'video_state',
+  'video_overlays',
   'navigate',
   'click',
   'hover',
@@ -47,6 +63,7 @@ export const BROWSER_BROKER_OPS = [
   'scroll',
   'key',
   'history',
+  'video_control',
 ] as const;
 export type BrowserBrokerOp = (typeof BROWSER_BROKER_OPS)[number];
 
@@ -55,6 +72,8 @@ const BODY_LIMITS: Record<BrowserBrokerOp, number> = {
   snapshot: 2048,
   screenshot: 2048,
   wait: 2048,
+  video_state: 2048,
+  video_overlays: 2048,
   navigate: 4096,
   click: 2048,
   hover: 2048,
@@ -62,12 +81,15 @@ const BODY_LIMITS: Record<BrowserBrokerOp, number> = {
   scroll: 2048,
   key: 2048,
   history: 2048,
+  video_control: 2048,
 };
 const RESPONSE_LIMITS: Record<BrowserBrokerOp, number> = {
   tabs: 16_384,
   snapshot: 262_144,
   screenshot: 4 * 1024 * 1024,
   wait: 16_384,
+  video_state: 65_536,
+  video_overlays: 65_536,
   navigate: 16_384,
   click: 16_384,
   hover: 16_384,
@@ -75,10 +97,13 @@ const RESPONSE_LIMITS: Record<BrowserBrokerOp, number> = {
   scroll: 16_384,
   key: 16_384,
   history: 16_384,
+  video_control: 32_768,
 };
 const MOUSE_BUTTONS: ReadonlySet<BrowserMouseButton> = new Set(['left', 'right', 'middle']);
 const SCROLL_DIRECTIONS: ReadonlySet<AgentScrollDirection> = new Set(['down', 'up', 'left', 'right']);
 const HISTORY_ACTIONS: ReadonlySet<AgentHistoryAction> = new Set(['back', 'forward', 'reload']);
+const VIDEO_ACTIONS: ReadonlySet<VideoControlAction> = new Set(VIDEO_CONTROL_ACTIONS);
+const CAPTION_MODES: ReadonlySet<VideoCaptionMode> = new Set(VIDEO_CAPTION_MODES);
 const MAX_IN_FLIGHT = 8;
 const MAX_PER_SESSION = 3;
 const SESSION_ID_RE = /^[A-Za-z0-9._:-]{1,160}$/;
@@ -178,6 +203,29 @@ function optionalShortString(body: Record<string, unknown>, field: string, maxLe
   const raw = body[field];
   if (raw === undefined || raw === null || raw === '') return undefined;
   if (typeof raw !== 'string' || raw.length > maxLen) throw new BadRequest(`${field} must be a string of at most ${maxLen} characters.`);
+  return raw;
+}
+
+function optionalVideoIndex(body: Record<string, unknown>): number | undefined {
+  const raw = body['video_index'];
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 0 || raw > VIDEO_INDEX_MAX) {
+    throw new BadRequest(`video_index must be an integer between 0 and ${VIDEO_INDEX_MAX}.`);
+  }
+  return raw;
+}
+
+function optionalFiniteNumber(
+  body: Record<string, unknown>,
+  field: string,
+  min: number,
+  max: number,
+): number | undefined {
+  const raw = body[field];
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < min || raw > max) {
+    throw new BadRequest(`${field} must be a number between ${min} and ${max}.`);
+  }
   return raw;
 }
 
@@ -324,6 +372,64 @@ async function run(op: BrowserBrokerOp, sessionId: string, body: Record<string, 
       const page = await agent.pressKey(sessionId, { ...tab, key, ...(modifiers ? { modifiers } : {}) });
       return { tab_id: page.tabId, url: page.url, title: page.title, navigated: page.navigated === true };
     }
+    case 'video_state': {
+      const ref = optionalRef(body);
+      const videoIndex = optionalVideoIndex(body);
+      if (ref && videoIndex !== undefined) {
+        throw new BadRequest('Specify either ref or video_index, not both.');
+      }
+      const rawIncludeCues = body['include_cues'];
+      if (rawIncludeCues !== undefined && typeof rawIncludeCues !== 'boolean') {
+        throw new BadRequest('include_cues must be a boolean.');
+      }
+      const rawIncludeControls = body['include_controls'];
+      if (rawIncludeControls !== undefined && typeof rawIncludeControls !== 'boolean') {
+        throw new BadRequest('include_controls must be a boolean.');
+      }
+      const label = ref ? optionalLabel(body) : undefined;
+      const state = await agent.videoState(sessionId, {
+        ...tab,
+        ...(ref ? { ref } : {}),
+        ...(label ? { expectLabel: label } : {}),
+        ...(videoIndex !== undefined ? { videoIndex } : {}),
+        ...(rawIncludeCues !== undefined ? { includeCues: rawIncludeCues } : {}),
+        ...(rawIncludeControls !== undefined ? { includeControls: rawIncludeControls } : {}),
+      });
+      return {
+        tab_id: state.tabId,
+        url: state.url,
+        title: state.title,
+        videos: state.videos,
+        refs: state.refs,
+        generation: state.generation,
+      };
+    }
+    case 'video_overlays': {
+      const ref = optionalRef(body);
+      const videoIndex = optionalVideoIndex(body);
+      if (ref && videoIndex !== undefined) {
+        throw new BadRequest('Specify either ref or video_index, not both.');
+      }
+      const label = ref ? optionalLabel(body) : undefined;
+      const result = await agent.videoOverlays(sessionId, {
+        ...tab,
+        ...(ref ? { ref } : {}),
+        ...(label ? { expectLabel: label } : {}),
+        ...(videoIndex !== undefined ? { videoIndex } : {}),
+      });
+      return {
+        tab_id: result.tabId,
+        url: result.url,
+        title: result.title,
+        ad_detected: result.adDetected,
+        ...(result.adPod ? { ad_pod: result.adPod } : {}),
+        ...(result.adRemainingSeconds !== undefined ? { ad_remaining_seconds: result.adRemainingSeconds } : {}),
+        videos: result.videos,
+        detached_overlays: result.detachedOverlays,
+        refs: result.refs,
+        generation: result.generation,
+      };
+    }
     case 'history': {
       const rawAction = body['action'];
       if (typeof rawAction !== 'string' || !HISTORY_ACTIONS.has(rawAction as AgentHistoryAction)) {
@@ -338,6 +444,104 @@ async function run(op: BrowserBrokerOp, sessionId: string, body: Record<string, 
         navigated: page.navigated === true,
       };
     }
+    case 'video_control': {
+      const rawAction = body['action'];
+      if (typeof rawAction !== 'string' || !VIDEO_ACTIONS.has(rawAction as VideoControlAction)) {
+        throw new BadRequest(`action must be one of: ${VIDEO_CONTROL_ACTIONS.join(', ')}.`);
+      }
+      const action = rawAction as VideoControlAction;
+      const ref = optionalRef(body);
+      const videoIndex = optionalVideoIndex(body);
+      if (ref && videoIndex !== undefined) {
+        throw new BadRequest('Specify either ref or video_index, not both.');
+      }
+      const label = ref ? optionalLabel(body) : undefined;
+      const timeSeconds = optionalFiniteNumber(body, 'time_seconds', 0, VIDEO_SEEK_MAX_SECONDS);
+      const deltaSeconds = optionalFiniteNumber(body, 'delta_seconds', -VIDEO_SEEK_MAX_SECONDS, VIDEO_SEEK_MAX_SECONDS);
+      const rate = optionalFiniteNumber(body, 'rate', VIDEO_RATE_MIN, VIDEO_RATE_MAX);
+      const volume = optionalFiniteNumber(body, 'volume', VIDEO_VOLUME_MIN, VIDEO_VOLUME_MAX);
+
+      let frames: number | undefined;
+      const rawFrames = body['frames'];
+      if (rawFrames !== undefined && rawFrames !== null) {
+        if (
+          typeof rawFrames !== 'number' ||
+          !Number.isInteger(rawFrames) ||
+          rawFrames === 0 ||
+          rawFrames < VIDEO_STEP_FRAMES_MIN ||
+          rawFrames > VIDEO_STEP_FRAMES_MAX
+        ) {
+          throw new BadRequest(
+            `frames must be a non-zero integer between ${VIDEO_STEP_FRAMES_MIN} and ${VIDEO_STEP_FRAMES_MAX}.`,
+          );
+        }
+        frames = rawFrames;
+      }
+
+      let captionsMode: VideoCaptionMode | undefined;
+      const rawMode = body['captions_mode'];
+      if (rawMode !== undefined && rawMode !== null && rawMode !== '') {
+        if (typeof rawMode !== 'string' || !CAPTION_MODES.has(rawMode as VideoCaptionMode)) {
+          throw new BadRequest('captions_mode must be showing, hidden, or disabled.');
+        }
+        captionsMode = rawMode as VideoCaptionMode;
+      }
+
+      let captionsTrack: string | number | undefined;
+      const rawTrack = body['captions_track'];
+      if (rawTrack !== undefined && rawTrack !== null && rawTrack !== '') {
+        if (typeof rawTrack === 'number') {
+          if (!Number.isInteger(rawTrack) || rawTrack < 0 || rawTrack > VIDEO_INDEX_MAX) {
+            throw new BadRequest(`captions_track index must be an integer between 0 and ${VIDEO_INDEX_MAX}.`);
+          }
+          captionsTrack = rawTrack;
+        } else if (typeof rawTrack === 'string' && rawTrack.length <= 80) {
+          captionsTrack = rawTrack;
+        } else {
+          throw new BadRequest('captions_track must be a track index (0-31) or short language/label string.');
+        }
+      }
+
+      if (action === 'seek') {
+        if (timeSeconds === undefined && deltaSeconds === undefined) {
+          throw new BadRequest('seek requires time_seconds or delta_seconds.');
+        }
+        if (timeSeconds !== undefined && deltaSeconds !== undefined) {
+          throw new BadRequest('seek accepts either time_seconds or delta_seconds, not both.');
+        }
+      } else if (action === 'set_rate' && rate === undefined) {
+        throw new BadRequest(`set_rate requires rate between ${VIDEO_RATE_MIN} and ${VIDEO_RATE_MAX}.`);
+      } else if (action === 'set_volume' && volume === undefined) {
+        throw new BadRequest(`set_volume requires volume between ${VIDEO_VOLUME_MIN} and ${VIDEO_VOLUME_MAX}.`);
+      } else if (action === 'captions' && captionsMode === undefined) {
+        throw new BadRequest('captions requires captions_mode (showing, hidden, or disabled).');
+      }
+
+      const res = await agent.videoControl(sessionId, {
+        ...tab,
+        action,
+        ...(ref ? { ref } : {}),
+        ...(label ? { expectLabel: label } : {}),
+        ...(videoIndex !== undefined ? { videoIndex } : {}),
+        ...(timeSeconds !== undefined ? { timeSeconds } : {}),
+        ...(deltaSeconds !== undefined ? { deltaSeconds } : {}),
+        ...(frames !== undefined ? { frames } : {}),
+        ...(rate !== undefined ? { rate } : {}),
+        ...(volume !== undefined ? { volume } : {}),
+        ...(captionsMode !== undefined ? { captionsMode } : {}),
+        ...(captionsTrack !== undefined ? { captionsTrack } : {}),
+      });
+      return {
+        tab_id: res.tabId,
+        url: res.url,
+        title: res.title,
+        action: res.action,
+        video: res.video,
+        refs: res.refs,
+        generation: res.generation,
+        ...(res.note ? { note: res.note } : {}),
+      };
+    }
   }
 }
 
@@ -345,7 +549,7 @@ async function handleBrowser(request: IncomingMessage, response: ServerResponse)
   if (!authorizeBrokerRequest(request, broker.token, broker.endpoint)) {
     return fail(response, 403, 'forbidden', 'Forbidden.');
   }
-  const match = /^\/browser\/([a-z]+)$/.exec(request.url ?? '');
+  const match = /^\/browser\/([a-z_]+)$/.exec(request.url ?? '');
   const op = match?.[1] as BrowserBrokerOp | undefined;
   if (request.method !== 'POST' || !op || !BROWSER_BROKER_OPS.includes(op)) {
     return fail(response, 404, 'not_found', 'Not found.');

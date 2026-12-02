@@ -28,6 +28,7 @@ DEFERRED_HITL_TOOL_NAMES: frozenset[str] = frozenset(
         'browser_scroll',
         'browser_press_key',
         'browser_history',
+        'browser_video_control',
     }
 )
 
@@ -92,6 +93,7 @@ def _presentation(tool_name: str, tool_input: dict[str, Any]) -> tuple[str, str,
         'browser_scroll',
         'browser_press_key',
         'browser_history',
+        'browser_video_control',
     ):
         from valkade_backend.tools.browser_tools import browser_presentation
 

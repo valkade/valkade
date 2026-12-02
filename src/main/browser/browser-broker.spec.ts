@@ -20,6 +20,9 @@ const agent = {
   scroll: vi.fn(),
   pressKey: vi.fn(),
   history: vi.fn(),
+  videoState: vi.fn(),
+  videoOverlays: vi.fn(),
+  videoControl: vi.fn(),
 };
 
 async function call(op: string, body: unknown, headers: Record<string, string> = {}) {
@@ -86,9 +89,25 @@ describe('browser broker', () => {
     expect((await call('screenshot', { session_id: 's', full_page: 'yes' })).status).toBe(400);
     expect((await call('screenshot', { session_id: 's', ref: 'bad' })).status).toBe(400);
     expect((await call('screenshot', { session_id: 's', ref: 'e4', full_page: true })).status).toBe(400);
+    expect((await call('video_state', { session_id: 's', ref: 'e1', video_index: 0 })).status).toBe(400);
+    expect((await call('video_state', { session_id: 's', video_index: -1 })).status).toBe(400);
+    expect((await call('video_state', { session_id: 's', include_cues: 'yes' })).status).toBe(400);
+    expect((await call('video_state', { session_id: 's', include_controls: 'yes' })).status).toBe(400);
+    expect((await call('video_overlays', { session_id: 's', ref: 'e1', video_index: 0 })).status).toBe(400);
+    expect((await call('video_overlays', { session_id: 's', video_index: -1 })).status).toBe(400);
+    expect((await call('video_control', { session_id: 's', action: 'explode' })).status).toBe(400);
+    expect((await call('video_control', { session_id: 's', action: 'seek' })).status).toBe(400);
+    expect((await call('video_control', { session_id: 's', action: 'seek', time_seconds: 10, delta_seconds: 5 })).status).toBe(400);
+    expect((await call('video_control', { session_id: 's', action: 'set_rate', rate: 9 })).status).toBe(400);
+    expect((await call('video_control', { session_id: 's', action: 'set_volume', volume: 2 })).status).toBe(400);
+    expect((await call('video_control', { session_id: 's', action: 'step_frame', frames: 0 })).status).toBe(400);
+    expect((await call('video_control', { session_id: 's', action: 'captions' })).status).toBe(400);
     expect(agent.click).not.toHaveBeenCalled();
     expect(agent.pressKey).not.toHaveBeenCalled();
     expect(agent.screenshot).not.toHaveBeenCalled();
+    expect(agent.videoState).not.toHaveBeenCalled();
+    expect(agent.videoOverlays).not.toHaveBeenCalled();
+    expect(agent.videoControl).not.toHaveBeenCalled();
   });
 
   it('runs operations and shapes results', async () => {
@@ -142,6 +161,49 @@ describe('browser broker', () => {
     expect(agent.screenshot).toHaveBeenLastCalledWith('s1', { tabId: TAB, ref: 'e4', expectLabel: 'image "Logo"' });
     await call('screenshot', { session_id: 's1' });
     expect(agent.screenshot).toHaveBeenLastCalledWith('s1', {});
+    agent.videoState.mockResolvedValue({
+      tabId: TAB, url: 'https://a.example/watch', title: 'Watch',
+      videos: [{ index: 0, ref: 'e7', paused: true, currentTime: 5, duration: 60 }],
+      refs: { e7: 'video "Demo"' }, generation: 2,
+    });
+    expect(await (await call('video_state', { session_id: 's1', tab_id: TAB, include_cues: false, include_controls: false })).json()).toEqual({
+      tab_id: TAB, url: 'https://a.example/watch', title: 'Watch',
+      videos: [{ index: 0, ref: 'e7', paused: true, currentTime: 5, duration: 60 }],
+      refs: { e7: 'video "Demo"' }, generation: 2,
+    });
+    expect(agent.videoState).toHaveBeenCalledWith('s1', { tabId: TAB, includeCues: false, includeControls: false });
+    agent.videoOverlays.mockResolvedValue({
+      tabId: TAB, url: 'https://a.example/watch', title: 'Watch',
+      adDetected: true,
+      adPod: { current: 1, total: 2, remainingAfterCurrent: 1 },
+      adRemainingSeconds: 15,
+      videos: [{ videoIndex: 0, videoRef: 'e7', label: 'video "Demo"', frame: 'main', adDetected: true, adPod: { current: 1, total: 2, remainingAfterCurrent: 1 }, adRemainingSeconds: 15, adSignals: ['ad-showing'], overlays: [] }],
+      detachedOverlays: [],
+      refs: { e7: 'video "Demo"', e8: 'button "Skip Ad"' }, generation: 2,
+    });
+    expect(await (await call('video_overlays', { session_id: 's1', tab_id: TAB, video_index: 0 })).json()).toEqual({
+      tab_id: TAB, url: 'https://a.example/watch', title: 'Watch',
+      ad_detected: true,
+      ad_pod: { current: 1, total: 2, remainingAfterCurrent: 1 },
+      ad_remaining_seconds: 15,
+      videos: [{ videoIndex: 0, videoRef: 'e7', label: 'video "Demo"', frame: 'main', adDetected: true, adPod: { current: 1, total: 2, remainingAfterCurrent: 1 }, adRemainingSeconds: 15, adSignals: ['ad-showing'], overlays: [] }],
+      detached_overlays: [],
+      refs: { e7: 'video "Demo"', e8: 'button "Skip Ad"' }, generation: 2,
+    });
+    expect(agent.videoOverlays).toHaveBeenCalledWith('s1', { tabId: TAB, videoIndex: 0 });
+    agent.videoControl.mockResolvedValue({
+      tabId: TAB, url: 'https://a.example/watch', title: 'Watch',
+      action: 'seek', video: { index: 0, ref: 'e7', paused: false, currentTime: 30, duration: 60 },
+      refs: { e7: 'video "Demo"' }, generation: 2,
+    });
+    expect(await (await call('video_control', {
+      session_id: 's1', tab_id: TAB, action: 'seek', ref: 'e7', time_seconds: 30,
+    })).json()).toEqual({
+      tab_id: TAB, url: 'https://a.example/watch', title: 'Watch',
+      action: 'seek', video: { index: 0, ref: 'e7', paused: false, currentTime: 30, duration: 60 },
+      refs: { e7: 'video "Demo"' }, generation: 2,
+    });
+    expect(agent.videoControl).toHaveBeenCalledWith('s1', { tabId: TAB, action: 'seek', ref: 'e7', timeSeconds: 30 });
   });
 
   it('maps agent errors to fixed codes', async () => {

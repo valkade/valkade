@@ -71,6 +71,8 @@ export const CLAUDE_CLI_BRIDGE_BROWSER_READ_TOOLS: readonly string[] = [
   'mcp__valkade__browser_snapshot',
   'mcp__valkade__browser_screenshot',
   'mcp__valkade__browser_wait',
+  'mcp__valkade__browser_video_state',
+  'mcp__valkade__browser_video_overlays',
 ];
 
 /** Integrated-browser actions (Editor mode; approval card unless Auto Run is on). */
@@ -82,6 +84,7 @@ export const CLAUDE_CLI_BRIDGE_BROWSER_ACTION_TOOLS: readonly string[] = [
   'mcp__valkade__browser_scroll',
   'mcp__valkade__browser_press_key',
   'mcp__valkade__browser_history',
+  'mcp__valkade__browser_video_control',
 ];
 
 /** Mutating or network ValkAde MCP bridge tools (prompt on approval card when Auto Run is off). */

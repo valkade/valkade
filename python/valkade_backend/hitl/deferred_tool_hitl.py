@@ -71,6 +71,7 @@ def _resolve_deferred_tool(tool_name: str) -> Any | None:
         'browser_scroll',
         'browser_press_key',
         'browser_history',
+        'browser_video_control',
     ):
         from valkade_backend.tools import browser_tools
 

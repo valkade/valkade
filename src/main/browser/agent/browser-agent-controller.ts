@@ -16,6 +16,16 @@ import type {
   SnapshotResult,
   WaitResult,
 } from '../cdp/cdp-controller';
+import type {
+  VideoControlOptions,
+  VideoControlResult,
+  VideoInspectOptions,
+  VideoInspectResult,
+} from '../cdp/video-hook';
+import type {
+  VideoOverlayInspectOptions,
+  VideoOverlayInspectResult,
+} from '../cdp/video-overlays';
 import type { ControlLease } from '../input/control-arbiter';
 import { checkNavigation } from '../navigation-policy';
 
@@ -39,6 +49,24 @@ export interface AgentWait extends WaitResult {
 }
 
 export interface AgentSnapshot extends SnapshotResult {
+  tabId: string;
+  url: string;
+  title: string;
+}
+
+export interface AgentVideoState extends VideoInspectResult {
+  tabId: string;
+  url: string;
+  title: string;
+}
+
+export interface AgentVideoOverlays extends VideoOverlayInspectResult {
+  tabId: string;
+  url: string;
+  title: string;
+}
+
+export interface AgentVideoControl extends VideoControlResult {
   tabId: string;
   url: string;
   title: string;
@@ -273,6 +301,58 @@ export class BrowserAgentController {
         () => this.assertPagePolicy(host),
       );
       return { tabId, ...result };
+    });
+  }
+
+  async videoState(
+    sessionId: string,
+    opts: VideoInspectOptions & { tabId?: string; expectLabel?: string } = {},
+  ): Promise<AgentVideoState> {
+    const tabId = this.targetTab(sessionId, opts.tabId);
+    return this.withTab(sessionId, tabId, async (host) => {
+      await this.waitForInitialLoad(host);
+      await this.assertPagePolicy(host);
+      const state = await host.controller.videoState({
+        ...(opts.ref ? { ref: opts.ref } : {}),
+        ...(opts.expectLabel ? { expectLabel: opts.expectLabel } : {}),
+        ...(opts.videoIndex !== undefined ? { videoIndex: opts.videoIndex } : {}),
+        ...(opts.includeCues !== undefined ? { includeCues: opts.includeCues } : {}),
+        ...(opts.includeControls !== undefined ? { includeControls: opts.includeControls } : {}),
+      });
+      return { tabId, url: host.currentUrl(), title: host.title(), ...state };
+    });
+  }
+
+  async videoOverlays(
+    sessionId: string,
+    opts: VideoOverlayInspectOptions & { tabId?: string; expectLabel?: string } = {},
+  ): Promise<AgentVideoOverlays> {
+    const tabId = this.targetTab(sessionId, opts.tabId);
+    return this.withTab(sessionId, tabId, async (host) => {
+      await this.waitForInitialLoad(host);
+      await this.assertPagePolicy(host);
+      const overlays = await host.controller.videoOverlays({
+        ...(opts.ref ? { ref: opts.ref } : {}),
+        ...(opts.expectLabel ? { expectLabel: opts.expectLabel } : {}),
+        ...(opts.videoIndex !== undefined ? { videoIndex: opts.videoIndex } : {}),
+      });
+      return { tabId, url: host.currentUrl(), title: host.title(), ...overlays };
+    });
+  }
+
+  async videoControl(
+    sessionId: string,
+    opts: VideoControlOptions & { tabId?: string; expectLabel?: string },
+  ): Promise<AgentVideoControl> {
+    const session = this.session(sessionId);
+    const tabId = this.targetTab(sessionId, opts.tabId);
+    return this.withTab(sessionId, tabId, async (host) => {
+      await this.waitForInitialLoad(host);
+      await this.assertPagePolicy(host);
+      const lease = this.lease(session, tabId);
+      const result = await host.controller.videoControl(lease, opts);
+      await this.assertPagePolicy(host);
+      return { tabId, url: host.currentUrl(), title: host.title(), ...result };
     });
   }
 
