@@ -227,7 +227,7 @@ function sendToRenderer(channel: string, payload: unknown): void {
   } catch {
     /* window gone */
   }
-  if (channel === 'llama-server-lifecycle') {
+  if (channel === 'llama-server-lifecycle' || channel === 'llama-server-process-exit') {
     try {
       mainState.settingsWindow?.webContents.send(channel, payload);
     } catch {
@@ -235,6 +235,20 @@ function sendToRenderer(channel: string, payload: unknown): void {
     }
   }
   after?.();
+}
+
+/** Active and stopping managed ``llama-server`` PIDs, so VRAM sampling never counts them as other apps. */
+export function getManagedLlamaPids(): number[] {
+  const pids = new Set<number>(stoppingPids);
+  for (const st of running.values()) {
+    if (st.chatProc?.pid) {
+      pids.add(st.chatProc.pid);
+    }
+    if (st.embedProc?.pid) {
+      pids.add(st.embedProc.pid);
+    }
+  }
+  return [...pids];
 }
 
 /** Every server main knows: the ones running or loading, and the stopped ones whose console it still holds. */

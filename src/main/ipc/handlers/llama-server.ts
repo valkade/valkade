@@ -11,6 +11,7 @@ import {
   getManagedChatOpenAiBaseUrl,
   getManagedLlamaConsoles,
   getManagedLlamaLaunchedCommand,
+  getManagedLlamaPids,
   getManagedLlamaStatus,
   startManagedLlamaServers,
   stopManagedLlamaServers,
@@ -175,7 +176,7 @@ export function registerLlamaServerIpc(): void {
     } catch {
       return [];
     }
-    return sampleGpuVramUsage();
+    return sampleGpuVramUsage({ extraLlamaPids: getManagedLlamaPids() });
   });
 
   ipcMain.handle('llama-server:gguf-size', async (event, payload: { path?: unknown }) => {

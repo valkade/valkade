@@ -3,8 +3,9 @@
  * but cannot receive MessagePorts) get `frames-unavailable` and fall back to preview polling;
  * they never resize or hide the real window's pages.
  */
-import { ipcMain, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron';
+import { ipcMain, shell, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron';
 import { BROWSER_IPC, type BrowserFailure, type BrowserResult, type BrowserTabState } from '../../../shared/browser/browser-ipc';
+import { systemBrowserUrl } from '../../../shared/browser/sign-in-rejection';
 import { getBrowserTabManager } from '../../browser';
 import {
   parseAttachView,
@@ -139,6 +140,21 @@ export function registerBrowserIpc(): void {
   handle(BROWSER_IPC.showDownload, (_event, raw): BrowserResult => {
     if (typeof raw !== 'string' || raw.length > 64) return INVALID;
     return tabs().sessions.downloads.show(raw) ? { ok: true } : { ok: false, error: 'Download not found.' };
+  });
+  // The tab's own committed URL, never one the renderer names: only what the user is looking at leaves the app.
+  handle(BROWSER_IPC.openInSystemBrowser, async (_event, raw): Promise<BrowserResult> => {
+    const tabId = parseTabId(raw);
+    if (!tabId) return INVALID;
+    const state = tabs().getState(tabId);
+    if (!state) return { ok: false, error: 'Unknown tab.' };
+    const url = systemBrowserUrl(state.url);
+    if (!url) return { ok: false, error: 'This page cannot be opened in your browser.' };
+    try {
+      await shell.openExternal(url);
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Could not open your browser.' };
+    }
   });
 
   on(BROWSER_IPC.input, (_event, raw) => {

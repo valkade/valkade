@@ -4,7 +4,7 @@
  * background tabs are immediately throttled, and idle or excess background tabs are deloaded
  * (preserving URL, title, favicon and full navigation history) so memory stays bounded.
  */
-import { MessageChannelMain, type WebContents, type WebFrameMain } from 'electron';
+import { MessageChannelMain, type BrowserWindow, type BrowserWindowConstructorOptions, type WebContents, type WebFrameMain } from 'electron';
 import {
   BROWSER_IPC,
   type BrowserCaptureRect,
@@ -26,6 +26,7 @@ import { disableGpuSharedTextureForSession, isGpuSharedTextureSupported } from '
 import { BrowserSessionRegistry } from './browser-session';
 import type { BrowserTabLookup, BrowserTabRef } from './browser-tab-lookup';
 import { BrowserTabHost, clampViewport, type BrowserTabHostDeps, type SavedNavigationHistory } from './browser-tab-host';
+import type { ScreenMetrics } from './cdp/cdp-session';
 import { RefTable } from './cdp/element-refs';
 import { ControlArbiter } from './input/control-arbiter';
 import { InputRouter } from './input/input-router';
@@ -34,6 +35,8 @@ import { NOOP_RECORDER, type BrowserRecorder, type BrowserRecorderFactory } from
 import { browserUserAgent } from './user-agent';
 
 export const MAX_BROWSER_TABS = 20;
+/** Page popup windows open at once, across all tabs. */
+export const MAX_POPUP_WINDOWS = 4;
 
 export interface BrowserTabManagerDeps {
   settings(): BrowserSettings;
@@ -50,6 +53,12 @@ export interface BrowserTabManagerDeps {
   createHost?: (deps: BrowserTabHostDeps) => BrowserTabHost;
   /** Optional GPU capability probe for unit tests. */
   gpuSupported?: (settingEnabled: boolean) => boolean;
+  /** Mirror the tab UA into Electron's app-wide fallback so workers report it too (production only). */
+  applyAppUserAgent?: (ua: string) => void;
+  /** The monitor and window position tabs report to pages (production: the app window's display). */
+  screenMetrics?: () => ScreenMetrics | null;
+  /** Open a page popup as a real window (production: `createBrowserPopupWindow`); absent, popups are tabs. */
+  createPopupWindow?: (options: BrowserWindowConstructorOptions, hooks: { onWindowOpen(url: string): void }) => BrowserWindow;
 }
 
 interface TabRecord {
@@ -100,6 +109,8 @@ export class BrowserTabManager implements BrowserTabLookup {
   private readonly tabs = new Map<string, TabRecord>();
   private readonly byContentsId = new Map<number, string>();
   private readonly agentBusyCounts = new Map<string, number>();
+  /** Popup windows by opener tab; they close with the opener's page. */
+  private readonly popupWindows = new Map<string, Set<BrowserWindow>>();
   private readonly now: () => number;
   private readonly createHost: (deps: BrowserTabHostDeps) => BrowserTabHost;
   private readonly gpuSupported: (settingEnabled: boolean) => boolean;
@@ -120,6 +131,7 @@ export class BrowserTabManager implements BrowserTabLookup {
     this.sessions = new BrowserSessionRegistry({
       tabs: this,
       userAgent: () => browserUserAgent(deps.settings().userAgent),
+      ...(deps.applyAppUserAgent ? { applyAppUserAgent: deps.applyAppUserAgent } : {}),
       recordNetwork: () => deps.settings().recording.enabled,
       recorderFor: (tabId) => {
         const recorder = this.tabs.get(tabId)?.recorder;
@@ -265,6 +277,62 @@ export class BrowserTabManager implements BrowserTabLookup {
     return created;
   }
 
+  /** Whether one more page popup window may open. */
+  canOpenPopupWindow(): boolean {
+    if (!this.deps.createPopupWindow || !this.deps.canCreateTabs()) return false;
+    let open = 0;
+    for (const set of this.popupWindows.values()) open += set.size;
+    return open < MAX_POPUP_WINDOWS;
+  }
+
+  /** Number of popup windows `openerTabId` has open. */
+  popupWindowCount(openerTabId: string): number {
+    return this.popupWindows.get(openerTabId)?.size ?? 0;
+  }
+
+  /** Show a page popup in its own window; returns its webContents for Electron's `createWindow`. */
+  private openPopupWindow(openerTabId: string, options: BrowserWindowConstructorOptions): WebContents {
+    const create = this.deps.createPopupWindow;
+    if (!create) throw new Error('Popup windows are not available.');
+    const win = create(options, {
+      onWindowOpen: (url) => {
+        if (this.tabs.has(openerTabId)) this.openTab(url, 'page', { openerTabId, foreground: true });
+      },
+    });
+    let set = this.popupWindows.get(openerTabId);
+    if (!set) {
+      set = new Set();
+      this.popupWindows.set(openerTabId, set);
+    }
+    set.add(win);
+    const opener = this.tabs.get(openerTabId);
+    if (opener) {
+      opener.lastActiveAt = this.now();
+      this.clearIdleTimer(opener);
+    }
+    win.once('closed', () => {
+      const live = this.popupWindows.get(openerTabId);
+      live?.delete(win);
+      if (live && live.size === 0) this.popupWindows.delete(openerTabId);
+      const record = this.tabs.get(openerTabId);
+      // The opener may deload again now that nothing depends on its page.
+      if (record) {
+        record.lastActiveAt = this.now();
+        this.scheduleIdleUnload(record);
+      }
+    });
+    return win.webContents;
+  }
+
+  private closePopupWindows(openerTabId: string): void {
+    const set = this.popupWindows.get(openerTabId);
+    if (!set) return;
+    this.popupWindows.delete(openerTabId);
+    for (const win of set) {
+      if (!win.isDestroyed()) win.destroy();
+    }
+  }
+
   /**
    * Deload a tab's Chromium host to reclaim RAM/VRAM while keeping the tab in the tab bar
    * (URL, title, favicon and full navigation history are preserved and restored on wake).
@@ -283,6 +351,7 @@ export class BrowserTabManager implements BrowserTabLookup {
     const record = this.tabs.get(tabId);
     if (!record) return false;
     this.clearIdleTimer(record);
+    this.closePopupWindows(tabId);
     this.tabs.delete(tabId);
     this.agentBusyCounts.delete(tabId);
     this.sessions.permissions.denyForTab(tabId);
@@ -350,6 +419,7 @@ export class BrowserTabManager implements BrowserTabLookup {
       initialFaviconDataUrl: record.faviconDataUrl,
       viewport: record.viewport,
       refs: record.refs,
+      ...(this.deps.screenMetrics ? { screenMetrics: this.deps.screenMetrics } : {}),
       useSharedTexture,
       frameRate: () => this.deps.settings().frameRate,
       recordingFrameIntervalMs: () => this.deps.settings().recording.frameIntervalMs,
@@ -373,6 +443,12 @@ export class BrowserTabManager implements BrowserTabLookup {
       onWindowOpen: (url, foreground) => {
         this.openTab(url, 'page', { openerTabId: tabId, foreground });
       },
+      ...(this.deps.createPopupWindow
+        ? {
+            canOpenPopupWindow: () => this.canOpenPopupWindow(),
+            openPopupWindow: (options: BrowserWindowConstructorOptions) => this.openPopupWindow(tabId, options),
+          }
+        : {}),
       onAudioChange: () => {
         const live = this.tabs.get(tabId);
         if (live) this.syncHostActivity(live);
@@ -384,6 +460,7 @@ export class BrowserTabManager implements BrowserTabLookup {
           this.clearIdleTimer(live);
           live.host = null;
           this.byContentsId.delete(host.wc.id);
+          this.closePopupWindows(tabId);
         }
       },
     });
@@ -603,6 +680,8 @@ export class BrowserTabManager implements BrowserTabLookup {
     if (host.isAudible()) return false;
     if (this.sessions.downloads.hasActiveForTab(record.tabId)) return false;
     if (this.sessions.permissions.hasPendingForTab(record.tabId)) return false;
+    // A popup window (a sign-in in progress) still talks to this page through window.opener.
+    if (this.popupWindowCount(record.tabId) > 0) return false;
     return true;
   }
 
@@ -692,6 +771,8 @@ export class BrowserTabManager implements BrowserTabLookup {
     record.faviconDataUrl = host.faviconDataUrl() ?? record.faviconDataUrl;
     record.savedHistory = host.captureHistory() ?? record.savedHistory;
     record.host = null;
+    // The page they were opened by is going away, so their window.opener would be dead.
+    this.closePopupWindows(record.tabId);
     if (opts.notifyViewer) {
       record.viewEpoch = 0;
       record.visible = false;

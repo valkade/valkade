@@ -28,6 +28,12 @@ export interface NvidiaCudaGpu {
   memoryTotalMb: number;
 }
 
+export interface NvidiaCudaMemoryUsed {
+  cudaIndex: number;
+  usedMb: number;
+  name?: string;
+}
+
 const NVML_SUCCESS = 0;
 const NVML_DEVICE_NAME_BUFFER = 96; // NVML_DEVICE_NAME_BUFFER_SIZE
 const NVML_MEMORY_SIZE = 24; // nvmlMemory_t: three uint64 in the order total, free, used
@@ -250,6 +256,44 @@ export function listNvidiaCudaGpus(): NvidiaCudaGpu[] {
     return fromNvml;
   }
   return listNvidiaCudaGpusFromSmi();
+}
+
+/**
+ * Per-card used VRAM in CUDA / NVML index order, read in-process from NVML.
+ * Empty when NVML cannot be loaded (callers can fall back to ``nvidia-smi``).
+ */
+export function listNvidiaCudaMemoryUsed(): NvidiaCudaMemoryUsed[] {
+  try {
+    if (!initialized && !init()) return [];
+
+    const countSlot = Buffer.alloc(UINT32_SIZE);
+    if (nvmlDeviceGetCount(countSlot) !== NVML_SUCCESS) return [];
+    const count = koffi.decode(countSlot, 'uint32') as number;
+
+    const out: NvidiaCudaMemoryUsed[] = [];
+    for (let i = 0; i < count; i++) {
+      const handleSlot = Buffer.alloc(POINTER_SIZE);
+      if (nvmlDeviceGetHandleByIndex(i, handleSlot) !== NVML_SUCCESS) continue;
+      const handle = koffi.decode(handleSlot, 'void *') as bigint;
+      if (!handle) continue;
+
+      const memBuf = Buffer.alloc(NVML_MEMORY_SIZE);
+      if (nvmlDeviceGetMemoryInfo(handle, memBuf) !== NVML_SUCCESS) continue;
+      const { used } = decodeNvmlMemory(memBuf);
+
+      const nameBuf = Buffer.alloc(NVML_DEVICE_NAME_BUFFER);
+      const nameOk = nvmlDeviceGetName(handle, nameBuf, NVML_DEVICE_NAME_BUFFER) === NVML_SUCCESS;
+      const name = nameOk ? nvmlNameFromBuffer(nameBuf) : '';
+
+      const usedMb = Math.round(used / 1048576);
+      if (Number.isFinite(usedMb)) {
+        out.push(name ? { cudaIndex: i, usedMb, name } : { cudaIndex: i, usedMb });
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
 }
 
 /** Release the NVML session (called when live stats are disabled). */

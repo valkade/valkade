@@ -21,6 +21,7 @@ export const BROWSER_IPC = {
   respondPermission: 'browser:respond-permission',
   control: 'browser:control',
   showDownload: 'browser:show-download',
+  openInSystemBrowser: 'browser:open-in-system-browser',
   // renderer → main (send; high-frequency, no reply)
   input: 'browser:input',
   setViewport: 'browser:set-viewport',

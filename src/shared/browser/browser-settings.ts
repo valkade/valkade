@@ -19,7 +19,7 @@ export interface BrowserSettings {
   frameRate: number;
   /** Highest device scale factor a tab renders at (1–3); higher costs more CPU per frame. */
   maxDeviceScaleFactor: number;
-  /** User-Agent override; empty uses Chromium's own UA without Electron tokens. */
+  /** User-Agent override; empty uses Electron's own UA without the app token (see `main/browser/user-agent.ts`). */
   userAgent: string;
   /** Viewport of tabs the agent opens while no view shows them. */
   agentViewport: { width: number; height: number };

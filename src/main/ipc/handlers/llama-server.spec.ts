@@ -38,6 +38,7 @@ vi.mock('../../llama-server-manager', () => ({
   getManagedChatOpenAiBaseUrl: vi.fn(),
   getManagedLlamaConsoles: mocks.consoles,
   getManagedLlamaLaunchedCommand: vi.fn(),
+  getManagedLlamaPids: vi.fn(() => []),
   getManagedLlamaStatus: mocks.status,
   startManagedLlamaServers: mocks.start,
   stopManagedLlamaServers: mocks.stop,

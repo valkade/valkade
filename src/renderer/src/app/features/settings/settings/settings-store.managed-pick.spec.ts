@@ -950,3 +950,27 @@ describe('tutorial local inventory state', () => {
     expect(store.modelManagerLocalLoading()).toBe(false);
   });
 });
+
+describe('refreshManagedVramUsage', () => {
+  it('ignores out-of-order replies and keeps the last reading on a transient empty sample', async () => {
+    const { store, electron } = setup({ chatRunCommand: `llama-server --port {{PORT}} -m ${MIMO}` });
+    let finishOld!: (usage: GpuVramCardUsage[]) => void;
+    const oldReq = new Promise<GpuVramCardUsage[]>((resolve) => {
+      finishOld = resolve;
+    });
+    electron.llamaServerVramUsage.mockReturnValueOnce(oldReq);
+    const first = store.refreshManagedVramUsage();
+
+    electron.llamaServerVramUsage.mockResolvedValueOnce([{ cudaIndex: 0, dedicatedMb: 2500, otherMb: 2500 }]);
+    await store.refreshManagedVramUsage();
+    expect(store.managedVramUsage()).toEqual([{ cudaIndex: 0, dedicatedMb: 2500, otherMb: 2500 }]);
+
+    finishOld([{ cudaIndex: 0, dedicatedMb: 9000, otherMb: 9000 }]);
+    await first;
+    expect(store.managedVramUsage()).toEqual([{ cudaIndex: 0, dedicatedMb: 2500, otherMb: 2500 }]);
+
+    electron.llamaServerVramUsage.mockResolvedValueOnce([]);
+    await store.refreshManagedVramUsage();
+    expect(store.managedVramUsage()).toEqual([{ cudaIndex: 0, dedicatedMb: 2500, otherMb: 2500 }]);
+  });
+});

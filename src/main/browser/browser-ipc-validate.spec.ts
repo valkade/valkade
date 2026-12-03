@@ -11,7 +11,7 @@ import {
 import { MemoryPermissionStore, PermissionBroker } from './browser-permissions';
 import { DownloadController, safeDownloadName, uniqueDownloadPath } from './browser-downloads';
 import { fetchFaviconDataUrl } from './favicon';
-import { stripEmbedderTokens } from './user-agent';
+import { withoutAppToken } from './user-agent';
 
 vi.mock('electron', () => ({ app: { getPath: () => '/downloads', userAgentFallback: '', getName: () => 'valkade' }, shell: {} }));
 
@@ -175,9 +175,21 @@ describe('DownloadController', () => {
 });
 
 describe('user agent', () => {
-  it('drops Electron and app tokens', () => {
-    const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) valkade/0.6.4 Chrome/140.0.0.0 Electron/38.0.0 Safari/537.36';
-    expect(stripEmbedderTokens(ua, 'valkade')).toBe('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36');
+  it('drops only the app token and stays honest about being Electron', () => {
+    const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) valkade/0.7.1 Chrome/156.0.8078.80 Electron/45.2.2 Safari/537.36';
+    expect(withoutAppToken(ua, 'valkade')).toBe('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.8078.80 Electron/45.2.2 Safari/537.36');
+  });
+
+  it('matches the app name case-insensitively and ignores surrounding whitespace', () => {
+    const ua = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) ValkAde/0.7.1 Chrome/156.0.8078.80 Electron/45.2.2 Safari/537.36';
+    expect(withoutAppToken(ua, 'valkade')).not.toMatch(/valkade/i);
+    expect(withoutAppToken(ua, ' valkade ')).not.toMatch(/valkade/i);
+  });
+
+  it("never strips engine tokens when the app is unnamed (Electron's default name)", () => {
+    const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.8078.80 Electron/45.2.2 Safari/537.36';
+    expect(withoutAppToken(ua, 'Electron')).toBe(ua);
+    expect(withoutAppToken(ua, '')).toBe(ua);
   });
 });
 

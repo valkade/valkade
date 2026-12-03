@@ -67,6 +67,17 @@
     </div>
   }
 
+  @if (signInRejected()) {
+    <div class='browser-bar browser-bar--permission' role='alert'>
+      <span>Google won't allow sign-in from this built-in browser. You can continue in your system browser.</span>
+      <span class='browser-bar__actions'>
+        <button type='button' class='browser-btn browser-btn--text' (click)='openInSystemBrowser()'>
+          <lucide-icon name='external-link' [size]='13' /> Open in system browser
+        </button>
+      </span>
+    </div>
+  }
+
   <div #stage class='browser-stage' [style.cursor]='cursor()'>
     <!-- Keyed by generation so a lost GL context gets a fresh canvas (see retireCanvas). -->
     @for (generation of canvasGenerations(); track generation) {
