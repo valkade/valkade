@@ -4,7 +4,7 @@
  * {@link BrowserTabState} pushes and enforces the navigation policy on every navigation the page
  * itself starts.
  */
-import type { BrowserWindow, ContextMenuParams, NavigationEntry, NativeImage, Rectangle, Session, WebContents } from 'electron';
+import type { BrowserWindow, BrowserWindowConstructorOptions, ContextMenuParams, NavigationEntry, NativeImage, Rectangle, Session, WebContents } from 'electron';
 import type {
   BrowserActor,
   BrowserContextAction,
@@ -15,9 +15,9 @@ import type {
   BrowserViewport,
 } from '../../shared/browser/browser-ipc';
 import { BROWSER_BLANK_URL, sanitizeBrowserSiteName, sanitizeBrowserTitle } from '../../shared/browser/browser-url';
-import { createBrowserHostWindow } from './browser-host-window';
+import { contentWebPreferences, createBrowserHostWindow } from './browser-host-window';
 import { CdpController, type CdpControllerHost } from './cdp/cdp-controller';
-import { CdpSession } from './cdp/cdp-session';
+import { CdpSession, type ScreenMetrics } from './cdp/cdp-session';
 import type { RefTable } from './cdp/element-refs';
 import { fetchFaviconDataUrl } from './favicon';
 import { CpuBitmapFrameTransport } from './frame/cpu-bitmap-transport';
@@ -102,6 +102,8 @@ export interface BrowserTabHostDeps {
   initialSiteName?: string;
   initialFaviconDataUrl?: string | null;
   viewport: BrowserViewport;
+  /** The monitor and window position pages should see; null leaves Chromium's offscreen defaults. */
+  screenMetrics?(): ScreenMetrics | null;
   /** The tab's ref table; it outlives this host so refs keep numbering across deload/rebuild. */
   refs: RefTable;
   useSharedTexture: boolean;
@@ -117,6 +119,13 @@ export interface BrowserTabHostDeps {
   emitFindResult(result: BrowserFindResult): void;
   /** The page asked for a new window/tab (already policy-checked as a user navigation). */
   onWindowOpen(url: string, foreground: boolean): void;
+  /**
+   * The user's page asked for a popup window (`window.open` with a size, as sign-in buttons do).
+   * When allowed, it opens as a real window around Chromium's own webContents so `window.opener`
+   * keeps working (see `browser-popup-window.ts`). Asked first: Electron requires the window once allowed.
+   */
+  canOpenPopupWindow?(): boolean;
+  openPopupWindow?(options: BrowserWindowConstructorOptions): WebContents;
   onAudioChange?(): void;
   onGpuError?(): void;
   onDestroyed(): void;
@@ -153,6 +162,11 @@ export class BrowserTabHost implements CdpControllerHost {
   private lastRecordingCaptureAt = 0;
   private siteNameSeq = 0;
   private destroyed = false;
+  /** The monitor pages should see; applied before the first real page (see `prepareScreen`). */
+  private readonly screenMetrics: ScreenMetrics | null;
+  private screenPrep: Promise<void> | null = null;
+  /** The renderer was started on about:blank; that entry is dropped once a real page commits. */
+  private blankEntryPending = false;
 
   constructor(private readonly deps: BrowserTabHostDeps) {
     this.tabId = deps.tabId;
@@ -184,6 +198,7 @@ export class BrowserTabHost implements CdpControllerHost {
         })
       : new CpuBitmapFrameTransport(() => this.viewport.scaleFactor, requestRepaint);
     this.cdp = new CdpSession(this.wc.debugger);
+    this.screenMetrics = deps.screenMetrics?.() ?? null;
     this.controller = new CdpController(this, deps.router);
     this.state = {
       tabId: deps.tabId,
@@ -224,17 +239,79 @@ export class BrowserTabHost implements CdpControllerHost {
   }
 
   /** Load a URL the caller already policy-checked. */
-  loadURL(url: string): Promise<void> {
+  async loadURL(url: string): Promise<void> {
     this.state.blocked = null;
     this.state.lastError = null;
+    await this.prepareScreen();
+    if (this.destroyed) return;
     return this.wc.loadURL(url);
   }
 
   /** Restore a previously captured navigation stack (entries + scroll/form pageState). */
-  restoreHistory(history: SavedNavigationHistory): Promise<void> {
+  async restoreHistory(history: SavedNavigationHistory): Promise<void> {
     this.state.blocked = null;
     this.state.lastError = null;
-    return this.wc.navigationHistory.restore({ entries: history.entries, index: history.index });
+    // Electron only restores into a webContents that never loaded a page, so the override can't
+    // come first here: the restored page sees the offscreen defaults, every later page the monitor.
+    this.screenPrep ??= Promise.resolve();
+    const restored = this.wc.navigationHistory.restore({ entries: history.entries, index: history.index });
+    if (this.screenMetrics) void restored.finally(() => this.applyScreenMetrics());
+    return restored;
+  }
+
+  /**
+   * Make pages see a real monitor instead of the offscreen view's own size at 0,0 (a headless
+   * fingerprint Google's sign-in rejects). DevTools commands wait for a renderer, and one sent while
+   * the first page loads lands after its scripts ran, so the renderer is started on about:blank,
+   * the override applied, and the blank entry dropped when the real page commits. Overrides then
+   * hold across navigations, including cross-site process swaps.
+   */
+  private prepareScreen(): Promise<void> {
+    // Memoized: only a host's first load starts on about:blank (a restored host already set it).
+    if (this.screenPrep) return this.screenPrep;
+    if (!this.screenMetrics) {
+      this.screenPrep = Promise.resolve();
+      return this.screenPrep;
+    }
+    this.screenPrep = (async () => {
+      this.blankEntryPending = true;
+      try {
+        await this.wc.loadURL(BROWSER_BLANK_URL);
+      } catch {
+        this.blankEntryPending = false;
+        return;
+      }
+      await this.applyScreenMetrics();
+    })();
+    return this.screenPrep;
+  }
+
+  private async applyScreenMetrics(): Promise<void> {
+    if (!this.screenMetrics || this.destroyed) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        this.cdp.setScreenMetrics(this.screenMetrics),
+        new Promise<void>((resolve) => { timer = setTimeout(resolve, 2000); }),
+      ]);
+    } catch {
+      // A page still loads without the override.
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  /** Drop the about:blank entry `prepareScreen` left, so Back never shows an empty page. */
+  private dropBlankEntry(): void {
+    this.blankEntryPending = false;
+    try {
+      const history = this.wc.navigationHistory;
+      if (history.getActiveIndex() > 0 && history.getEntryAtIndex(0)?.url === BROWSER_BLANK_URL) {
+        history.removeEntryAtIndex(0);
+      }
+    } catch {
+      // torn down
+    }
   }
 
   /** Snapshot the current navigation stack before deloading or rescaling this host. */
@@ -529,6 +606,18 @@ export class BrowserTabHost implements CdpControllerHost {
       const verdict = checkNavigationSync(url, actor);
       if (verdict.allowed === true) {
         this.windowOpens.push(now);
+        // Agent-driven pages keep plain tabs: they need DNS checks, and the agent can't see a window.
+        const { openPopupWindow } = this.deps;
+        if (disposition === 'new-window' && actor === 'user' && openPopupWindow && this.deps.canOpenPopupWindow?.()) {
+          return {
+            action: 'allow',
+            // The tab manager closes it with its tab; Electron's own rule would also close it when
+            // the opener merely swaps renderer processes.
+            outlivesOpener: true,
+            overrideBrowserWindowOptions: { show: false, webPreferences: contentWebPreferences() },
+            createWindow: (options) => openPopupWindow(options),
+          };
+        }
         this.deps.onWindowOpen(verdict.url, foreground);
       } else if (verdict.allowed === 'needs-dns') {
         // Agent tabs resolve hostnames first: deny the native window, open the tab once DNS passes.
@@ -564,6 +653,11 @@ export class BrowserTabHost implements CdpControllerHost {
       for (const listener of this.stopLoadingListeners) listener();
     });
     wc.on('did-navigate', (_event, url, httpResponseCode) => {
+      // The about:blank that only started the renderer is not a page the tab ever showed.
+      if (this.blankEntryPending) {
+        if (url === BROWSER_BLANK_URL) return;
+        this.dropBlankEntry();
+      }
       // Same-site navigations keep the short name so the tab label does not flicker to the host.
       if (originOf(url) !== originOf(this.state.url)) this.state.siteName = '';
       this.state.url = url;

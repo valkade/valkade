@@ -523,6 +523,113 @@ describe('BrowserTabManager deloading, LRU, throttling, GPU fallback, and epheme
     agent.endSession('s1');
   });
 
+  describe('page popup windows', () => {
+    function fakePopupWindow() {
+      const listeners = new Map<string, () => void>();
+      let destroyed = false;
+      const win = {
+        webContents: { id: ++nextWcId },
+        isDestroyed: () => destroyed,
+        once: (event: string, fn: () => void) => { listeners.set(event, fn); },
+        destroy: vi.fn(() => {
+          if (destroyed) return;
+          destroyed = true;
+          listeners.get('closed')?.();
+        }),
+      };
+      return win;
+    }
+
+    function popupManager() {
+      const windows: ReturnType<typeof fakePopupWindow>[] = [];
+      const hooks: Array<{ onWindowOpen(url: string): void }> = [];
+      const m = new BrowserTabManager({
+        settings: () => settings,
+        push: (channel, payload) => pushes.push({ channel, payload }),
+        canCreateTabs: () => true,
+        recorders: NOOP_RECORDER_FACTORY,
+        platform: 'win32',
+        clipboardWrite: vi.fn(),
+        now: () => now,
+        gpuSupported: (enabled) => enabled,
+        createHost: (deps) => {
+          const h = makeFakeHost(deps);
+          const list = hostsByTab.get(deps.tabId) ?? [];
+          list.push(h);
+          hostsByTab.set(deps.tabId, list);
+          return h.host;
+        },
+        createPopupWindow: (_options, h) => {
+          const win = fakePopupWindow();
+          windows.push(win);
+          hooks.push(h);
+          return win as any;
+        },
+      });
+      return { m, windows, hooks };
+    }
+
+    it('opens a popup window around the given webContents and closes it with its tab', () => {
+      const { m, windows } = popupManager();
+      m.createTab({ tabId: T1, url: 'https://site.example/' });
+      m.ensureHost(T1);
+      const deps = hostsByTab.get(T1)![0]!.deps;
+      expect(deps.canOpenPopupWindow?.()).toBe(true);
+      const wc = deps.openPopupWindow!({ width: 500, height: 600 } as any);
+      expect(windows).toHaveLength(1);
+      expect(wc).toBe(windows[0]!.webContents);
+      expect(m.popupWindowCount(T1)).toBe(1);
+
+      m.closeTab(T1);
+      expect(windows[0]!.destroy).toHaveBeenCalledTimes(1);
+      expect(m.popupWindowCount(T1)).toBe(0);
+      m.destroyAll();
+    });
+
+    it('keeps the opener loaded while its popup is open, then lets it deload', () => {
+      const { m, windows } = popupManager();
+      m.createTab({ tabId: T1, url: 'https://site.example/' });
+      m.ensureHost(T1);
+      hostsByTab.get(T1)![0]!.deps.openPopupWindow!({} as any);
+      expect(m.unloadTab(T1)).toBe(false);
+
+      windows[0]!.destroy();
+      expect(m.popupWindowCount(T1)).toBe(0);
+      expect(m.unloadTab(T1)).toBe(true);
+      m.destroyAll();
+    });
+
+    it('closes popups when the opener page goes away, and opens their own popups as tabs', () => {
+      const { m, windows, hooks } = popupManager();
+      m.createTab({ tabId: T1, url: 'https://site.example/' });
+      m.ensureHost(T1);
+      hostsByTab.get(T1)![0]!.deps.openPopupWindow!({} as any);
+      hooks[0]!.onWindowOpen('https://idp.example/help');
+      const opened = pushes.filter((p) => p.channel === BROWSER_IPC.tabOpened);
+      expect(opened).toHaveLength(1);
+      expect(opened[0]!.payload).toMatchObject({ openerTabId: T1, foreground: true, tab: { url: 'https://idp.example/help' } });
+
+      expect(m.unloadTab(T1, { force: true })).toBe(true);
+      expect(windows[0]!.destroy).toHaveBeenCalledTimes(1);
+      m.destroyAll();
+    });
+
+    it(`allows at most a few popup windows at once, and none without the window factory`, () => {
+      const { m } = popupManager();
+      m.createTab({ tabId: T1, url: 'https://site.example/' });
+      m.ensureHost(T1);
+      const deps = hostsByTab.get(T1)![0]!.deps;
+      for (let i = 0; i < 4; i++) deps.openPopupWindow!({} as any);
+      expect(m.canOpenPopupWindow()).toBe(false);
+      m.destroyAll();
+
+      manager.createTab({ tabId: T2, url: 'https://site.example/' });
+      manager.ensureHost(T2);
+      expect(manager.canOpenPopupWindow()).toBe(false);
+      expect(hostsByTab.get(T2)![0]!.deps.openPopupWindow).toBeUndefined();
+    });
+  });
+
   it('registers lazy restored tabs with their saved title without spawning a host window', () => {
     const res = manager.createTab({ tabId: T1, url: 'https://restored.example/', title: 'Restored Page' });
     expect(res.ok).toBe(true);

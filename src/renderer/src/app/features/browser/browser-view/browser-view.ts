@@ -24,6 +24,7 @@ import { LucideAngularModule } from 'lucide-angular';
 import type { BrowserCaptureRect, BrowserContextAction, BrowserPermissionKind, BrowserViewport } from '@shared/browser/browser-ipc';
 import type { BrowserInputEvent } from '@shared/browser/browser-input';
 import { BROWSER_BLANK_URL } from '@shared/browser/browser-url';
+import { isSignInRejectedUrl } from '@shared/browser/sign-in-rejection';
 import type { ChatFileTabBrowser } from '../../shell/app-chat-file-tabs';
 import { BrowserFramePortBroker } from '../browser-frame-port-broker';
 import { BrowserTabStore } from '../browser-tab-store';
@@ -101,6 +102,8 @@ export class BrowserViewComponent {
   });
   protected readonly url = computed(() => this.state()?.url ?? this.tab()?.url ?? BROWSER_BLANK_URL);
   protected readonly secure = computed(() => this.url().startsWith('https:'));
+  /** Google refused sign-in in this embedded browser; offer the system browser instead. */
+  protected readonly signInRejected = computed(() => isSignInRejectedUrl(this.url()));
   protected readonly loading = computed(() => !!this.state()?.loading);
   protected readonly agentDriving = computed(() => this.state()?.control.mode === 'agent');
   protected readonly userHold = computed(() => !!this.state()?.control.userHold);
@@ -537,6 +540,11 @@ export class BrowserViewComponent {
 
   protected dismissNotice(id: number): void {
     this.store.dismissNotice(id);
+  }
+
+  protected openInSystemBrowser(): void {
+    const id = this.tabId();
+    if (id) void this.store.openInSystemBrowser(id);
   }
 
   protected showDownload(downloadId: string): void {

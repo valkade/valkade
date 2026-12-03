@@ -17,11 +17,38 @@ export interface DebuggerLike {
 
 export const CDP_DEFAULT_TIMEOUT_MS = 10_000;
 
+/** The monitor and window position a page should see (DIPs), instead of the offscreen view's own size at 0,0. */
+export interface ScreenMetrics {
+  screenWidth: number;
+  screenHeight: number;
+  positionX: number;
+  positionY: number;
+}
+
+/**
+ * Only the screen and window position are overridden: width/height 0 and `dontSetVisibleSize` leave
+ * the viewport and scale to the real view, so rendering is unchanged.
+ */
+function screenOverride(metrics: ScreenMetrics) {
+  return {
+    width: 0,
+    height: 0,
+    deviceScaleFactor: 0,
+    mobile: false,
+    dontSetVisibleSize: true,
+    screenWidth: metrics.screenWidth,
+    screenHeight: metrics.screenHeight,
+    positionX: metrics.positionX,
+    positionY: metrics.positionY,
+  };
+}
+
 export class CdpSession {
   private readonly listeners = new Map<string, Set<(params: unknown) => void>>();
   private wired = false;
   private ready: Promise<void> | null = null;
   private focusEmulated = false;
+  private screen: ScreenMetrics | null = null;
   private disposed = false;
 
   constructor(private readonly dbg: DebuggerLike) {}
@@ -49,6 +76,10 @@ export class CdpSession {
         if (this.focusEmulated) {
           await this.dbg.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
         }
+        // Emulation lives in the DevTools session, so a re-attach must restore it.
+        if (this.screen) {
+          await this.dbg.sendCommand('Emulation.setDeviceMetricsOverride', screenOverride(this.screen));
+        }
       })();
       this.ready.catch(() => {
         this.ready = null;
@@ -64,6 +95,20 @@ export class CdpSession {
     // Turning off focus when CDP is not yet attached requires no debugger work.
     if (!enabled && !this.dbg.isAttached()) return;
     await this.send('Emulation.setFocusEmulationEnabled', { enabled });
+  }
+
+  /**
+   * Report a real monitor to the page. An offscreen view otherwise tells pages the screen is exactly
+   * the page's size at 0,0, the classic headless-browser fingerprint that sign-in checks (Google's)
+   * look for.
+   */
+  async setScreenMetrics(metrics: ScreenMetrics): Promise<void> {
+    if (this.disposed) return;
+    const wasReady = this.ready !== null && this.dbg.isAttached();
+    this.screen = metrics;
+    // A fresh attach applies it in its ready sequence; an existing one needs the command now.
+    if (wasReady) await this.send('Emulation.setDeviceMetricsOverride', screenOverride(metrics));
+    else await this.attach();
   }
 
   async send<T = unknown>(method: string, params?: unknown, timeoutMs = CDP_DEFAULT_TIMEOUT_MS): Promise<T> {

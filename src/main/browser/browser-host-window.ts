@@ -4,13 +4,39 @@
  * else CPU bitmaps). No preload, sandboxed, and never `hardenBrowserWindow` (that policy only
  * allows app origins).
  */
-import { app, BrowserWindow, sharedTexture, type Session } from 'electron';
+import { app, BrowserWindow, sharedTexture, type Session, type WebPreferences } from 'electron';
 
 const hostWindows = new WeakSet<BrowserWindow>();
 let gpuSharedTextureDisabled = false;
 
+/** True for windows that show web pages: tab hosts and page popup windows (never app windows). */
 export function isBrowserHostWindow(win: BrowserWindow | null | undefined): boolean {
   return !!win && hostWindows.has(win);
+}
+
+/** Mark a window that shows untrusted web content, so app broadcasts and window counts skip it. */
+export function markBrowserContentWindow(win: BrowserWindow): void {
+  hostWindows.add(win);
+}
+
+/** webPreferences every window showing web pages gets: sandboxed, no Node, no preload. */
+export function contentWebPreferences(): WebPreferences {
+  return {
+    sandbox: true,
+    contextIsolation: true,
+    nodeIntegration: false,
+    nodeIntegrationInSubFrames: false,
+    nodeIntegrationInWorker: false,
+    webSecurity: true,
+    allowRunningInsecureContent: false,
+    webviewTag: false,
+    plugins: false,
+    navigateOnDragDrop: false,
+    spellcheck: false,
+    safeDialogs: true,
+    disableDialogs: true,
+    autoplayPolicy: 'document-user-activation-required',
+  };
 }
 
 /** True when Electron can paint offscreen tabs via zero-copy GPU shared textures. */
@@ -59,27 +85,14 @@ export function createBrowserHostWindow(opts: BrowserHostWindowOptions): Browser
     height: opts.height,
     backgroundColor: '#ffffff',
     webPreferences: {
+      ...contentWebPreferences(),
       session: opts.session,
-      sandbox: true,
-      contextIsolation: true,
-      nodeIntegration: false,
-      nodeIntegrationInSubFrames: false,
-      nodeIntegrationInWorker: false,
-      webSecurity: true,
-      allowRunningInsecureContent: false,
-      webviewTag: false,
-      plugins: false,
-      navigateOnDragDrop: false,
-      spellcheck: false,
       // Start throttled; BrowserTabHost disables throttling while visible, agent-driven or recording.
       backgroundThrottling: true,
       offscreen: { useSharedTexture: opts.useSharedTexture, deviceScaleFactor: opts.deviceScaleFactor },
-      safeDialogs: true,
-      disableDialogs: true,
-      autoplayPolicy: 'document-user-activation-required',
     },
   });
-  hostWindows.add(win);
+  markBrowserContentWindow(win);
   // Defense in depth: nothing may ever put the host on screen (e.g. HTML fullscreen).
   win.on('show', () => win.hide());
   win.setMenu(null);

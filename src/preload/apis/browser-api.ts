@@ -55,6 +55,7 @@ export const createBrowserApi = (ipc: PreloadIpc, supportsSharedTexture = false)
   browserTabControl: (tabId: string, action: BrowserControlAction): Promise<BrowserResult> =>
     ipc.invoke(BROWSER_IPC.control, { tabId, action }),
   showBrowserDownload: (downloadId: string): Promise<BrowserResult> => ipc.invoke(BROWSER_IPC.showDownload, downloadId),
+  openBrowserTabInSystemBrowser: (tabId: string): Promise<BrowserResult> => ipc.invoke(BROWSER_IPC.openInSystemBrowser, tabId),
   sendBrowserInput: (tabId: string, event: BrowserInputEvent): void => ipc.send(BROWSER_IPC.input, { tabId, event }),
   setBrowserViewport: (tabId: string, viewport: BrowserViewport): void => ipc.send(BROWSER_IPC.setViewport, { tabId, viewport }),
   setBrowserVisible: (tabId: string, visible: boolean): void => ipc.send(BROWSER_IPC.setVisible, { tabId, visible }),

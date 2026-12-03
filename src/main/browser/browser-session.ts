@@ -18,6 +18,8 @@ const EPHEMERAL_PARTITION_PREFIX = 'valkade-browser-private-';
 export interface BrowserSessionDeps {
   tabs: BrowserTabLookup;
   userAgent(): string;
+  /** Mirror the tab UA into the app-wide fallback, the only UA workers read (see `user-agent.ts`). */
+  applyAppUserAgent?(ua: string): void;
   acceptLanguages?: string;
   recordNetwork(): boolean;
   recorderFor(tabId: string): BrowserRecorder | null;
@@ -56,7 +58,9 @@ export function configureBrowserSession(
   ses.on('select-serial-port', (event, _ports, _contents, callback) => { event.preventDefault(); callback(''); });
   ses.on('select-usb-device', (event, _details, callback) => { event.preventDefault(); callback(); });
   ses.on('will-download', (_event, item, contents) => downloads.handle(item, contents));
-  ses.setUserAgent(deps.userAgent(), deps.acceptLanguages);
+  const ua = deps.userAgent();
+  deps.applyAppUserAgent?.(ua);
+  ses.setUserAgent(ua, deps.acceptLanguages);
   // Defense in depth: navigation policy already refuses file:, but nothing in this profile may read disk.
   ses.protocol.handle('file', () => new Response('Blocked', { status: 403 }));
   new RequestPipeline({
@@ -121,6 +125,7 @@ export class BrowserSessionRegistry {
   /** Apply a changed UA to every live session. */
   refreshUserAgent(): void {
     const ua = this.deps.userAgent();
+    this.deps.applyAppUserAgent?.(ua);
     this.persistentSession?.setUserAgent(ua, this.deps.acceptLanguages);
     for (const { ses } of this.ephemeral.values()) ses.setUserAgent(ua, this.deps.acceptLanguages);
   }

@@ -211,6 +211,12 @@ export class BrowserTabStore {
     void this.api?.showBrowserDownload?.(downloadId);
   }
 
+  /** Open the tab's page in the OS browser (e.g. after Google refuses sign-in here). */
+  async openInSystemBrowser(tabId: string): Promise<void> {
+    const result = (await this.api?.openBrowserTabInSystemBrowser?.(tabId)) ?? UNAVAILABLE;
+    if (!result.ok) this.pushNotice({ tabId, level: 'warning', message: result.error });
+  }
+
   dismissDownload(downloadId: string): void {
     this.downloads.update((list) => list.filter((d) => d.downloadId !== downloadId));
   }

@@ -3,7 +3,8 @@
  * the agent controller the loopback broker calls.
  */
 import * as path from 'node:path';
-import { app, clipboard, nativeImage } from 'electron';
+import { app, clipboard, nativeImage, screen } from 'electron';
+import type { ScreenMetrics } from './cdp/cdp-session';
 import { normalizeBrowserSettings, type BrowserSettings } from '../../shared/browser/browser-settings';
 import { loadConfigSync } from '../config/load-save';
 import { broadcastToAppWindows } from '../ipc/handlers/theme-broadcast';
@@ -15,6 +16,8 @@ import { disableGpuSharedTextureForSession } from './browser-host-window';
 import { BrowserTabManager } from './browser-tab-manager';
 import { JsonlRecorderFactory } from './recording/jsonl-recorder';
 import { setBrowserAgentControllerFactory } from './browser-broker';
+import { applyAppUserAgentFallback } from './user-agent';
+import { createBrowserPopupWindow } from './browser-popup-window';
 import { reserveLoopbackPort } from './navigation-policy';
 import { DEV_SERVER_URL } from '../constants';
 
@@ -59,6 +62,23 @@ function liveMainWindow() {
   return win && !win.isDestroyed() ? win : null;
 }
 
+/** The display ValkAde is on, and its window's position: what a browser window there would report. */
+function tabScreenMetrics(): ScreenMetrics | null {
+  try {
+    const win = liveMainWindow();
+    const bounds = win?.getBounds();
+    const display = bounds ? screen.getDisplayMatching(bounds) : screen.getPrimaryDisplay();
+    return {
+      screenWidth: display.size.width,
+      screenHeight: display.size.height,
+      positionX: bounds?.x ?? display.workArea.x,
+      positionY: bounds?.y ?? display.workArea.y,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function getBrowserTabManager(): BrowserTabManager {
   if (!manager) {
     installGpuCrashWatch();
@@ -78,6 +98,9 @@ export function getBrowserTabManager(): BrowserTabManager {
       ),
       platform: process.platform,
       clipboardWrite: (text) => clipboard.writeText(text),
+      applyAppUserAgent: applyAppUserAgentFallback,
+      screenMetrics: tabScreenMetrics,
+      createPopupWindow: (options, hooks) => createBrowserPopupWindow(options, liveMainWindow(), hooks),
     });
   }
   return manager;
