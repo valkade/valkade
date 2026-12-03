@@ -180,9 +180,10 @@ describe('user agent', () => {
     expect(withoutAppToken(ua, 'valkade')).toBe('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.8078.80 Electron/45.2.2 Safari/537.36');
   });
 
-  it('matches the app name case-insensitively (macOS uses ValkAde)', () => {
+  it('matches the app name case-insensitively and ignores surrounding whitespace', () => {
     const ua = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) ValkAde/0.7.1 Chrome/156.0.8078.80 Electron/45.2.2 Safari/537.36';
     expect(withoutAppToken(ua, 'valkade')).not.toMatch(/valkade/i);
+    expect(withoutAppToken(ua, ' valkade ')).not.toMatch(/valkade/i);
   });
 
   it("never strips engine tokens when the app is unnamed (Electron's default name)", () => {

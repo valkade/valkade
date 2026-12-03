@@ -23,6 +23,10 @@ export function isSignInRejectedUrl(url: string): boolean {
   return !!parsed && parsed.protocol === 'https:' && parsed.hostname === GOOGLE_ACCOUNTS_HOST && REJECTED_PATH.test(parsed.pathname);
 }
 
+function isSafeWebUrl(parsed: URL | null): parsed is URL {
+  return !!parsed && (parsed.protocol === 'https:' || parsed.protocol === 'http:') && !parsed.username && !parsed.password;
+}
+
 /**
  * Where the system browser should pick up: on Google's rejection page, the sign-in it refused
  * (its `continue` link, when that is http(s)), else Google's sign-in; any other http(s) page as is.
@@ -30,8 +34,8 @@ export function isSignInRejectedUrl(url: string): boolean {
  */
 export function systemBrowserUrl(url: string): string | null {
   const parsed = parse(url);
-  if (!parsed || (parsed.protocol !== 'https:' && parsed.protocol !== 'http:')) return null;
+  if (!isSafeWebUrl(parsed)) return null;
   if (!isSignInRejectedUrl(url)) return parsed.href;
   const next = parse(parsed.searchParams.get('continue') ?? '');
-  return next && (next.protocol === 'https:' || next.protocol === 'http:') ? next.href : SIGN_IN_FALLBACK_URL;
+  return isSafeWebUrl(next) ? next.href : SIGN_IN_FALLBACK_URL;
 }

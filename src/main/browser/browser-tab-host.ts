@@ -165,6 +165,10 @@ export class BrowserTabHost implements CdpControllerHost {
   /** The monitor pages should see; applied before the first real page (see `prepareScreen`). */
   private readonly screenMetrics: ScreenMetrics | null;
   private screenPrep: Promise<void> | null = null;
+  private screenPrepared = false;
+  /** Loads currently waiting on `prepareScreen()`; hides the internal about:blank load lifecycle. */
+  private pendingScreenLoads = 0;
+  private loadSeq = 0;
   /** The renderer was started on about:blank; that entry is dropped once a real page commits. */
   private blankEntryPending = false;
 
@@ -239,12 +243,38 @@ export class BrowserTabHost implements CdpControllerHost {
   }
 
   /** Load a URL the caller already policy-checked. */
-  async loadURL(url: string): Promise<void> {
+  loadURL(url: string): Promise<void> {
+    const seq = ++this.loadSeq;
     this.state.blocked = null;
     this.state.lastError = null;
-    await this.prepareScreen();
-    if (this.destroyed) return;
-    return this.wc.loadURL(url);
+    if (this.destroyed) return Promise.resolve();
+    if (this.screenPrepared || !this.screenMetrics) {
+      this.screenPrepared = true;
+      return this.wc.loadURL(url);
+    }
+    return this.loadAfterScreenPrep(url, seq);
+  }
+
+  private async loadAfterScreenPrep(url: string, seq: number): Promise<void> {
+    this.pendingScreenLoads++;
+    let decremented = false;
+    try {
+      await this.prepareScreen();
+      if (this.destroyed || seq !== this.loadSeq) return;
+      this.pendingScreenLoads--;
+      decremented = true;
+      return await this.wc.loadURL(url);
+    } finally {
+      if (!decremented) {
+        this.pendingScreenLoads--;
+        if (this.pendingScreenLoads === 0 && !this.destroyed && !this.wc.isDestroyed() && !this.wc.isLoading() && this.state.loading) {
+          this.state.loading = false;
+          this.refreshHistory();
+          this.scheduleState();
+          for (const listener of this.stopLoadingListeners) listener();
+        }
+      }
+    }
   }
 
   /** Restore a previously captured navigation stack (entries + scroll/form pageState). */
@@ -253,9 +283,15 @@ export class BrowserTabHost implements CdpControllerHost {
     this.state.lastError = null;
     // Electron only restores into a webContents that never loaded a page, so the override can't
     // come first here: the restored page sees the offscreen defaults, every later page the monitor.
+    this.screenPrepared = true;
     this.screenPrep ??= Promise.resolve();
     const restored = this.wc.navigationHistory.restore({ entries: history.entries, index: history.index });
-    if (this.screenMetrics) void restored.finally(() => this.applyScreenMetrics());
+    if (this.screenMetrics) {
+      void restored.then(
+        () => this.applyScreenMetrics(),
+        () => this.applyScreenMetrics(),
+      );
+    }
     return restored;
   }
 
@@ -270,6 +306,7 @@ export class BrowserTabHost implements CdpControllerHost {
     // Memoized: only a host's first load starts on about:blank (a restored host already set it).
     if (this.screenPrep) return this.screenPrep;
     if (!this.screenMetrics) {
+      this.screenPrepared = true;
       this.screenPrep = Promise.resolve();
       return this.screenPrep;
     }
@@ -279,9 +316,11 @@ export class BrowserTabHost implements CdpControllerHost {
         await this.wc.loadURL(BROWSER_BLANK_URL);
       } catch {
         this.blankEntryPending = false;
+        this.screenPrepared = true;
         return;
       }
       await this.applyScreenMetrics();
+      this.screenPrepared = true;
     })();
     return this.screenPrep;
   }
@@ -404,7 +443,7 @@ export class BrowserTabHost implements CdpControllerHost {
   }
 
   isLoading(): boolean {
-    return !this.wc.isDestroyed() && this.wc.isLoading();
+    return !this.destroyed && !this.wc.isDestroyed() && (this.pendingScreenLoads > 0 || this.wc.isLoading());
   }
 
   onNavigationStart(listener: () => void): () => void {
@@ -639,6 +678,7 @@ export class BrowserTabHost implements CdpControllerHost {
     wc.on('will-redirect', (details) => this.guardNavigation(details, details.url, !details.isMainFrame));
     wc.on('did-start-navigation', (details) => {
       if (!details.isMainFrame || details.isSameDocument) return;
+      if (this.pendingScreenLoads > 0 && details.url === BROWSER_BLANK_URL) return;
       this.refs.invalidate();
       for (const listener of this.navigationStartListeners) listener();
     });
@@ -647,6 +687,7 @@ export class BrowserTabHost implements CdpControllerHost {
       this.scheduleState();
     });
     wc.on('did-stop-loading', () => {
+      if (this.pendingScreenLoads > 0) return;
       this.state.loading = false;
       this.refreshHistory();
       this.scheduleState();

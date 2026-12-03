@@ -25,21 +25,53 @@ export interface ScreenMetrics {
   positionY: number;
 }
 
+const MAX_CDP_SCREEN_DIMENSION = 10_000_000;
+
+/**
+ * Compute display-relative screen metrics for CDP (`Emulation.setDeviceMetricsOverride` requires
+ * `0 <= positionX <= screenWidth` and `0 <= positionY <= screenHeight`, whereas Windows maximized
+ * frames report `-8,-8` and secondary monitors report global virtual-desktop coordinates).
+ */
+export function screenMetricsForDisplay(
+  display: { size: { width: number; height: number }; bounds: { x: number; y: number }; workArea: { x: number; y: number } },
+  windowBounds?: { x: number; y: number } | null,
+): ScreenMetrics | null {
+  const screenWidth = Math.round(display.size.width);
+  const screenHeight = Math.round(display.size.height);
+  if (!Number.isFinite(screenWidth) || !Number.isFinite(screenHeight) || screenWidth <= 0 || screenHeight <= 0) {
+    return null;
+  }
+  const rawX = (windowBounds?.x ?? display.workArea.x) - display.bounds.x;
+  const rawY = (windowBounds?.y ?? display.workArea.y) - display.bounds.y;
+  return {
+    screenWidth: Math.min(MAX_CDP_SCREEN_DIMENSION, screenWidth),
+    screenHeight: Math.min(MAX_CDP_SCREEN_DIMENSION, screenHeight),
+    positionX: Number.isFinite(rawX) ? Math.max(0, Math.min(screenWidth, Math.round(rawX))) : 0,
+    positionY: Number.isFinite(rawY) ? Math.max(0, Math.min(screenHeight, Math.round(rawY))) : 0,
+  };
+}
+
 /**
  * Only the screen and window position are overridden: width/height 0 and `dontSetVisibleSize` leave
- * the viewport and scale to the real view, so rendering is unchanged.
+ * the viewport and scale to the real view, so rendering is unchanged. Chromium rejects negative
+ * positions or positions outside `[0, screenWidth/screenHeight]` (e.g. maximized Windows frames at
+ * `-8,-8` or multi-monitor coordinates), so clamp into valid CDP ranges here too.
  */
 function screenOverride(metrics: ScreenMetrics) {
+  const clamp = (value: number, max: number) =>
+    Number.isFinite(value) ? Math.max(0, Math.min(max, Math.round(value))) : 0;
+  const screenWidth = clamp(metrics.screenWidth, MAX_CDP_SCREEN_DIMENSION);
+  const screenHeight = clamp(metrics.screenHeight, MAX_CDP_SCREEN_DIMENSION);
   return {
     width: 0,
     height: 0,
     deviceScaleFactor: 0,
     mobile: false,
     dontSetVisibleSize: true,
-    screenWidth: metrics.screenWidth,
-    screenHeight: metrics.screenHeight,
-    positionX: metrics.positionX,
-    positionY: metrics.positionY,
+    screenWidth,
+    screenHeight,
+    positionX: clamp(metrics.positionX, screenWidth),
+    positionY: clamp(metrics.positionY, screenHeight),
   };
 }
 
@@ -77,8 +109,13 @@ export class CdpSession {
           await this.dbg.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
         }
         // Emulation lives in the DevTools session, so a re-attach must restore it.
+        // Best-effort: never let an emulation error poison the CDP session for other commands.
         if (this.screen) {
-          await this.dbg.sendCommand('Emulation.setDeviceMetricsOverride', screenOverride(this.screen));
+          try {
+            await this.dbg.sendCommand('Emulation.setDeviceMetricsOverride', screenOverride(this.screen));
+          } catch {
+            // keep session usable even if Chromium rejects the override
+          }
         }
       })();
       this.ready.catch(() => {

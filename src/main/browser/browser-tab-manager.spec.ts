@@ -614,6 +614,20 @@ describe('BrowserTabManager deloading, LRU, throttling, GPU fallback, and epheme
       m.destroyAll();
     });
 
+    it('closes popups when the opener host window is destroyed unexpectedly', () => {
+      const { m, windows } = popupManager();
+      m.createTab({ tabId: T1, url: 'https://site.example/' });
+      m.ensureHost(T1);
+      const h1 = hostsByTab.get(T1)![0]!;
+      h1.deps.openPopupWindow!({} as any);
+      expect(m.popupWindowCount(T1)).toBe(1);
+
+      h1.deps.onDestroyed();
+      expect(windows[0]!.destroy).toHaveBeenCalledTimes(1);
+      expect(m.popupWindowCount(T1)).toBe(0);
+      m.destroyAll();
+    });
+
     it(`allows at most a few popup windows at once, and none without the window factory`, () => {
       const { m } = popupManager();
       m.createTab({ tabId: T1, url: 'https://site.example/' });

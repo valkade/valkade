@@ -27,13 +27,15 @@ describe('systemBrowserUrl', () => {
     expect(systemBrowserUrl(url)).toBe('https://mail.google.com/mail/');
   });
 
-  it('falls back to Google sign-in when continue is missing or not http(s)', () => {
+  it('falls back to Google sign-in when continue is missing, has credentials, or is not http(s)', () => {
     expect(systemBrowserUrl('https://accounts.google.com/signin/rejected')).toBe('https://accounts.google.com/');
     expect(systemBrowserUrl('https://accounts.google.com/signin/rejected?continue=javascript%3Aalert(1)')).toBe('https://accounts.google.com/');
+    expect(systemBrowserUrl('https://accounts.google.com/signin/rejected?continue=https%3A%2F%2Fuser%3Apass%40evil.example%2F')).toBe('https://accounts.google.com/');
   });
 
   it('opens other web pages as they are and nothing else', () => {
     expect(systemBrowserUrl('https://example.com/a?b=1')).toBe('https://example.com/a?b=1');
+    expect(systemBrowserUrl('https://user:pass@example.com/')).toBeNull();
     expect(systemBrowserUrl('about:blank')).toBeNull();
     expect(systemBrowserUrl('file:///C:/secret.txt')).toBeNull();
   });

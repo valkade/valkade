@@ -18,6 +18,10 @@ import { checkNavigationSync } from './navigation-policy';
 
 export const POPUP_WINDOW_LIMITS = { minWidth: 360, maxWidth: 1200, minHeight: 320, maxHeight: 1000 } as const;
 const DEFAULT_POPUP_SIZE = { width: 520, height: 640 };
+const POPUP_WINDOW_OPEN_LIMIT = { count: 3, windowMs: 10_000 };
+// Control chars and Unicode BiDi formatting chars that could visually reorder or spoof the leading host.
+// eslint-disable-next-line no-control-regex
+const UNSAFE_TITLE_CHARS_RE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 
 export interface PopupWindowHooks {
   /** The popup opened another window: it becomes a tab (already policy-checked). */
@@ -48,7 +52,7 @@ export function popupTitle(url: string, pageTitle: string): string {
   } catch {
     // keep empty
   }
-  const title = pageTitle.replace(/\s+/g, ' ').trim().slice(0, 120);
+  const title = pageTitle.replace(UNSAFE_TITLE_CHARS_RE, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
   if (!site) return title || 'Popup';
   return title && title !== site ? `${site} | ${title}` : site;
 }
@@ -89,6 +93,7 @@ export function createBrowserPopupWindow(
 function wirePopupContents(win: BrowserWindow, hooks: PopupWindowHooks): void {
   const wc = win.webContents;
   let pageTitle = '';
+  let windowOpens: number[] = [];
   const refreshTitle = () => {
     if (!win.isDestroyed()) win.setTitle(popupTitle(wc.getURL(), pageTitle));
   };
@@ -98,8 +103,14 @@ function wirePopupContents(win: BrowserWindow, hooks: PopupWindowHooks): void {
 
   wc.setWebRTCIPHandlingPolicy('default_public_interface_only');
   wc.setWindowOpenHandler(({ url }) => {
+    const now = Date.now();
+    windowOpens = windowOpens.filter((t) => now - t < POPUP_WINDOW_OPEN_LIMIT.windowMs);
+    if (windowOpens.length >= POPUP_WINDOW_OPEN_LIMIT.count) return { action: 'deny' };
     const verdict = checkNavigationSync(url, 'user');
-    if (verdict.allowed === true) hooks.onWindowOpen(verdict.url);
+    if (verdict.allowed === true) {
+      windowOpens.push(now);
+      hooks.onWindowOpen(verdict.url);
+    }
     return { action: 'deny' };
   });
   wc.on('will-navigate', (details) => guard(details, details.url, !details.isMainFrame));
@@ -123,11 +134,14 @@ function wirePopupContents(win: BrowserWindow, hooks: PopupWindowHooks): void {
   wc.on('did-navigate-in-page', (_event, _url, isMainFrame) => {
     if (isMainFrame) refreshTitle();
   });
+  wc.on('dom-ready', () => {
+    refreshTitle();
+  });
   // No menu, so give the usual close shortcut back.
   wc.on('before-input-event', (event, input) => {
-    if (input.type === 'keyDown' && (input.control || input.meta) && !input.alt && input.key.toLowerCase() === 'w') {
+    if (input.type === 'keyDown' && (input.control || input.meta) && !input.alt && !input.shift && input.key.toLowerCase() === 'w') {
       event.preventDefault();
-      win.close();
+      if (!win.isDestroyed()) win.close();
     }
   });
 }

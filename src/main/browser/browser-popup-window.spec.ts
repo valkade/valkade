@@ -1,8 +1,48 @@
 import { describe, expect, it, vi } from 'vitest';
 
-vi.mock('electron', () => ({ app: {}, BrowserWindow: class {}, sharedTexture: {} }));
+const createdWindows: Array<{
+  title: string;
+  destroyed: boolean;
+  setTitle: ReturnType<typeof vi.fn>;
+  setMenu: ReturnType<typeof vi.fn>;
+  close: ReturnType<typeof vi.fn>;
+  isDestroyed: () => boolean;
+  wcHandlers: Map<string, (...args: unknown[]) => void>;
+  windowOpenHandler?: (details: { url: string }) => { action: string };
+  url: string;
+}> = [];
 
-const { popupBounds, popupTitle, POPUP_WINDOW_LIMITS } = await import('./browser-popup-window');
+vi.mock('electron', () => ({
+  app: {},
+  BrowserWindow: class {
+    title = '';
+    destroyed = false;
+    url = 'about:blank';
+    wcHandlers = new Map<string, (...args: unknown[]) => void>();
+    windowOpenHandler?: (details: { url: string }) => { action: string };
+    setTitle = vi.fn((t: string) => { this.title = t; });
+    setMenu = vi.fn();
+    close = vi.fn(() => { this.destroyed = true; });
+    isDestroyed = () => this.destroyed;
+    webContents = {
+      getURL: () => this.url,
+      setWebRTCIPHandlingPolicy: vi.fn(),
+      setWindowOpenHandler: (fn: (details: { url: string }) => { action: string }) => {
+        this.windowOpenHandler = fn;
+      },
+      on: (event: string, fn: (...args: unknown[]) => void) => {
+        this.wcHandlers.set(event, fn);
+      },
+    };
+    constructor(opts: { title?: string }) {
+      this.title = opts.title ?? '';
+      createdWindows.push(this);
+    }
+  },
+  sharedTexture: {},
+}));
+
+const { createBrowserPopupWindow, popupBounds, popupTitle, POPUP_WINDOW_LIMITS } = await import('./browser-popup-window');
 
 describe('popupBounds', () => {
   it('uses the requested size, centered horizontally over the app window', () => {
@@ -35,9 +75,31 @@ describe('popupTitle', () => {
     expect(popupTitle('https://xn--ggle-0nda.example/', 'Google')).toBe('xn--ggle-0nda.example | Google');
   });
 
+  it('strips BiDi override and control characters from the page title', () => {
+    expect(popupTitle('https://evil.example/', '\u202Eaccounts.google.com\u0007')).toBe(
+      'evil.example | accounts.google.com',
+    );
+  });
+
   it('falls back to the host or a placeholder', () => {
     expect(popupTitle('https://idp.example/', '')).toBe('idp.example');
     expect(popupTitle('https://idp.example/', 'idp.example')).toBe('idp.example');
     expect(popupTitle('about:blank', '')).toBe('Popup');
+  });
+});
+
+describe('createBrowserPopupWindow', () => {
+  it('rate-limits nested window.open calls and refreshes title on dom-ready', () => {
+    createdWindows.length = 0;
+    const opened: string[] = [];
+    createBrowserPopupWindow({}, null, { onWindowOpen: (url) => opened.push(url) });
+    const win = createdWindows[0]!;
+    for (let i = 0; i < 6; i++) {
+      expect(win.windowOpenHandler!({ url: `https://example.com/${i}` })).toEqual({ action: 'deny' });
+    }
+    expect(opened).toEqual(['https://example.com/0', 'https://example.com/1', 'https://example.com/2']);
+
+    win.wcHandlers.get('dom-ready')?.();
+    expect(win.title).toBe('Popup');
   });
 });

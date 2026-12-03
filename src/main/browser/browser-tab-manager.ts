@@ -305,13 +305,21 @@ export class BrowserTabManager implements BrowserTabLookup {
       this.popupWindows.set(openerTabId, set);
     }
     set.add(win);
+    const opener = this.tabs.get(openerTabId);
+    if (opener) {
+      opener.lastActiveAt = this.now();
+      this.clearIdleTimer(opener);
+    }
     win.once('closed', () => {
       const live = this.popupWindows.get(openerTabId);
       live?.delete(win);
       if (live && live.size === 0) this.popupWindows.delete(openerTabId);
       const record = this.tabs.get(openerTabId);
       // The opener may deload again now that nothing depends on its page.
-      if (record) this.scheduleIdleUnload(record);
+      if (record) {
+        record.lastActiveAt = this.now();
+        this.scheduleIdleUnload(record);
+      }
     });
     return win.webContents;
   }
@@ -452,6 +460,7 @@ export class BrowserTabManager implements BrowserTabLookup {
           this.clearIdleTimer(live);
           live.host = null;
           this.byContentsId.delete(host.wc.id);
+          this.closePopupWindows(tabId);
         }
       },
     });

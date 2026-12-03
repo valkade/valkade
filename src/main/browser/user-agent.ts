@@ -11,9 +11,10 @@ import { captureUserAgent } from '../web/screenshot-network';
  * browser or app may not be secure".
  */
 export function withoutAppToken(ua: string, appName: string): string {
+  const name = appName.trim();
   // An unnamed app is called "Electron": never strip the engine's own tokens.
-  if (!appName.trim() || /^(mozilla|applewebkit|chrome|electron|safari)$/i.test(appName.trim())) return ua.trim();
-  const escaped = appName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (!name || /^(mozilla|applewebkit|chrome|electron|safari)$/i.test(name)) return ua.trim();
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   return ua
     .replace(new RegExp(`\\s${escaped}\\/\\S+`, 'gi'), '')
     .replace(/\s{2,}/g, ' ')

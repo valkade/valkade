@@ -4,7 +4,7 @@
  */
 import * as path from 'node:path';
 import { app, clipboard, nativeImage, screen } from 'electron';
-import type { ScreenMetrics } from './cdp/cdp-session';
+import { screenMetricsForDisplay, type ScreenMetrics } from './cdp/cdp-session';
 import { normalizeBrowserSettings, type BrowserSettings } from '../../shared/browser/browser-settings';
 import { loadConfigSync } from '../config/load-save';
 import { broadcastToAppWindows } from '../ipc/handlers/theme-broadcast';
@@ -68,12 +68,7 @@ function tabScreenMetrics(): ScreenMetrics | null {
     const win = liveMainWindow();
     const bounds = win?.getBounds();
     const display = bounds ? screen.getDisplayMatching(bounds) : screen.getPrimaryDisplay();
-    return {
-      screenWidth: display.size.width,
-      screenHeight: display.size.height,
-      positionX: bounds?.x ?? display.workArea.x,
-      positionY: bounds?.y ?? display.workArea.y,
-    };
+    return screenMetricsForDisplay(display, bounds);
   } catch {
     return null;
   }
