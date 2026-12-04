@@ -28,6 +28,10 @@ _CONNECT_TIMEOUT_SEC = 20.0
 _CALL_TIMEOUT_SEC = 60.0
 
 
+class McpNotConnected(RuntimeError):
+    """The server has no live session (still connecting, failed, or needs sign-in)."""
+
+
 @dataclass
 class LiveServer:
     fingerprint: str
@@ -249,16 +253,47 @@ class McpManager:
             return
         await asyncio.wait_for(asyncio.gather(*(live.ready.wait() for live in lives)), timeout)
 
-    async def call_tool(self, server_id: str, tool_name: str, arguments: dict[str, Any] | None) -> str:
+    def server_tools(self, server_id: str) -> list[Any] | None:
+        """Tools of one connected server, or ``None`` while it is not connected."""
+
+        live = self._live.get(server_id)
+        if live is None or not live.connected:
+            return None
+        return list(live.tools)
+
+    def server_error(self, server_id: str) -> str:
+        live = self._live.get(server_id)
+        return live.error if live is not None else ''
+
+    async def ensure_server(self, server_id: str, timeout: float = _CONNECT_TIMEOUT_SEC) -> None:
+        """Start ``server_id`` if no connection exists yet, then wait (bounded) for it to settle."""
+
+        if server_id not in self._live:
+            await self.reconcile()
+        live = self._live.get(server_id)
+        if live is None or live.ready.is_set():
+            return
+        try:
+            await asyncio.wait_for(live.ready.wait(), timeout)
+        except asyncio.TimeoutError:
+            pass
+
+    async def call_tool_raw(self, server_id: str, tool_name: str, arguments: dict[str, Any] | None) -> Any:
+        """The server's ``CallToolResult``. Raises :class:`McpNotConnected` or the call's own error."""
+
         live = self._live.get(server_id)
         if live is None or live.session is None:
-            detail = live.error if live and live.error else 'MCP server is not connected.'
-            return detail
+            raise McpNotConnected(live.error if live and live.error else 'MCP server is not connected.')
+        return await asyncio.wait_for(
+            live.session.call_tool(tool_name, arguments or {}),
+            _CALL_TIMEOUT_SEC,
+        )
+
+    async def call_tool(self, server_id: str, tool_name: str, arguments: dict[str, Any] | None) -> str:
         try:
-            result = await asyncio.wait_for(
-                live.session.call_tool(tool_name, arguments or {}),
-                _CALL_TIMEOUT_SEC,
-            )
+            result = await self.call_tool_raw(server_id, tool_name, arguments)
+        except McpNotConnected as exc:
+            return str(exc)
         except Exception as exc:
             logger.info('mcp tool call failed server=%s tool=%s', server_id, tool_name)
             return f'MCP tool `{tool_name}` failed: {exc}'

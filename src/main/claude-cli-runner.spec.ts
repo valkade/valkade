@@ -1,5 +1,5 @@
 import { EventEmitter } from 'events';
-import { promises as fs } from 'fs';
+import { promises as fs, readFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path = require('path');
 import { PassThrough } from 'stream';
@@ -19,6 +19,7 @@ import {
   buildClaudeCliArgs,
   buildPlanConfirmFromControl,
   buildClaudeUserMessageContent,
+  buildForwardedMcpAcceptCard,
   buildValkadeMcpConfig,
   claudeCliPlanApprovalMode,
   clearClaudeCliConversationState,
@@ -26,6 +27,7 @@ import {
   hasPendingClaudeCliApproval,
   hasPendingClaudeCliQuestion,
   isReadOnlyValkadeBridgeTool,
+  matchForwardedMcpTool,
   parseClaudeRateLimitReset,
   resolveClaudeCliApproval,
   resolveClaudeCliQuestion,
@@ -2225,6 +2227,211 @@ function attachFakeSpawn(
     expect(inferContextWindowTokens('claude-opus-5-5', 'claude-cli')).toBe(1_000_000);
     expect(inferContextWindowTokens('claude-haiku-5-5', 'claude-cli')).toBe(1_000_000);
     expect(inferContextWindowTokens('claude-fable-5-2', 'claude-cli')).toBe(1_000_000);
+  });
+  describe('Settings → MCP servers forwarded through the bridge', () => {
+    const linear = { id: 'srv-lin', name: 'Linear MCP', key: 'valkade-linear-mcp' };
+
+    it('attaches each forwarded server with the bridge headers', () => {
+      const cfg = buildValkadeMcpConfig({
+        url: 'http://127.0.0.1:5124/claude-bridge/mcp',
+        token: 'tok',
+        sessionId: 'conv-1',
+        workspaceRoot: null,
+        applyMode: true,
+        forwardedServers: [
+          { key: 'valkade-linear-mcp', url: 'http://127.0.0.1:5124/claude-bridge/servers/srv-lin/mcp' },
+          { key: 'valkade', url: 'http://ignored' },
+        ],
+      });
+      expect(Object.keys(cfg.mcpServers)).toEqual(['valkade', 'valkade-linear-mcp']);
+      const fwd = cfg.mcpServers['valkade-linear-mcp'];
+      expect(fwd?.url).toBe('http://127.0.0.1:5124/claude-bridge/servers/srv-lin/mcp');
+      expect(fwd?.headers['Authorization']).toBe('Bearer tok');
+      expect(fwd?.headers['X-Valkade-Session-Id']).toBe('conv-1');
+      expect(fwd?.headers['X-Valkade-Apply-Mode']).toBe('1');
+      expect(cfg.mcpServers['valkade']?.url).toBe('http://127.0.0.1:5124/claude-bridge/mcp');
+    });
+
+    it('adds an ask rule per forwarded server on main turns only, merged with fastMode', () => {
+      const base = {
+        modelId: 'claude-sonnet-4-6',
+        effort: 'high',
+        sessionId: null,
+        applyMode: true,
+        autoApplyMode: true,
+        composerMode: 'agent',
+        allowWebAccess: true,
+        workspaceNotes: [],
+        mcpConfigPath: '/tmp/mcp.json',
+        mcpBridgeAttached: true,
+        forwardedMcpServerKeys: ['valkade-linear-mcp', 'valkade-github'],
+      };
+      const settingsOf = (args: string[]): Record<string, unknown> | null =>
+        args.includes('--settings') ? (JSON.parse(args[args.indexOf('--settings') + 1] ?? '{}') as Record<string, unknown>) : null;
+
+      const main = buildClaudeCliArgs({ ...base, settings: { ...DEFAULT_CLAUDE_CLI_SETTINGS, fastMode: true } });
+      expect(main.filter((a) => a === '--settings')).toHaveLength(1);
+      expect(settingsOf(main)).toEqual({
+        fastMode: true,
+        permissions: { ask: ['mcp__valkade-linear-mcp', 'mcp__valkade-github'] },
+      });
+      // Auto Run still bypasses Claude Code's prompts; the ask rule keeps these tools routed to ValkAde.
+      expect(main[main.indexOf('--permission-mode') + 1]).toBe('bypassPermissions');
+
+      const sub = buildClaudeCliArgs({
+        ...base,
+        settings: DEFAULT_CLAUDE_CLI_SETTINGS,
+        subagent: { parentConversationId: 'p', parentTurnId: 't', name: 'helper', role: null },
+      });
+      expect(settingsOf(sub)).toBeNull();
+
+      const detached = buildClaudeCliArgs({ ...base, settings: DEFAULT_CLAUDE_CLI_SETTINGS, mcpBridgeAttached: false });
+      expect(settingsOf(detached)).toBeNull();
+    });
+
+    it('matches forwarded tool names and builds the MCP card', () => {
+      const servers = [linear, { id: 'srv-2', name: 'Linear 2', key: 'valkade-linear-mcp-2' }];
+      expect(matchForwardedMcpTool('mcp__valkade-linear-mcp__list_issues', servers)).toEqual({
+        server: linear,
+        tool: 'list_issues',
+      });
+      expect(matchForwardedMcpTool('mcp__valkade-linear-mcp-2__get_issue', servers)?.server.id).toBe('srv-2');
+      expect(matchForwardedMcpTool('mcp__valkade__lsp_hover', servers)).toBeNull();
+      expect(matchForwardedMcpTool('mcp__valkade-linear-mcp__', servers)).toBeNull();
+      expect(matchForwardedMcpTool('Bash', servers)).toBeNull();
+
+      const card = buildForwardedMcpAcceptCard('req-1', 'srv-lin', { name: 'Linear MCP', tool: 'create.issue' }, { title: 'x' });
+      expect(card).toMatchObject({
+        requestId: 'req-1',
+        kind: 'mcp_tool',
+        mcpServerId: 'srv-lin',
+        mcpToolName: 'create.issue',
+        confirmSessionLabel: 'Allow all tools from this server',
+        cancelLabel: 'Deny',
+        commandText: '{"title":"x"}',
+      });
+    });
+
+    it('decides forwarded tool calls from ValkAde trust and asks with the MCP card', async () => {
+      const fake = createFakeChildProcess();
+      configureClaudeCliStatusForTests({ resolveExe: async () => '/usr/local/bin/claude' });
+      let mcpConfig: { mcpServers: Record<string, { url: string }> } | null = null;
+      let spawnArgs: readonly string[] = [];
+      const spawned = attachFakeSpawn(fake, (args) => {
+        spawnArgs = args;
+        const cfgPath = args[args.indexOf('--mcp-config') + 1] ?? '';
+        mcpConfig = JSON.parse(readFileSync(cfgPath, 'utf-8'));
+      });
+      const trustAsked: string[] = [];
+      setClaudeCliBridgeForTests({
+        bridgeUrl: 'http://127.0.0.1:5124/claude-bridge/mcp',
+        sidecarToken: 'tok-fwd',
+        drainEvents: async () => [],
+        forwardedMcpServers: async () => [linear],
+        mcpTrust: async (serverId, tool) => {
+          trustAsked.push(`${serverId}:${tool}`);
+          if (tool === 'list_issues') return { decision: 'allow', name: 'Linear MCP', tool };
+          if (tool === 'delete_issue') return { decision: 'deny', name: 'Linear MCP', tool };
+          if (tool === 'create_issue') return { decision: 'ask', name: 'Linear MCP', tool: 'create.issue' };
+          return null;
+        },
+      });
+
+      const provider = createPinnedClaudeCliProvider();
+      provider.claudeCli = { ...DEFAULT_CLAUDE_CLI_SETTINGS, captureTurnDiffs: false, bridgeWorkspaceTools: true };
+      const emitted: ParsedAgentStreamPayload[] = [];
+      const turnPromise = runClaudeCliChatTurn({
+        conversationId: 'conv-fwd',
+        userMessageId: 'msg-1',
+        message: 'File an issue',
+        provider,
+        applyMode: true,
+        autoApplyMode: true,
+        composerMode: 'agent',
+        allowWebAccess: false,
+        workspaceRoot: null,
+        workspaceNotes: [],
+        signal: new AbortController().signal,
+        emit: (p) => {
+          emitted.push(p);
+          if (p.type === 'accept_command') {
+            resolveClaudeCliApproval('conv-fwd', p.acceptCommand.requestId, 'confirm_session', '');
+          }
+        },
+      });
+
+      await spawned;
+      expect(mcpConfig!.mcpServers['valkade-linear-mcp']?.url).toBe('http://127.0.0.1:5124/claude-bridge/servers/srv-lin/mcp');
+      const cliSettings = JSON.parse(spawnArgs[spawnArgs.indexOf('--settings') + 1] ?? '{}') as Record<string, unknown>;
+      expect(cliSettings['permissions']).toEqual({ ask: ['mcp__valkade-linear-mcp'] });
+
+      const control = (id: string, tool: string): void => {
+        fake.stdout.write(
+          `${JSON.stringify({ type: 'control_request', request_id: id, request: { subtype: 'can_use_tool', tool_name: tool, input: { team: 'ENG' } } })}\n`,
+        );
+      };
+      control('req-allow', 'mcp__valkade-linear-mcp__list_issues');
+      control('req-deny', 'mcp__valkade-linear-mcp__delete_issue');
+      control('req-ask', 'mcp__valkade-linear-mcp__create_issue');
+      control('req-ask-again', 'mcp__valkade-linear-mcp__create_issue');
+      control('req-missing', 'mcp__valkade-linear-mcp__unknown');
+      await new Promise((r) => setTimeout(r, 30));
+      fake.stdout.write(`${JSON.stringify({ type: 'result', result: 'Done.', is_error: false })}\n`);
+      fake.finish(0);
+      expect(await turnPromise).toBe('completed');
+
+      const responseFor = (id: string): Record<string, unknown> => controlDecision(fake.stdinLines, id);
+      expect(responseFor('req-allow')['behavior']).toBe('allow');
+      expect(responseFor('req-deny')).toMatchObject({ behavior: 'deny', message: expect.stringContaining('is denied') });
+      expect(responseFor('req-ask')['behavior']).toBe('allow');
+      expect(responseFor('req-missing')).toMatchObject({ behavior: 'deny', message: expect.stringContaining('not available') });
+
+      // Both asks showed ValkAde's MCP card: "Allow all" is stored on the server by the card, not
+      // remembered by tool name for the session, so the stored trust stays the only source.
+      const cards = emitted.flatMap((e) => (e.type === 'accept_command' ? [e.acceptCommand] : []));
+      expect(cards.map((c) => c.requestId)).toEqual(['req-ask', 'req-ask-again']);
+      expect(cards[0]).toMatchObject({ kind: 'mcp_tool', mcpServerId: 'srv-lin', mcpToolName: 'create.issue' });
+      expect(trustAsked).toContain('srv-lin:create_issue');
+    });
+
+    it('does not forward servers on read-only turns', async () => {
+      const fake = createFakeChildProcess();
+      configureClaudeCliStatusForTests({ resolveExe: async () => '/usr/local/bin/claude' });
+      let mcpConfig: { mcpServers: Record<string, unknown> } | null = null;
+      const spawned = attachFakeSpawn(fake, (args) => {
+        const cfgPath = args[args.indexOf('--mcp-config') + 1] ?? '';
+        mcpConfig = JSON.parse(readFileSync(cfgPath, 'utf-8'));
+      });
+      const listed = vi.fn(async () => [linear]);
+      setClaudeCliBridgeForTests({
+        bridgeUrl: 'http://127.0.0.1:5124/claude-bridge/mcp',
+        sidecarToken: 'tok-ro',
+        drainEvents: async () => [],
+        forwardedMcpServers: listed,
+      });
+      const provider = createPinnedClaudeCliProvider();
+      provider.claudeCli = { ...DEFAULT_CLAUDE_CLI_SETTINGS, captureTurnDiffs: false, bridgeWorkspaceTools: true };
+      const turnPromise = runClaudeCliChatTurn({
+        conversationId: 'conv-ro',
+        userMessageId: 'msg-1',
+        message: 'What is open?',
+        provider,
+        applyMode: true,
+        autoApplyMode: false,
+        composerMode: 'ask',
+        allowWebAccess: false,
+        workspaceRoot: null,
+        workspaceNotes: [],
+        signal: new AbortController().signal,
+        emit: () => {},
+      });
+      await spawned;
+      fake.stdout.write(`${JSON.stringify({ type: 'result', result: 'Done.', is_error: false })}\n`);
+      fake.finish(0);
+      expect(await turnPromise).toBe('completed');
+      expect(listed).not.toHaveBeenCalled();
+      expect(Object.keys(mcpConfig!.mcpServers)).toEqual(['valkade']);
+    });
   });
 });
 
