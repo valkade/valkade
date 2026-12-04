@@ -1997,6 +1997,59 @@ function attachFakeSpawn(
     expect(behaviorFor('req-edit')).toBe('deny');
   });
 
+  it('ends the turn when Claude Code lingers after its final reply, and Stop then does not mark it interrupted', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const runLingeringTurn = async (conversationId: string, stopAfterReply: boolean) => {
+        const fake = createFakeChildProcess();
+        // No pid: killProcessTree falls back to child.kill() instead of a real taskkill/SIGTERM.
+        const kill = vi.fn(() => true);
+        Object.assign(fake.child, { pid: undefined, kill });
+        configureClaudeCliStatusForTests({ resolveExe: async () => '/usr/local/bin/claude' });
+        const spawned = attachFakeSpawn(fake);
+        const provider = createPinnedClaudeCliProvider();
+        provider.claudeCli = { ...DEFAULT_CLAUDE_CLI_SETTINGS, captureTurnDiffs: false, bridgeWorkspaceTools: false };
+        const controller = new AbortController();
+        let settled = false;
+        const turn = runClaudeCliChatTurn({
+          conversationId,
+          message: 'Hi',
+          provider,
+          applyMode: true,
+          autoApplyMode: false,
+          composerMode: 'agent',
+          allowWebAccess: false,
+          workspaceRoot: null,
+          workspaceNotes: [],
+          signal: controller.signal,
+          emit: () => {},
+        }).finally(() => {
+          settled = true;
+        });
+        await spawned;
+        fake.stdout.write(`${JSON.stringify({ type: 'result', result: 'Done.', is_error: false })}
+`);
+        await vi.advanceTimersByTimeAsync(10);
+        expect(fake.child.stdin!.writableEnded).toBe(true);
+        // The process (or a descendant holding its pipes) never closes.
+        expect(settled).toBe(false);
+        if (stopAfterReply) {
+          controller.abort();
+          (fake.child as unknown as EventEmitter).emit('close', null);
+        } else {
+          await vi.advanceTimersByTimeAsync(10_000);
+          expect(kill).toHaveBeenCalled();
+        }
+        return turn;
+      };
+
+      expect(await runLingeringTurn('conv-linger-exit', false)).toBe('completed');
+      expect(await runLingeringTurn('conv-linger-stop', true)).toBe('completed');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('uses per-step message.usage instead of cumulative result.usage for context window token_usage', async () => {
     const fake = createFakeChildProcess();
     configureClaudeCliStatusForTests({ resolveExe: async () => '/usr/local/bin/claude' });
