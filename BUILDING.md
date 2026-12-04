@@ -200,7 +200,7 @@ Managed chat servers keep llama-server's default 8 GiB host-RAM prompt cache, wh
 
 ### Code signing (Windows)
 
-Release builds are signed through [Azure Artifact Signing](https://learn.microsoft.com/azure/artifact-signing/). The release workflow passes three repository secrets to the build: `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and `AZURE_CLIENT_SECRET`. They belong to a Microsoft Entra app registration that holds the Certificate Profile Signer role on the signing account. The account, profile and publisher name are in `scripts/windows-signing.mjs`.
+Release builds are signed through [Azure Artifact Signing](https://learn.microsoft.com/azure/artifact-signing/). The release workflow passes three secrets to the build: `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and `AZURE_CLIENT_SECRET`. They are stored in the `release` GitHub environment, which requires an approval before the build job starts, so every release run waits at **Review deployments** until a listed reviewer approves it. They belong to a Microsoft Entra app registration that holds the Certificate Profile Signer role on the signing account. The account, profile and publisher name are in `scripts/windows-signing.mjs`.
 
 - A local `npm run pack` has none of the three and builds unsigned.
 - With all three set, the app and its installer are signed, then checked for a valid signature from the publisher. A failed check fails the build.
