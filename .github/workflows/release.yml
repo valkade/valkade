@@ -9,6 +9,11 @@
 #           and then publish the draft to ship it. Afterwards bump package.json to the next version.
 #
 # Version rules live in scripts/release-version.mjs.
+#
+# The build job runs in the `release` environment, which holds the signing secrets and requires
+# an approval (Settings → Environments → release). Every run, beta or stable, waits at
+# "Review deployments" until a listed reviewer approves it, so write access to the repository is
+# not enough to produce a signed build.
 name: Release
 
 on:
@@ -53,6 +58,9 @@ jobs:
         # (macOS auto-update additionally requires a signed and notarized app).
         os: [windows-latest]
     runs-on: ${{ matrix.os }}
+    # Signing secrets live in this environment, behind a required approval. Keep them out of the
+    # repository-level secrets: a workflow edited on a branch could read those without the gate.
+    environment: release
     defaults:
       run:
         shell: bash

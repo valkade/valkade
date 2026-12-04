@@ -16,6 +16,18 @@ Releases are built by `.github/workflows/release.yml` and published as GitHub Re
 
 So betas of 0.2.1 sort above the 0.2.0 stable release and below 0.2.1.
 
+**Approval gate:** the build job runs in the `release` GitHub environment, which holds the signing
+secrets and requires an approval. Every run, beta or stable, stops after the `version` job with
+status `waiting` until a listed reviewer approves it on the run page (**Review deployments**). The
+approval is the user's to give: tell them the run is waiting and link it. Approve it yourself only
+when they ask you to:
+```bash
+gh api repos/valkade/valkade/actions/runs/<id>/pending_deployments -q '.[].environment.id'
+```
+```bash
+gh api -X POST repos/valkade/valkade/actions/runs/<id>/pending_deployments -F 'environment_ids[]=<environment id>' -f state=approved -f comment='Approved by the user'
+```
+
 Every step that publishes or changes `master` is outward-facing. Confirm with the user first:
 merging a PR, dispatching the workflow, pushing or moving a tag, and publishing a draft. One
 "go ahead" covers the steps the user agreed to, not later ones.
@@ -50,7 +62,8 @@ git tag -l 'v*' --sort=-v:refname
    ```bash
    gh workflow run release.yml --ref master
    ```
-3. Find the run and watch it in the background (`run_in_background`, no polling):
+3. Find the run, get it approved (see **Approval gate**), and watch it in the background
+   (`run_in_background`, no polling):
    ```bash
    gh run list --workflow release.yml --limit 1 --json databaseId,headBranch,status,createdAt
    ```
@@ -92,8 +105,9 @@ git push origin vX.Y.Z
 The trigger only matches plain `v[0-9]+.[0-9]+.[0-9]+`. The `version` job fails fast if the tag
 and `package.json` disagree.
 
-**S3. Watch** the run in the background as in the beta steps. Expect the Windows build to take a
-while: it installs `npm ci`, the portable Python and its packages, then NSIS.
+**S3. Watch** the run in the background as in the beta steps, once it is approved (see
+**Approval gate**). Expect the Windows build to take a while: it installs `npm ci`, the portable
+Python and its packages, then NSIS.
 
 **S4. Draft.** Success creates a **draft** release `vX.Y.Z` with generated notes. Updaters ignore
 drafts. Hand it to the user to smoke-test (download the installer from the draft and install it).
@@ -129,6 +143,8 @@ Fix the cause on a branch and get it merged, then:
   after confirming). **Never move the tag of a published release.** Ship the next patch instead.
 
 Known pitfalls:
+- **A run that sits at `waiting` is not stuck.** It needs the approval described under
+  **Approval gate**. An unapproved run is rejected automatically after 30 days.
 - **Workflow steps run in Git Bash**, so a bare `tar` is GNU tar, which reads `D:\…` as `host:path`.
   Bundle scripts must call `%SystemRoot%\System32\tar.exe` on Windows.
 - **`npm ci` fails when `package-lock.json` is out of sync** with `package.json`. Re-sync with
