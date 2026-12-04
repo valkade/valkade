@@ -1817,6 +1817,12 @@ function writeControlResponse(child: ChildProcess, requestId: string, decision?:
 const SUBAGENT_MAX_SNAPSHOT_BYTES = 5 * 1024 * 1024;
 /** After Claude Code's background agents finish, how long to wait for its follow-up reply before closing input. */
 const BACKGROUND_REPLY_GRACE_MS = 20_000;
+/**
+ * After the final reply, how long Claude Code may take to exit once its input is closed. Past this the
+ * turn ends anyway: a lingering process, or a child of it (a background shell, an MCP server) holding the
+ * output pipes open, would otherwise keep the turn active, and Stop would mark a finished reply interrupted.
+ */
+const POST_RESULT_EXIT_GRACE_MS = 5_000;
 const LSP_READ_BRIDGE_TOOL_SET = new Set<string>(CLAUDE_CLI_BRIDGE_LSP_READ_TOOLS);
 
 /** Defense-in-depth check for `can_use_tool` control requests on sub-agent turns. */
@@ -2221,6 +2227,9 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
       : null;
   let child: ChildProcess | null = null;
   let onAbort: (() => void) | null = null;
+  /** The final reply arrived and input was closed: the turn's work is done, only the process exit remains. */
+  let replyDone = false;
+  let exitWatchdog: ReturnType<typeof setTimeout> | null = null;
 
   let accumulatedText = '';
   let lastResultText = '';
@@ -2287,22 +2296,32 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
     >();
 
     // Attach error/close listeners synchronously before any await so fast exits or spawn errors are never missed.
+    let settleExit: (code: number | null) => void = () => {};
+    let exitedCode: number | null | undefined;
     const exitCodePromise = new Promise<number | null>((resolve) => {
       let resolved = false;
-      const settle = (code: number | null): void => {
+      settleExit = (code: number | null): void => {
         if (resolved) {
           return;
         }
         resolved = true;
+        if (exitWatchdog) {
+          clearTimeout(exitWatchdog);
+          exitWatchdog = null;
+        }
         cancelConversationPendingCards(opts.conversationId);
         resolve(code);
       };
       spawnedChild.once('error', (err) => {
         stderrBuf += err.message;
-        settle(1);
+        settleExit(1);
+      });
+      // `exit` can precede `close` by a long way when a descendant inherited stdout/stderr.
+      spawnedChild.once('exit', (code) => {
+        exitedCode = code;
       });
       spawnedChild.once('close', (code) => {
-        settle(code);
+        settleExit(code);
       });
     });
 
@@ -2319,6 +2338,15 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
       }
       if (spawnedChild.stdin && !spawnedChild.stdin.destroyed) {
         spawnedChild.stdin.end();
+      }
+      if (sawResult && !replyDone) {
+        replyDone = true;
+        exitWatchdog = setTimeout(() => {
+          exitWatchdog = null;
+          console.warn('[claude-cli] Claude Code did not exit after its final reply; ending the turn.');
+          killProcessTree(spawnedChild);
+          settleExit(exitedCode ?? 0);
+        }, POST_RESULT_EXIT_GRACE_MS);
       }
     };
 
@@ -3148,7 +3176,9 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
 
     const hadMcpBridge = mcpBridgeAttached;
     await cleanupMcpConfig();
-    if (hadMcpBridge && !isSubagent && !opts.signal.aborted) {
+    // Stop pressed after the final reply (while the process was still shutting down) does not undo the reply.
+    const interrupted = opts.signal.aborted && !replyDone;
+    if (hadMcpBridge && !isSubagent && !interrupted) {
       await drainValkadeBridgeEvents(opts.conversationId, opts.emit);
     }
 
@@ -3167,7 +3197,7 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
       }
     }
 
-    if (opts.signal.aborted) {
+    if (interrupted) {
       return {
         outcome: 'aborted',
         finalText: '',
@@ -3219,6 +3249,9 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
       touchedPaths,
     };
   } finally {
+    if (exitWatchdog) {
+      clearTimeout(exitWatchdog);
+    }
     if (onAbort) {
       opts.signal.removeEventListener('abort', onAbort);
     }
@@ -3228,7 +3261,7 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
     if (isSubagent) {
       sessionAllowedTools.delete(opts.conversationId);
     }
-    finishNativeAgents(opts.signal.aborted ? 'aborted' : 'completed');
+    finishNativeAgents(opts.signal.aborted && !replyDone ? 'aborted' : 'completed');
     cancelConversationPendingCards(opts.conversationId);
     await cleanupMcpConfig();
   }
