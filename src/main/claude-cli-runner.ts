@@ -158,6 +158,25 @@ interface ClaudeCliBridgeTestOverrides {
   ) => Promise<Array<{ type?: string; themeProposal?: ThemeProposalPayload; subagent?: SubagentRef }>>;
   planApproved?: (sessionId: string) => Promise<void>;
   planEntered?: (sessionId: string) => Promise<void>;
+  forwardedMcpServers?: () => Promise<ForwardedMcpServer[]>;
+  mcpTrust?: (serverId: string, toolName: string) => Promise<ForwardedMcpTrust | null>;
+}
+
+/** A Settings → MCP server attached to a Claude Code turn as its own MCP server (`key`). */
+export interface ForwardedMcpServer {
+  id: string;
+  name: string;
+  /** Claude Code server name, e.g. `valkade-linear`: its tools read `mcp__valkade-linear__<tool>`. */
+  key: string;
+}
+
+/** The user's stored choice for one forwarded tool (`ask`: show ValkAde's MCP card). */
+export interface ForwardedMcpTrust {
+  decision: 'allow' | 'deny' | 'ask';
+  /** Server label. */
+  name: string;
+  /** Remote tool name (decisions are stored under it). */
+  tool: string;
 }
 
 let bridgeTestOverrides: ClaudeCliBridgeTestOverrides | null = null;
@@ -205,6 +224,8 @@ export function buildValkadeMcpConfig(opts: {
   allowedToolGroups?: readonly string[];
   /** Sub-agent researching for a planning main agent: may read the user's terminals. */
   planResearch?: boolean;
+  /** Settings → MCP servers to attach, each under its own Claude Code server name. */
+  forwardedServers?: readonly { key: string; url: string }[];
 }): { mcpServers: Record<string, { type: 'http'; url: string; headers: Record<string, string> }> } {
   const headers: Record<string, string> = {
     Authorization: `Bearer ${opts.token}`,
@@ -249,14 +270,130 @@ export function buildValkadeMcpConfig(opts: {
       headers['X-Valkade-Effort'] = opts.effort.trim();
     }
   }
-  return {
-    mcpServers: {
-      valkade: {
-        type: 'http',
-        url: opts.url,
-        headers,
-      },
+  const mcpServers: Record<string, { type: 'http'; url: string; headers: Record<string, string> }> = {
+    valkade: {
+      type: 'http',
+      url: opts.url,
+      headers,
     },
+  };
+  for (const server of opts.forwardedServers ?? []) {
+    if (server.key && server.key !== 'valkade') {
+      mcpServers[server.key] = { type: 'http', url: server.url, headers: { ...headers } };
+    }
+  }
+  return { mcpServers };
+}
+
+/** Listing the forwarded servers holds up the start of a turn, so it gives up early. */
+const FORWARDED_MCP_LIST_TIMEOUT_MS = 5_000;
+/** A trust lookup holds up one tool call; no answer means the call is denied. */
+const FORWARDED_MCP_TRUST_TIMEOUT_MS = 10_000;
+
+/** Enabled Settings → MCP servers from the sidecar, with their Claude Code server names. `[]` on failure. */
+async function fetchForwardedMcpServers(): Promise<ForwardedMcpServer[]> {
+  if (bridgeTestOverrides) {
+    // Tests never reach the real sidecar.
+    return (await bridgeTestOverrides.forwardedMcpServers?.()) ?? [];
+  }
+  if (!getPythonSidecarToken().trim()) {
+    // Without a sidecar token the bridge is not attached, so there is nothing to forward through.
+    return [];
+  }
+  try {
+    const res = await pythonControlFetch('/claude-bridge/servers', {
+      signal: AbortSignal.timeout(FORWARDED_MCP_LIST_TIMEOUT_MS),
+    });
+    if (!res.ok) {
+      return [];
+    }
+    const body = (await res.json()) as { servers?: unknown };
+    const rows = Array.isArray(body.servers) ? body.servers : [];
+    return rows.flatMap((row): ForwardedMcpServer[] => {
+      const rec = row && typeof row === 'object' ? (row as Record<string, unknown>) : {};
+      const id = typeof rec['id'] === 'string' ? rec['id'] : '';
+      const key = typeof rec['key'] === 'string' ? rec['key'] : '';
+      const name = typeof rec['name'] === 'string' ? rec['name'] : id;
+      return id && key ? [{ id, name, key }] : [];
+    });
+  } catch (err) {
+    console.warn('[claude-cli] Could not list MCP servers for the bridge:', err);
+    return [];
+  }
+}
+
+/** The stored trust for one forwarded tool, or `null` when the sidecar cannot say (the call is then denied). */
+async function fetchForwardedMcpTrust(serverId: string, toolName: string): Promise<ForwardedMcpTrust | null> {
+  if (bridgeTestOverrides) {
+    return (await bridgeTestOverrides.mcpTrust?.(serverId, toolName)) ?? null;
+  }
+  try {
+    const query = new URLSearchParams({ tool: toolName }).toString();
+    const res = await pythonControlFetch(`/claude-bridge/servers/${encodeURIComponent(serverId)}/trust?${query}`, {
+      signal: AbortSignal.timeout(FORWARDED_MCP_TRUST_TIMEOUT_MS),
+    });
+    if (!res.ok) {
+      return null;
+    }
+    const body = (await res.json()) as Record<string, unknown>;
+    const decision = body['decision'];
+    if (decision !== 'allow' && decision !== 'deny' && decision !== 'ask') {
+      return null;
+    }
+    return {
+      decision,
+      name: typeof body['name'] === 'string' ? body['name'] : serverId,
+      tool: typeof body['tool'] === 'string' && body['tool'] ? body['tool'] : toolName,
+    };
+  } catch (err) {
+    console.warn('[claude-cli] Could not read MCP trust:', err);
+    return null;
+  }
+}
+
+/** `mcp__<key>__<tool>` → the forwarded server and listed tool name, when `toolName` is one of them. */
+export function matchForwardedMcpTool(
+  toolName: string,
+  servers: readonly ForwardedMcpServer[],
+): { server: ForwardedMcpServer; tool: string } | null {
+  for (const server of servers) {
+    const prefix = `mcp__${server.key}__`;
+    if (toolName.startsWith(prefix) && toolName.length > prefix.length) {
+      return { server, tool: toolName.slice(prefix.length) };
+    }
+  }
+  return null;
+}
+
+/** ValkAde's MCP approval card for a forwarded tool; the card stores Allow / Deny / Allow all on the server. */
+export function buildForwardedMcpAcceptCard(
+  requestId: string,
+  serverId: string,
+  trust: Pick<ForwardedMcpTrust, 'name' | 'tool'>,
+  input: unknown,
+): AcceptCommandPayload {
+  let rendered = '';
+  try {
+    rendered = JSON.stringify(input ?? {});
+  } catch {
+    rendered = '';
+  }
+  if (rendered.length > 2000) {
+    rendered = `${rendered.slice(0, 2000)}…`;
+  }
+  return {
+    version: 1,
+    requestId,
+    kind: 'mcp_tool',
+    title: `Allow ${trust.tool}`,
+    message: `${trust.name} wants to run \`${trust.tool}\`. Allow remembers this tool. Deny remembers a refusal.`,
+    confirmLabel: 'Allow',
+    confirmSessionLabel: 'Allow all tools from this server',
+    cancelLabel: 'Deny',
+    commandText: rendered,
+    details: [`Server: ${trust.name}`],
+    mcpServerId: serverId,
+    mcpToolName: trust.tool,
   };
 }
 
@@ -281,6 +418,7 @@ async function writeTurnMcpConfigFile(opts: {
   isSubagent?: boolean;
   allowedToolGroups?: readonly string[];
   planResearch?: boolean;
+  forwardedServers?: readonly ForwardedMcpServer[];
 }): Promise<string | null> {
   const token = (bridgeTestOverrides?.sidecarToken ?? getPythonSidecarToken()).trim();
   if (!token) {
@@ -288,6 +426,7 @@ async function writeTurnMcpConfigFile(opts: {
   }
   const base = PYTHON_URL.endsWith('/') ? PYTHON_URL.slice(0, -1) : PYTHON_URL;
   const url = bridgeTestOverrides?.bridgeUrl ?? `${base}/claude-bridge/mcp`;
+  const bridgeRoot = url.replace(/\/mcp$/, '');
   const configObj = buildValkadeMcpConfig({
     url,
     token,
@@ -305,6 +444,10 @@ async function writeTurnMcpConfigFile(opts: {
     isSubagent: opts.isSubagent,
     allowedToolGroups: opts.allowedToolGroups,
     planResearch: opts.planResearch,
+    forwardedServers: (opts.forwardedServers ?? []).map((server) => ({
+      key: server.key,
+      url: `${bridgeRoot}/servers/${encodeURIComponent(server.id)}/mcp`,
+    })),
   });
   const filePath = path.join(tmpdir(), `valkade-claude-mcp-${randomUUID()}.json`);
   await fs.writeFile(filePath, JSON.stringify(configObj), { encoding: 'utf-8', mode: 0o600 });
@@ -565,6 +708,8 @@ export function buildClaudeCliArgs(opts: {
   subagentsEnabled?: boolean;
   /** Present when running an ephemeral sub-agent turn (enforces role tools & strict isolation). */
   subagent?: ClaudeCliSubagentOptions;
+  /** Claude Code server names of the Settings → MCP servers attached through the bridge. */
+  forwardedMcpServerKeys?: readonly string[];
 }): string[] {
   const args: string[] = [
     '-p',
@@ -614,10 +759,21 @@ export function buildClaudeCliArgs(opts: {
     args.push('--autocompact', autoCompact);
   }
 
+  const cliSettings: Record<string, unknown> = {};
   if (opts.settings.fastMode) {
     if (!modelMeta || modelMeta.supportsFastMode) {
-      args.push('--settings', JSON.stringify({ fastMode: true }));
+      cliSettings['fastMode'] = true;
     }
+  }
+  const forwardedMcpKeys = opts.mcpBridgeAttached !== false && opts.mcpConfigPath?.trim() ? (opts.forwardedMcpServerKeys ?? []) : [];
+  if (!isSubagent && forwardedMcpKeys.length > 0) {
+    // Settings → MCP servers keep ValkAde's per-server trust: an `ask` rule sends every call to the
+    // host (even under `bypassPermissions`), where the stored choice or ValkAde's MCP card decides.
+    // Sub-agents have no prompt route; the bridge itself refuses tools the user has not allowed.
+    cliSettings['permissions'] = { ask: forwardedMcpKeys.map((key) => `mcp__${key}`) };
+  }
+  if (Object.keys(cliSettings).length > 0) {
+    args.push('--settings', JSON.stringify(cliSettings));
   }
 
   if (isSubagent) {
@@ -1989,6 +2145,10 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
 
   let mcpConfigPath: string | null = null;
   let mcpBridgeAttached = false;
+  // Settings → MCP servers ride along on turns that may change things, as on ValkAde's own runtime
+  // (MCP tools can have any side effect, and Allow all runs them without a card).
+  const forwardedMcpServers =
+    settings.bridgeWorkspaceTools && !effectiveReadOnly && !needsStrictMcp ? await fetchForwardedMcpServers() : [];
   if (settings.bridgeWorkspaceTools) {
     try {
       mcpConfigPath = await writeTurnMcpConfigFile({
@@ -2008,6 +2168,7 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
         isSubagent,
         ...(isSubagent && role ? { allowedToolGroups: role.tools } : {}),
         ...(researchShell ? { planResearch: true } : {}),
+        forwardedServers: forwardedMcpServers,
       });
       mcpBridgeAttached = Boolean(mcpConfigPath);
     } catch (err) {
@@ -2047,6 +2208,7 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
     mcpBridgeAttached,
     subagentsEnabled: opts.subagentsEnabled,
     subagent: opts.subagent,
+    forwardedMcpServerKeys: mcpBridgeAttached ? forwardedMcpServers.map((server) => server.key) : [],
   });
 
   const env = buildClaudeCliEnv(settings.configDir);
@@ -2402,22 +2564,58 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
         }
       }
 
+      // Settings → MCP servers through the bridge: ValkAde's stored trust decides, or its MCP card asks.
+      const forwardedMcp = matchForwardedMcpTool(toolName, forwardedMcpServers);
+      let forwardedMcpCard: AcceptCommandPayload | null = null;
+      if (forwardedMcp) {
+        if (planActive && !planApproved) {
+          writeControlResponse(spawnedChild, requestId, {
+            behavior: 'deny',
+            message: 'MCP tools are available once the user approves your plan.',
+          });
+          return;
+        }
+        const trust = await fetchForwardedMcpTrust(forwardedMcp.server.id, forwardedMcp.tool);
+        if (opts.signal.aborted) {
+          return;
+        }
+        if (!trust) {
+          writeControlResponse(spawnedChild, requestId, {
+            behavior: 'deny',
+            message: `MCP server \`${forwardedMcp.server.name}\` is not available in ValkAde right now.`,
+          });
+          return;
+        }
+        if (trust.decision === 'allow') {
+          writeControlResponse(spawnedChild, requestId, { behavior: 'allow', updatedInput: input ?? {} });
+          return;
+        }
+        if (trust.decision === 'deny') {
+          writeControlResponse(spawnedChild, requestId, {
+            behavior: 'deny',
+            message: `Tool \`${trust.tool}\` on MCP server \`${trust.name}\` is denied.`,
+          });
+          return;
+        }
+        forwardedMcpCard = buildForwardedMcpAcceptCard(requestId, forwardedMcp.server.id, trust, input);
+      }
+
       // Read-only ValkAde MCP bridge tools (and main-turn sub-agent orchestration tools) are always auto-allowed.
       if (isReadOnlyValkadeBridgeTool(toolName) || (!isSubagent && isSubagentValkadeBridgeTool(toolName))) {
         writeControlResponse(spawnedChild, requestId, { behavior: 'allow', updatedInput: input ?? {} });
         return;
       }
 
-      // Session-remembered tool approvals pass straight through.
+      // Session-remembered tool approvals pass straight through (forwarded MCP tools follow the stored trust).
       const allowedSet = sessionAllowedTools.get(opts.conversationId);
-      if (allowedSet?.has(toolName)) {
+      if (!forwardedMcp && allowedSet?.has(toolName)) {
         writeControlResponse(spawnedChild, requestId, { behavior: 'allow', updatedInput: input ?? {} });
         return;
       }
 
       const nativeAgent = nativeAgentAsking(req);
       const card: AcceptCommandPayload = {
-        ...buildAcceptCommandFromControl(requestId, toolName, input, req),
+        ...(forwardedMcpCard ?? buildAcceptCommandFromControl(requestId, toolName, input, req)),
         // Asked by one of Claude Code's own sub-agents: the card says which one.
         ...(nativeAgent ? { subagent: nativeAgent } : {}),
       };
@@ -2442,7 +2640,8 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
       }
 
       if (decision.action === 'confirm' || decision.action === 'confirm_session') {
-        if (decision.action === 'confirm_session') {
+        // The MCP card already stored Allow / Allow all on the server.
+        if (decision.action === 'confirm_session' && !forwardedMcp) {
           let set = sessionAllowedTools.get(opts.conversationId);
           if (!set) {
             set = new Set<string>();
