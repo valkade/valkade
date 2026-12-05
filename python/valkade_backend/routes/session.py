@@ -459,6 +459,8 @@ async def workspace_pty_register(request: WorkspacePtyRegisterRequest) -> dict[s
         pid=request.pid,
         cols=request.cols,
         rows=request.rows,
+        label=request.label,
+        owner=request.owner,
     )
     return {'ok': True}
 

@@ -28,6 +28,7 @@ import { ToolPillExpansion } from '../tool-pill-expansion';
 import { ToolPillGroupComponent } from '../tool-pill-group/tool-pill-group';
 import type { PillGlyph, PillSpinnerKind, ToolGlyph } from '../tool-spinner-kind';
 import { ToolSpinnerComponent } from '../tool-spinner/tool-spinner';
+import { ClaudeTtyRevealService, claudeTerminalRowLabel } from '../../../workspace-terminal/claude-tty-reveal.service';
 import {
   committedItemIndices,
   decidePreviewCommit,
@@ -258,6 +259,38 @@ export class StreamTurnFeedComponent {
     const split = this.split();
     return previewQueueToolGlyph(split.current, split.inbound);
   });
+
+  private readonly claudeTty = inject(ClaudeTtyRevealService, { optional: true });
+
+  /**
+   * The live turn's Claude terminal to point at: one waiting for the user anywhere in the queue first
+   * (the preview paces rows, so the waiting call may still be queued behind the shown one), else the
+   * shown call's own.
+   */
+  readonly previewClaudeTerminal = computed(() => {
+    const split = this.split();
+    if (!this.claudeTty || !split.current) {
+      return null;
+    }
+    const terminals = [split.current, ...split.inbound]
+      .map((item) => (item.kind === 'tool' ? this.claudeTty!.forToolRow(item.part) : null))
+      .filter((info): info is NonNullable<typeof info> => info !== null);
+    const shown = split.current.kind === 'tool' ? this.claudeTty.forToolRow(split.current.part) : null;
+    return terminals.find((info) => info.state === 'waiting') ?? shown;
+  });
+
+  readonly previewClaudeTerminalLabel = computed(() => {
+    const info = this.previewClaudeTerminal();
+    return info ? claudeTerminalRowLabel(info) : '';
+  });
+
+  openPreviewClaudeTerminal(event: Event): void {
+    event.stopPropagation();
+    const info = this.previewClaudeTerminal();
+    if (info) {
+      this.claudeTty?.reveal(info.sessionId);
+    }
+  }
 
   readonly previewShowsBody = computed(() => {
     const split = this.split();

@@ -905,6 +905,10 @@ class WorkspacePtyRegisterRequest(BaseModel):
     pid: int | None = None
     cols: int = 80
     rows: int = 24
+    #: Short description for terminals ValkAde started itself (e.g. ``Claude: npm init``).
+    label: str = ''
+    #: ``claude`` for a Claude Code command running in a terminal tab; empty for the user's own shells.
+    owner: str = ''
 
 
 class WorkspacePtyOutputRequest(BaseModel):

@@ -402,6 +402,7 @@ export {
 export type {
   ClaudeCliModelOption,
   ClaudeCliMutationResult,
+  ClaudeCliInteractiveTerminalMode,
   ClaudeCliRateLimitWindow,
   ClaudeCliSettings,
   ClaudeCliStatus,
@@ -416,6 +417,7 @@ export {
   CLAUDE_CLI_BRIDGE_MUTATING_TOOLS,
   CLAUDE_CLI_BRIDGE_READ_TOOLS,
   CLAUDE_CLI_BRIDGE_SUBAGENT_TOOLS,
+  CLAUDE_CLI_INTERACTIVE_TERMINAL_OPTIONS,
   CLAUDE_CLI_MODELS,
   DEFAULT_CLAUDE_CLI_MODEL_ID,
   DEFAULT_CLAUDE_CLI_SETTINGS,
@@ -426,6 +428,19 @@ export {
   normalizeClaudeCliSettings,
 } from './claude-cli-ipc';
 export { claudePlanSteps, planTitleWithoutPrefix } from './claude-plan-steps';
+export { createPlainTextStream, plainTerminalLines, plainTerminalText } from './terminal-plain-text';
+export type { PlainTextStream } from './terminal-plain-text';
+export { createInputWaitDetector, predictInteractiveCommand } from './claude-tty-detect';
+export type { InputWaitDetector, InputWaitReason } from './claude-tty-detect';
+export { CLAUDE_TTY_TAB_ID_PREFIX, claudeTtyTabId, isClaudeTtyTabId } from './claude-tty-ipc';
+export type {
+  ClaudeTtyRunMessage,
+  ClaudeTtyRunRequest,
+  ClaudeTtyShellKind,
+  ClaudeTtySessionInfo,
+  ClaudeTtyState,
+  ClaudeTtyStateEvent,
+} from './claude-tty-ipc';
 export { lmStudioOpenAiBaseUrlToRestOrigin } from './lm-studio-url';
 export type {
   LmStudioLoadOptions,

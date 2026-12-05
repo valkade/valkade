@@ -24,6 +24,7 @@ import { runPreBootMigrationPrompt } from './windows/migration-window';
 import { registerAllIpc } from './ipc/register-ipc';
 import { killAllWorkspacePtySessions } from './ipc/handlers/workspace-pty';
 import { killAllClaudeCliProcesses } from './claude-cli-runner';
+import { shutdownClaudeTty } from './claude-tty';
 import { setClaudeCliReadinessChangeListener } from './claude-cli-status';
 import { envValkade, setEnvValkade } from './env-valkade';
 import { configureAppDataDir, getAppDataDir } from './paths';
@@ -230,6 +231,7 @@ app.on('will-quit', () => {
     stopAllManagedLlamaServers();
     killAllClaudeCliProcesses();
     killAllWorkspacePtySessions();
+    shutdownClaudeTty();
     clearWorkspaceWatcher();
     stopSubagentEventPump();
     stopScreenshotMaintenance();

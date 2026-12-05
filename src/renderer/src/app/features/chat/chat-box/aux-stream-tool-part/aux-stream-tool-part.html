@@ -25,6 +25,18 @@
       [live]="live()"
       (toggle)="toggleExpanded()"
     />
+    @if (claudeTerminal(); as term) {
+      <div
+        class="aux-stream-tool-part__claude-terminal"
+        [class.aux-stream-tool-part__claude-terminal--waiting]="term.state === 'waiting'"
+        [attr.role]="term.state === 'waiting' ? 'status' : null"
+      >
+        <span>{{ claudeTerminalLabel() }}</span>
+        <button type="button" class="aux-stream-tool-part__claude-terminal-open" (click)="openClaudeTerminal($event)">
+          Open terminal
+        </button>
+      </div>
+    }
     @if (showShellPreview()) {
       <app-delegated-shell-terminal
         class="aux-stream-tool-part__terminal"

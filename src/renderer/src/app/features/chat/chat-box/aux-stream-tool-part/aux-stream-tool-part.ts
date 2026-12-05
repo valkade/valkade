@@ -27,12 +27,14 @@ import {
   toolPillMeta,
   toolStatusStreamPartPillState,
 } from '@shared/index';
+import type { ClaudeTtySessionInfo } from '@shared/index';
 import { DelegatedShellTerminalComponent } from '../delegated-shell-terminal/delegated-shell-terminal';
 import { AnsiTerminalPreComponent } from '../../../../core/ansi-terminal-pre';
 import { StreamToolPillComponent } from '../stream-tool-pill/stream-tool-pill';
 import { ToolEditDiffComponent } from '../tool-edit-diff/tool-edit-diff';
 import { ToolPillExpansion } from '../tool-pill-expansion';
 import { streamPartToolGlyph } from '../tool-spinner-kind';
+import { ClaudeTtyRevealService, claudeTerminalRowLabel } from '../../../workspace-terminal/claude-tty-reveal.service';
 
 export type AuxStreamToolPartKind = 'status' | 'shell' | 'delegated' | 'hitl';
 
@@ -91,6 +93,26 @@ export class AuxStreamToolPartComponent {
   readonly compactDetails = input(false);
 
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly claudeTty = inject(ClaudeTtyRevealService, { optional: true });
+
+  /**
+   * The ValkAde terminal a Claude Code shell call runs in, while it is worth pointing at: running,
+   * waiting for the user, detached, or shown as a tab. Quick commands that finished out of sight are not.
+   */
+  readonly claudeTerminal = computed((): ClaudeTtySessionInfo | null => this.claudeTty?.forToolRow(this.part()) ?? null);
+
+  readonly claudeTerminalLabel = computed(() => {
+    const info = this.claudeTerminal();
+    return info ? claudeTerminalRowLabel(info) : '';
+  });
+
+  openClaudeTerminal(event: Event): void {
+    event.stopPropagation();
+    const info = this.claudeTerminal();
+    if (info) {
+      this.claudeTty?.reveal(info.sessionId);
+    }
+  }
 
   /** `spawn_subagent` rows: the sub-agent conversation the call ran. */
   readonly subagentId = computed(() => this.part().toolSubagentId ?? '');

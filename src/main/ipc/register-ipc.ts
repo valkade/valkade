@@ -7,6 +7,7 @@ import { registerConversationTimelineIpc } from './handlers/conversation-timelin
 import { registerFsIpc } from './handlers/fs-handlers';
 import { registerScriptsIpc } from './handlers/scripts';
 import { registerWorkspacePtyIpc } from './handlers/workspace-pty';
+import { registerClaudeTtyIpc } from '../claude-tty';
 import { registerWorkspaceReadIpc } from './handlers/workspace-read';
 import { registerWorkspaceWriteIpc } from './handlers/workspace-write';
 import { registerWorkspaceEditorSnapshotIpc } from './handlers/workspace-editor-snapshot';
@@ -56,6 +57,7 @@ export function registerAllIpc(): void {
   registerFsIpc();
   registerScriptsIpc();
   registerWorkspacePtyIpc();
+  registerClaudeTtyIpc();
   registerWorkspaceReadIpc();
   registerWorkspaceWriteIpc();
   registerWorkspaceEditorSnapshotIpc();

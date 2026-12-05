@@ -5,6 +5,7 @@
 import type { BrowserApi } from '../../../../preload/apis/browser-api';
 import { Injectable, NgZone } from '@angular/core';
 import type { ScreenshotAssetStatus, ScreenshotStorageStats } from '@shared/screenshot-retention';
+import type { ClaudeTtySessionInfo, ClaudeTtyStateEvent } from '@shared/claude-tty-ipc';
 import type {
   LspEditorFeature,
   LspEditorFeatureResponse,
@@ -459,6 +460,7 @@ export class ElectronService {
   private readonly scriptCompleteSubject = new Subject<ScriptCompleteMessage>();
   private readonly workspacePtyDataSubject = new Subject<WorkspacePtyDataMessage>();
   private readonly workspacePtyExitSubject = new Subject<WorkspacePtyExitMessage>();
+  private readonly claudeTtyStateSubject = new Subject<ClaudeTtyStateEvent>();
   private readonly workspacePtyCwdSubject = new Subject<WorkspacePtyCwdMessage>();
   private readonly llamaServerOutputSubject = new Subject<LlamaServerOutputEvent>();
   private readonly llamaServerProcessExitSubject = new Subject<LlamaServerProcessExitEvent>();
@@ -534,6 +536,8 @@ export class ElectronService {
   readonly scriptComplete$ = this.scriptCompleteSubject.asObservable();
   readonly workspacePtyData$ = this.workspacePtyDataSubject.asObservable();
   readonly workspacePtyExit$ = this.workspacePtyExitSubject.asObservable();
+  /** Claude Code commands running in terminal tabs: opened, waiting for input, exited, detached… */
+  readonly claudeTtyState$ = this.claudeTtyStateSubject.asObservable();
   readonly workspacePtyCwd$ = this.workspacePtyCwdSubject.asObservable();
   readonly llamaServerOutput$ = this.llamaServerOutputSubject.asObservable();
   readonly llamaServerProcessExit$ = this.llamaServerProcessExitSubject.asObservable();
@@ -860,6 +864,9 @@ export class ElectronService {
     });
     this.api?.onWorkspacePtyCwd?.((_event, data) => {
       this.zone.run(() => this.workspacePtyCwdSubject.next(data));
+    });
+    this.api?.onClaudeTtyState?.((_event, data) => {
+      this.zone.run(() => this.claudeTtyStateSubject.next(data));
     });
     this.api?.onLlamaServerOutput?.((_event, data) => {
       this.zone.run(() => this.llamaServerOutputSubject.next(data as LlamaServerOutputEvent));
@@ -2049,6 +2056,28 @@ export class ElectronService {
 
   workspacePtyKillAll(): Promise<{ success: boolean }> {
     return this.api?.workspacePtyKillAll() ?? Promise.resolve({ success: false });
+  }
+
+  /** Claude terminals that are running, detached, or finished recently (for a dock that just mounted). */
+  claudeTtyList(): Promise<ClaudeTtySessionInfo[]> {
+    return this.api?.claudeTtyList?.() ?? Promise.resolve([]);
+  }
+
+  /** Raw output a Claude terminal printed so far (its tab mounts after the command started). */
+  claudeTtyReplay(sessionId: string): Promise<string> {
+    return this.api?.claudeTtyReplay?.(sessionId) ?? Promise.resolve('');
+  }
+
+  claudeTtyMarkVisible(sessionId: string): Promise<void> {
+    return this.api?.claudeTtyMarkVisible?.(sessionId) ?? Promise.resolve();
+  }
+
+  claudeTtyForget(sessionId: string): Promise<void> {
+    return this.api?.claudeTtyForget?.(sessionId) ?? Promise.resolve();
+  }
+
+  claudeTtyKill(sessionId: string): Promise<boolean> {
+    return this.api?.claudeTtyKill?.(sessionId) ?? Promise.resolve(false);
   }
 
   healthMetrics(): Promise<HealthMetricsSnapshot | null> {

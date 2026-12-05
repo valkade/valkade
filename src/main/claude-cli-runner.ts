@@ -25,6 +25,7 @@ import type {
   SubagentRef,
   ThemeProposalPayload,
 } from '../shared';
+import { beginClaudeTtyTurn, claudeTtyManager, endClaudeTtyTurn } from './claude-tty';
 import {
   CLAUDE_CLI_BRIDGE_LSP_READ_TOOLS,
   CLAUDE_CLI_BRIDGE_READ_TOOLS,
@@ -689,6 +690,53 @@ function allowsResearchShell(subagent: ClaudeCliSubagentOptions | undefined, rea
   );
 }
 
+/** Claude Code's shell tools, run in ValkAde terminal tabs when Settings → Claude Code allows it. */
+export const CLAUDE_TTY_SHELL_TOOLS: readonly string[] = ['Bash', 'PowerShell'];
+
+/**
+ * Whether a turn needs ValkAde's `ask` rule for the shell tools: only when Claude Code would otherwise
+ * run commands without asking (Auto Run's `bypassPermissions`), so they still reach ValkAde.
+ */
+export function claudeCliShellAskRuleWanted(opts: {
+  applyMode: boolean;
+  autoApplyMode: boolean;
+  composerMode: string;
+  settings: ClaudeCliSettings;
+  subagent?: ClaudeCliSubagentOptions;
+}): boolean {
+  if (opts.subagent || !opts.applyMode || opts.composerMode === 'ask' || opts.composerMode === 'plan') {
+    return false;
+  }
+  return claudeCliApplyPermissionMode(opts.autoApplyMode, opts.settings) === 'bypassPermissions';
+}
+
+/**
+ * True when Claude Code asked about a shell command only because of ValkAde's own `ask` rule (from
+ * `--settings`, or added for the session when a plan was approved) — not because of a rule the user wrote.
+ */
+export function isValkadeShellAskRule(req: Record<string, unknown>): boolean {
+  if (req['decision_reason_type'] !== 'rule') {
+    return false;
+  }
+  const ours = (source: unknown): boolean => source === 'flagSettings' || source === 'session';
+  const matched = req['matched_ask_rule'];
+  if (matched && typeof matched === 'object' && !Array.isArray(matched)) {
+    const rule = matched as Record<string, unknown>;
+    if (!ours(rule['source']) || (typeof rule['rule_content'] === 'string' && rule['rule_content'].trim())) {
+      return false;
+    }
+  }
+  return ours(req['decision_reason_rule_source']);
+}
+
+/** Background id in a shell tool result (`run_in_background`, or a command its timeout moved there). */
+export function backgroundIdFromShellResult(text: string): string | null {
+  const m =
+    /Command running in background with ID:\s*([A-Za-z0-9_-]+)/.exec(text) ??
+    /moved to the background \(ID:\s*([A-Za-z0-9_-]+)\)/.exec(text);
+  return m?.[1] ?? null;
+}
+
 /** Build the CLI arguments enforcing ValkAde's mode, web access, approvals, MCP bridge, sub-agent policy, and session resume. */
 export function buildClaudeCliArgs(opts: {
   modelId: string;
@@ -710,6 +758,8 @@ export function buildClaudeCliArgs(opts: {
   subagent?: ClaudeCliSubagentOptions;
   /** Claude Code server names of the Settings → MCP servers attached through the bridge. */
   forwardedMcpServerKeys?: readonly string[];
+  /** Approved Bash / PowerShell commands run in ValkAde terminal tabs this turn (Settings → Claude Code). */
+  interactiveTerminal?: boolean;
 }): string[] {
   const args: string[] = [
     '-p',
@@ -766,11 +816,20 @@ export function buildClaudeCliArgs(opts: {
     }
   }
   const forwardedMcpKeys = opts.mcpBridgeAttached !== false && opts.mcpConfigPath?.trim() ? (opts.forwardedMcpServerKeys ?? []) : [];
+  const askRules: string[] = [];
   if (!isSubagent && forwardedMcpKeys.length > 0) {
     // Settings → MCP servers keep ValkAde's per-server trust: an `ask` rule sends every call to the
     // host (even under `bypassPermissions`), where the stored choice or ValkAde's MCP card decides.
     // Sub-agents have no prompt route; the bridge itself refuses tools the user has not allowed.
-    cliSettings['permissions'] = { ask: forwardedMcpKeys.map((key) => `mcp__${key}`) };
+    askRules.push(...forwardedMcpKeys.map((key) => `mcp__${key}`));
+  }
+  if (!isSubagent && opts.interactiveTerminal && claudeCliShellAskRuleWanted(opts)) {
+    // Auto Run allows every command without asking, so nothing would reach ValkAde to run in a terminal.
+    // An `ask` rule sends each one here (deny rules still win); ValkAde approves it without a card.
+    askRules.push(...CLAUDE_TTY_SHELL_TOOLS);
+  }
+  if (askRules.length > 0) {
+    cliSettings['permissions'] = { ask: askRules };
   }
   if (Object.keys(cliSettings).length > 0) {
     args.push('--settings', JSON.stringify(cliSettings));
@@ -996,6 +1055,15 @@ export function buildClaudeCliArgs(opts: {
         ),
       );
     }
+  }
+  if (opts.interactiveTerminal) {
+    promptSections.push(
+      'Shell commands that need approval (or all of them under Auto Run) run in a real terminal that ValkAde shows the user, who can watch and type into it. ' +
+        'Interactive prompts therefore work: the user answers them, so you may run commands that ask questions (`npm init`, `git commit` without `-m`, logins) when that is the better way. ' +
+        'Pass non-interactive flags only when you already know the answers. ' +
+        'A command you stop waiting for (a timeout, or the user pressing Stop) keeps running in its terminal tab' +
+        (bridgeActive && groupAllowed('commands') ? '; read its output with `check_user_terminals`.' : '.'),
+    );
   }
   if (!isSubagent && readOnly) {
     promptSections.push(
@@ -2199,6 +2267,17 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
     await fs.unlink(target).catch(() => {});
   };
 
+  // Claude terminals: approved Bash / PowerShell commands run in a ValkAde terminal tab the user can type into.
+  const shellToolsAllowed = (!effectiveReadOnly || researchShell) && (role === null || role.tools.includes('commands'));
+  const ttyTurn =
+    settings.interactiveTerminal !== 'off' && opts.workspaceRoot?.trim() && shellToolsAllowed
+      ? await beginClaudeTtyTurn({
+          conversationId: opts.conversationId,
+          workspaceRoot: opts.workspaceRoot.trim(),
+          mode: settings.interactiveTerminal,
+        })
+      : null;
+
   const args = buildClaudeCliArgs({
     modelId,
     effort,
@@ -2215,9 +2294,20 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
     subagentsEnabled: opts.subagentsEnabled,
     subagent: opts.subagent,
     forwardedMcpServerKeys: mcpBridgeAttached ? forwardedMcpServers.map((server) => server.key) : [],
+    interactiveTerminal: Boolean(ttyTurn),
   });
+  /** This turn's Auto Run sends every shell command through ValkAde's `ask` rule (see `buildClaudeCliArgs`). */
+  let shellAskRuleActive =
+    Boolean(ttyTurn) &&
+    claudeCliShellAskRuleWanted({
+      applyMode: opts.applyMode,
+      autoApplyMode: opts.autoApplyMode,
+      composerMode: opts.composerMode,
+      settings,
+      subagent: opts.subagent,
+    });
 
-  const env = buildClaudeCliEnv(settings.configDir);
+  const env = { ...buildClaudeCliEnv(settings.configDir), ...(ttyTurn?.env ?? {}) };
   const cwd = opts.workspaceRoot?.trim() || homedir();
 
   let snapshot: ClaudeCliTurnSnapshot | null = null;
@@ -2294,6 +2384,26 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
       string,
       { name: string; detail: string; startedAt: number; toolBatch: string; toolDiff?: string }
     >();
+    /** Claude terminals: a background shell's id (its terminal ends when Claude stops that task). */
+    const noteShellResult = (toolUseId: string, toolName: string | undefined, resultText: string): void => {
+      if (!ttyTurn || !toolName || !CLAUDE_TTY_SHELL_TOOLS.includes(toolName)) {
+        return;
+      }
+      const backgroundId = backgroundIdFromShellResult(resultText);
+      if (backgroundId) {
+        claudeTtyManager().setBackgroundId(opts.conversationId, toolUseId, backgroundId);
+      }
+    };
+    const noteTaskStop = (toolName: string, input: unknown): void => {
+      if (!ttyTurn || (toolName !== 'TaskStop' && toolName !== 'KillShell' && toolName !== 'KillBash')) {
+        return;
+      }
+      const rec = input && typeof input === 'object' && !Array.isArray(input) ? (input as Record<string, unknown>) : {};
+      const taskId = typeof rec['task_id'] === 'string' ? rec['task_id'] : typeof rec['shell_id'] === 'string' ? rec['shell_id'] : '';
+      if (taskId) {
+        claudeTtyManager().killBackground(opts.conversationId, taskId);
+      }
+    };
 
     // Attach error/close listeners synchronously before any await so fast exits or spawn errors are never missed.
     let settleExit: (code: number | null) => void = () => {};
@@ -2485,18 +2595,30 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
           planActive = false;
           progressTracker?.approved();
           await notifyBridgePlanApproved(opts.conversationId);
+          const approvedMode = claudeCliPlanApprovalMode(
+            liveAutoApply.get(opts.conversationId) ?? opts.autoApplyMode,
+            planTurn || opts.autoApplyMode,
+          );
+          // Running the plan under Auto Run: keep shell commands coming here so they run in terminals.
+          const addShellAskRule = Boolean(ttyTurn) && !isSubagent && approvedMode === 'bypassPermissions' && !shellAskRuleActive;
+          if (addShellAskRule) {
+            shellAskRuleActive = true;
+          }
           writeControlResponse(spawnedChild, requestId, {
             behavior: 'allow',
             updatedInput: input ?? {},
             updatedPermissions: [
-              {
-                type: 'setMode',
-                mode: claudeCliPlanApprovalMode(
-                  liveAutoApply.get(opts.conversationId) ?? opts.autoApplyMode,
-                  planTurn || opts.autoApplyMode,
-                ),
-                destination: 'session',
-              },
+              { type: 'setMode', mode: approvedMode, destination: 'session' },
+              ...(addShellAskRule
+                ? [
+                    {
+                      type: 'addRules',
+                      rules: CLAUDE_TTY_SHELL_TOOLS.map((tool) => ({ toolName: tool })),
+                      behavior: 'ask',
+                      destination: 'session',
+                    },
+                  ]
+                : []),
             ],
           });
         } else {
@@ -2628,6 +2750,40 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
         forwardedMcpCard = buildForwardedMcpAcceptCard(requestId, forwardedMcp.server.id, trust, input);
       }
 
+      // Claude terminals: an approved shell command runs in a ValkAde terminal tab instead of Claude's own shell.
+      const isShellTool = CLAUDE_TTY_SHELL_TOOLS.includes(toolName);
+      const allowedInput = async (): Promise<unknown> => {
+        if (!ttyTurn || !isShellTool) {
+          return input ?? {};
+        }
+        const toolUseId = typeof req['tool_use_id'] === 'string' ? req['tool_use_id'] : requestId;
+        try {
+          const rewritten = await claudeTtyManager().prepareCall(ttyTurn.turnKey, {
+            toolName,
+            input,
+            toolUseId,
+            subagentName: nativeAgentAsking(req)?.name ?? opts.subagent?.name,
+          });
+          return rewritten ?? input ?? {};
+        } catch (err) {
+          console.warn('[claude-cli] Could not route the command to a terminal; Claude runs it itself:', err);
+          return input ?? {};
+        }
+      };
+
+      // Under Auto Run only ValkAde's own `ask` rule sent this here (the user's rules would show a card).
+      if (
+        isShellTool &&
+        ttyTurn &&
+        shellAskRuleActive &&
+        isValkadeShellAskRule(req) &&
+        (liveAutoApply.get(opts.conversationId) ?? opts.autoApplyMode) &&
+        !(planActive && !planApproved)
+      ) {
+        writeControlResponse(spawnedChild, requestId, { behavior: 'allow', updatedInput: await allowedInput() });
+        return;
+      }
+
       // Read-only ValkAde MCP bridge tools (and main-turn sub-agent orchestration tools) are always auto-allowed.
       if (isReadOnlyValkadeBridgeTool(toolName) || (!isSubagent && isSubagentValkadeBridgeTool(toolName))) {
         writeControlResponse(spawnedChild, requestId, { behavior: 'allow', updatedInput: input ?? {} });
@@ -2637,7 +2793,7 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
       // Session-remembered tool approvals pass straight through (forwarded MCP tools follow the stored trust).
       const allowedSet = sessionAllowedTools.get(opts.conversationId);
       if (!forwardedMcp && allowedSet?.has(toolName)) {
-        writeControlResponse(spawnedChild, requestId, { behavior: 'allow', updatedInput: input ?? {} });
+        writeControlResponse(spawnedChild, requestId, { behavior: 'allow', updatedInput: await allowedInput() });
         return;
       }
 
@@ -2677,7 +2833,7 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
           }
           set.add(toolName);
         }
-        writeControlResponse(spawnedChild, requestId, { behavior: 'allow', updatedInput: input ?? {} });
+        writeControlResponse(spawnedChild, requestId, { behavior: 'allow', updatedInput: await allowedInput() });
       } else {
         const reason = decision.note.trim() || `User denied ${toolName} in ValkAde.`;
         writeControlResponse(spawnedChild, requestId, { behavior: 'deny', message: reason });
@@ -2862,6 +3018,7 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
             const toolDiff = buildClaudeEditToolDiff(name, b['input']);
             toolInfoById.set(id, { name, detail, startedAt: Date.now(), toolBatch: `cc-sub-${parentToolUseId}`, toolDiff });
             nativeAgentByToolUse.set(id, parentToolUseId);
+            noteTaskStop(name, b['input']);
             if (snapshot) {
               await snapshot.captureBeforeToolEdit(name, b['input']);
             }
@@ -2913,6 +3070,7 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
             const toolBatch = prev?.toolBatch || assistantBatch;
             toolInfoById.set(id, { name, detail, startedAt, toolBatch, toolDiff });
             progressTracker?.onToolUse(id, name, b['input']);
+            noteTaskStop(name, b['input']);
             const nativeAgent = name === 'Agent' || name === 'Task' ? startNativeAgent(id, b['input'], detail) : undefined;
             if (snapshot) {
               await snapshot.captureBeforeToolEdit(name, b['input']);
@@ -2959,6 +3117,9 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
           }
           const info = toolInfoById.get(b['tool_use_id']);
           const isErr = b['is_error'] === true;
+          if (!isErr) {
+            noteShellResult(b['tool_use_id'], info?.name, extractToolResultText(b['content']));
+          }
           relayNativeAgentEvent(parentToolUseId, {
             type: 'status',
             status: {
@@ -2992,6 +3153,9 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
             const isErr = b['is_error'] === true;
             const resultText = extractToolResultText(b['content']).trim();
             progressTracker?.onToolResult(id, msg['tool_use_result'], resultText, isErr);
+            if (!isErr) {
+              noteShellResult(id, info?.name, resultText);
+            }
             if (!isSubagent && !isErr && info?.name === 'EnterPlanMode') {
               // Claude switched itself into plan mode: from here this turn plans and waits for approval.
               planActive = true;
@@ -3263,6 +3427,8 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
     }
     finishNativeAgents(opts.signal.aborted && !replyDone ? 'aborted' : 'completed');
     cancelConversationPendingCards(opts.conversationId);
+    // Commands still running in terminals keep going; calls Claude never ran are dropped.
+    endClaudeTtyTurn(ttyTurn?.turnKey);
     await cleanupMcpConfig();
   }
 }

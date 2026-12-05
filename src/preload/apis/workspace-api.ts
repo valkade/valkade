@@ -111,4 +111,11 @@ export const createWorkspaceApi = (ipcRenderer: PreloadIpc) => ({
   onWorkspacePtyCwd: (
     callback: (event: unknown, data: { sessionId: string; cwd: string }) => void,
   ) => ipcRenderer.on('workspace-pty-cwd', callback),
+  // Claude terminals: Claude Code commands running in dock tabs (output and input use the PTY channels above).
+  claudeTtyList: () => ipcRenderer.invoke('claude-tty-list'),
+  claudeTtyReplay: (sessionId: string) => ipcRenderer.invoke('claude-tty-replay', sessionId),
+  claudeTtyMarkVisible: (sessionId: string) => ipcRenderer.invoke('claude-tty-mark-visible', sessionId),
+  claudeTtyForget: (sessionId: string) => ipcRenderer.invoke('claude-tty-forget', sessionId),
+  claudeTtyKill: (sessionId: string) => ipcRenderer.invoke('claude-tty-kill', sessionId),
+  onClaudeTtyState: (callback: (event: unknown, data: unknown) => void) => ipcRenderer.on('claude-tty-state', callback),
 });

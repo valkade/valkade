@@ -80,6 +80,18 @@
               [spinner]="spinnerHost() === 'pill'"
               [spinnerKind]="previewToolGlyph()"
             />
+            @if (previewClaudeTerminal(); as term) {
+              <div
+                class="aux-stream-tool-part__claude-terminal"
+                [class.aux-stream-tool-part__claude-terminal--waiting]="term.state === 'waiting'"
+                [attr.role]="term.state === 'waiting' ? 'status' : null"
+              >
+                <span>{{ previewClaudeTerminalLabel() }}</span>
+                <button type="button" class="aux-stream-tool-part__claude-terminal-open" (click)="openPreviewClaudeTerminal($event)">
+                  Open terminal
+                </button>
+              </div>
+            }
           </div>
         }
       }

@@ -620,6 +620,14 @@ declare global {
     onWorkspacePtyCwd: (
       callback: (event: unknown, data: { sessionId: string; cwd: string }) => void,
     ) => void;
+    claudeTtyList?: () => Promise<import('@shared/claude-tty-ipc').ClaudeTtySessionInfo[]>;
+    claudeTtyReplay?: (sessionId: string) => Promise<string>;
+    claudeTtyMarkVisible?: (sessionId: string) => Promise<void>;
+    claudeTtyForget?: (sessionId: string) => Promise<void>;
+    claudeTtyKill?: (sessionId: string) => Promise<boolean>;
+    onClaudeTtyState?: (
+      callback: (event: unknown, data: import('@shared/claude-tty-ipc').ClaudeTtyStateEvent) => void,
+    ) => void;
     onLlamaServerOutput?: (callback: (event: unknown, data: LlamaServerOutputEvent) => void) => void;
     onLlamaServerProcessExit?: (
       callback: (event: unknown, data: LlamaServerProcessExitEvent) => void,
