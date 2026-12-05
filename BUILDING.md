@@ -243,6 +243,19 @@ A signed app only installs an update signed by the same publisher (name, organiz
 
 `CLARA_*` and `NEMO_*` names still work until v0.7.
 
+ValkAde sets `VALKADE_TTY_URL` and `VALKADE_TTY_TOKEN` itself, in Claude Code's environment, for Claude terminals (below). Don't set them by hand.
+
+---
+
+## Claude terminals (Claude Code commands in the dock)
+
+With the Claude Code source, the Bash / PowerShell commands ValkAde approves run in a real terminal in the dock, so you can watch them and answer their prompts (Settings → Sources → Claude Code → ValkAde Bridge, "Run Claude's shell commands in a ValkAde terminal").
+
+- When ValkAde approves a command (its card, *Allow all*, or Auto Run), it answers Claude Code's `can_use_tool` request with a replacement command. Claude Code still checks the original command against its own allow / deny rules. Under Auto Run, ValkAde adds an `ask` rule for `Bash` / `PowerShell` in `--settings` so that every command still comes to it.
+- The replacement command runs `dist/main/claude-tty/helper/valkade-tty.js` with Electron in Node mode (`ELECTRON_RUN_AS_NODE=1`). The helper asks Electron main's loopback broker (`src/main/claude-tty/broker.ts`) to run the call in a node-pty terminal, then prints the output as plain text and exits with the command's code. If ValkAde can't take the call, the helper runs the same script with plain pipes.
+- In packaged builds the helper must be a real file, so it is listed under `asarUnpack`, and `scripts/verify-packed-runtime.mjs` checks that it is there.
+- Code: `src/main/claude-tty/` (manager, broker, shells, helper), the runner hooks in `src/main/claude-cli-runner.ts`, and the dock tabs in `src/renderer/src/app/features/workspace-terminal/`.
+
 ---
 
 ## Troubleshooting

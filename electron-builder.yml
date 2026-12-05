@@ -51,6 +51,8 @@ extraResources:
 
 asarUnpack:
   - "**/node_modules/node-pty/**/*"
+  # Claude terminals: Claude Code's shell runs this helper with Electron in Node mode, as a plain file.
+  - "dist/main/claude-tty/helper/**/*"
   - "**/node_modules/better-sqlite3/**/*"
   # @huggingface/hub Xet path loads wasm/native helpers from these packages.
   - "**/node_modules/@huggingface/xetchunk-wasm/**/*"

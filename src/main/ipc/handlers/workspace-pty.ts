@@ -18,10 +18,15 @@ const sessionWorkspaceRoots = new Map<string, string>();
 /** Last known filesystem cwd per session (tab titles follow the base folder). */
 const sessionLastCwd = new Map<string, string>();
 /** Shell binary and dimensions per session (for sidecar re-sync after restart). */
-const sessionMeta = new Map<string, { shell: string; cols: number; rows: number }>();
+const sessionMeta = new Map<
+  string,
+  { shell: string; cols: number; rows: number; label?: string; owner?: 'claude' }
+>();
 /** Incomplete OSC 7 prefix per PTY session (sequences can split across chunks). */
 const osc7RemainderBySession = new Map<string, string>();
 const ptyTreeRefreshTimers = new Map<string, NodeJS.Timeout>();
+/** Main-owned sessions (Claude terminals): callbacks for their output, exit and the user's keystrokes. */
+const externalSessionHooks = new Map<string, ExternalPtySessionHooks>();
 export const PTY_TREE_REFRESH_IDLE_MS = 1_500;
 export const PTY_CWD_POLL_MS = 750;
 let cwdPollTimer: NodeJS.Timeout | null = null;
@@ -156,6 +161,8 @@ export function resyncWorkspacePtySessionsToPython(): void {
       pid: typeof term.pid === 'number' ? term.pid : null,
       cols: meta?.cols ?? 80,
       rows: meta?.rows ?? 24,
+      ...(meta?.label ? { label: meta.label } : {}),
+      ...(meta?.owner ? { owner: meta.owner } : {}),
     });
   }
 }
@@ -291,6 +298,148 @@ export function killAllWorkspacePtySessions(): void {
   }
 }
 
+/** Callbacks for a PTY session that Electron main started itself (not from a dock request). */
+export interface ExternalPtySessionHooks {
+  onData?: (data: string) => void;
+  /** `removed`: ended by `workspace-pty-kill` (tab closed) or kill-all rather than exiting on its own. */
+  onExit?: (exitCode: number | null, signal: number | null, removed: boolean) => void;
+  /** The user typed into the session's tab. */
+  onWrite?: (data: string) => void;
+}
+
+interface PtySessionMeta {
+  workspaceRoot: string;
+  cwd: string;
+  shell: string;
+  cols: number;
+  rows: number;
+  /** Shown by `check_user_terminals` (e.g. `Claude: npm init`). */
+  label?: string;
+  /** Who started the session; omitted for the user's own shells. */
+  owner?: 'claude';
+}
+
+/** Spawn a PTY with ValkAde's platform options. */
+export function spawnPtyProcess(
+  file: string,
+  args: string[],
+  opts: { cwd: string; env: NodeJS.ProcessEnv; cols: number; rows: number },
+): pty.IPty {
+  const baseOpts: pty.IPtyForkOptions = {
+    name: 'xterm-256color',
+    cols: Math.max(2, Math.floor(opts.cols)),
+    rows: Math.max(1, Math.floor(opts.rows)),
+    cwd: opts.cwd,
+    env: opts.env,
+  };
+  // ConPTY builds use a fork (`conpty_console_list_agent`) on `kill()` to enumerate child PIDs via
+  // `AttachConsole`. During app shutdown that often throws **AttachConsole failed** and crashes the
+  // helper as an uncaught exception (electronmon picks it up). WinPTY skips that path; trade-off is a
+  // slightly older PTY backend, which is acceptable for integrated shells until node-pty ships a fix.
+  // `useConptyDll: true` would still require bundled `conpty.dll` (absent here → spawn errors).
+  return process.platform === 'win32'
+    ? pty.spawn(file, args, { ...baseOpts, useConpty: false })
+    : pty.spawn(file, args, baseOpts);
+}
+
+/** Track a live PTY: renderer data/exit events, cwd polling, file-tree refresh and the Python mirror. */
+function wirePtySession(sessionId: string, term: pty.IPty, meta: PtySessionMeta): void {
+  const wr = meta.workspaceRoot;
+  sessions.set(sessionId, term);
+  sessionWorkspaceRoots.set(sessionId, wr);
+  sessionLastCwd.set(sessionId, meta.cwd);
+  sessionMeta.set(sessionId, { shell: meta.shell, cols: meta.cols, rows: meta.rows, label: meta.label, owner: meta.owner });
+  ensureCwdPoller();
+  postWorkspacePtyToPython('/workspace-pty/register', {
+    sessionId,
+    workspaceRoot: wr,
+    cwd: meta.cwd,
+    shell: meta.shell,
+    pid: typeof term.pid === 'number' ? term.pid : null,
+    cols: meta.cols,
+    rows: meta.rows,
+    ...(meta.label ? { label: meta.label } : {}),
+    ...(meta.owner ? { owner: meta.owner } : {}),
+  });
+  term.onData((data) => {
+    const osc = consumeOsc7CwdChunk(osc7RemainderBySession.get(sessionId) ?? '', data);
+    osc7RemainderBySession.set(sessionId, osc.remainder);
+    if (osc.cwd) {
+      sessionLastCwd.set(sessionId, osc.cwd);
+    }
+    sendData(sessionId, data);
+    postWorkspacePtyToPython('/workspace-pty/output', {
+      sessionId,
+      data,
+      ...(osc.cwd ? { cwd: osc.cwd } : {}),
+    });
+    externalSessionHooks.get(sessionId)?.onData?.(data);
+  });
+  term.onExit(({ exitCode, signal }) => {
+    const quiet = disposingSessionIds.delete(sessionId);
+    const hooks = externalSessionHooks.get(sessionId);
+    externalSessionHooks.delete(sessionId);
+    sessions.delete(sessionId);
+    clearPtyWorkspaceTreeRefresh(sessionId);
+    stopCwdPollerIfIdle();
+    hooks?.onExit?.(exitCode, signal ?? null, quiet);
+    if (quiet) {
+      return;
+    }
+    sendExit(sessionId, exitCode, signal ?? null);
+    postWorkspacePtyToPython('/workspace-pty/exit', {
+      sessionId,
+      exitCode,
+      removed: false,
+    });
+    if (isCurrentWatchedWorkspace(wr)) {
+      void notifyWorkspaceTreeRefresh(wr);
+    }
+  });
+}
+
+/**
+ * Track a PTY that Electron main started itself (a Claude terminal). The dock talks to it through the
+ * usual `workspace-pty-*` channels once it knows the session id.
+ */
+export function attachExternalPtySession(
+  sessionId: string,
+  term: pty.IPty,
+  meta: PtySessionMeta,
+  hooks: ExternalPtySessionHooks,
+): void {
+  externalSessionHooks.set(sessionId, hooks);
+  wirePtySession(sessionId, term, meta);
+}
+
+/** True while `sessionId` is a live PTY. */
+export function hasWorkspacePtySession(sessionId: string): boolean {
+  return sessions.has(sessionId);
+}
+
+/** Kill one PTY from Electron main (same bookkeeping as the dock's `workspace-pty-kill`). */
+export function killWorkspacePtySession(sessionId: string): boolean {
+  const term = sessions.get(sessionId);
+  if (!term) {
+    return false;
+  }
+  try {
+    term.kill();
+  } catch {
+    /* already dying: its exit event still runs the bookkeeping */
+  }
+  return true;
+}
+
+/** Resize a PTY from Electron main. */
+export function resizeWorkspacePtySession(sessionId: string, cols: number, rows: number): void {
+  try {
+    sessions.get(sessionId)?.resize(Math.max(2, Math.floor(cols)), Math.max(1, Math.floor(rows)));
+  } catch {
+    /* session dying */
+  }
+}
+
 /** Registers IPC for the workspace terminal dock (node-pty in main). */
 export function registerWorkspacePtyIpc(): void {
   ipcMain.handle(
@@ -316,66 +465,18 @@ export function registerWorkspacePtyIpc(): void {
       try {
         const safeCols = Math.max(2, Math.floor(colN));
         const safeRows = Math.max(1, Math.floor(rowN));
-        const baseOpts: pty.IPtyForkOptions = {
-          name: 'xterm-256color',
-          cols: safeCols,
-          rows: safeRows,
+        const term = spawnPtyProcess(file, args, {
           cwd: cwdReal,
           env: envForPtyChild(),
-        };
-        // ConPTY builds use a fork (`conpty_console_list_agent`) on `kill()` to enumerate child PIDs via
-        // `AttachConsole`. During app shutdown that often throws **AttachConsole failed** and crashes the
-        // helper as an uncaught exception (electronmon picks it up). WinPTY skips that path; trade-off is a
-        // slightly older PTY backend, which is acceptable for integrated shells until node-pty ships a fix.
-        // `useConptyDll: true` would still require bundled `conpty.dll` (absent here → spawn errors).
-        const term =
-          process.platform === 'win32'
-            ? pty.spawn(file, args, { ...baseOpts, useConpty: false })
-            : pty.spawn(file, args, baseOpts);
-        sessions.set(sessionId, term);
-        sessionWorkspaceRoots.set(sessionId, wr.trim());
-        sessionLastCwd.set(sessionId, cwdReal);
-        sessionMeta.set(sessionId, { shell: file, cols: safeCols, rows: safeRows });
-        ensureCwdPoller();
-        postWorkspacePtyToPython('/workspace-pty/register', {
-          sessionId,
+          cols: safeCols,
+          rows: safeRows,
+        });
+        wirePtySession(sessionId, term, {
           workspaceRoot: wr.trim(),
           cwd: cwdReal,
           shell: file,
-          pid: typeof term.pid === 'number' ? term.pid : null,
           cols: safeCols,
           rows: safeRows,
-        });
-        term.onData((data) => {
-          const osc = consumeOsc7CwdChunk(osc7RemainderBySession.get(sessionId) ?? '', data);
-          osc7RemainderBySession.set(sessionId, osc.remainder);
-          if (osc.cwd) {
-            sessionLastCwd.set(sessionId, osc.cwd);
-          }
-          sendData(sessionId, data);
-          postWorkspacePtyToPython('/workspace-pty/output', {
-            sessionId,
-            data,
-            ...(osc.cwd ? { cwd: osc.cwd } : {}),
-          });
-        });
-        term.onExit(({ exitCode, signal }) => {
-          const quiet = disposingSessionIds.delete(sessionId);
-          sessions.delete(sessionId);
-          clearPtyWorkspaceTreeRefresh(sessionId);
-          stopCwdPollerIfIdle();
-          if (quiet) {
-            return;
-          }
-          sendExit(sessionId, exitCode, signal ?? null);
-          postWorkspacePtyToPython('/workspace-pty/exit', {
-            sessionId,
-            exitCode,
-            removed: false,
-          });
-          if (isCurrentWatchedWorkspace(wr.trim())) {
-            void notifyWorkspaceTreeRefresh(wr.trim());
-          }
         });
         console.log('[workspace-pty] spawn ok', { sessionId, pid: term.pid });
         return { success: true as const, sessionId };
@@ -401,6 +502,7 @@ export function registerWorkspacePtyIpc(): void {
     }
     try {
       term.write(chunk);
+      externalSessionHooks.get(id)?.onWrite?.(chunk);
       const root = sessionWorkspaceRoots.get(id);
       if (root && (chunk.includes('\r') || chunk.includes('\n'))) {
         schedulePtyWorkspaceTreeRefresh(id, root);

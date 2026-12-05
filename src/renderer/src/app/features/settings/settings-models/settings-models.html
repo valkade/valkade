@@ -965,6 +965,19 @@
                       </span>
                     </label>
                     <label class='field'>
+                      <span>
+                        Run Claude's shell commands in a ValkAde terminal
+                        <span class='openrouter-muted'>— watch them and answer their prompts; the terminal opens when a command waits for you</span>
+                      </span>
+                      <app-pill-select
+                        [options]='claudeCliInteractiveTerminalOptions'
+                        [value]='claudeCliSettings().interactiveTerminal'
+                        [disabled]='claudeCli.saving()'
+                        (valueChange)='pickClaudeCliInteractiveTerminal($event)'
+                        ariaLabel='Run Claude Code shell commands in a ValkAde terminal'
+                      />
+                    </label>
+                    <label class='field'>
                       <span class='toggle-row'>
                         <input
                           type='checkbox'

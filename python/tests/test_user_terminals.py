@@ -175,3 +175,38 @@ def test_update_and_remove_helpers() -> None:
     assert mark_user_pty_exited('pty-2', 0) is True
     assert remove_user_pty_terminal('pty-2') is True
     assert remove_user_pty_terminal('pty-2') is False
+
+
+def test_claude_terminal_label_and_owner_reach_the_tool(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Claude Code command running in a terminal tab registers with a label Claude can recognise."""
+    monkeypatch.delenv('CLARA_SIDECAR_TOKEN', raising=False)
+    monkeypatch.setenv('CLARA_SIDECAR_AUTH_OPTIONAL', '1')
+    client = TestClient(app)
+    r = client.post(
+        '/workspace-pty/register',
+        json={
+            'sessionId': 'cpty-abc',
+            'workspaceRoot': '/workspace',
+            'cwd': '/workspace',
+            'shell': 'bash.exe',
+            'label': 'Claude: npm init',
+            'owner': 'claude',
+        },
+    )
+    assert r.status_code == 200
+    term = user_pty_terminals()['cpty-abc']
+    assert term.label == 'Claude: npm init'
+    assert term.owner == 'claude'
+    append_user_pty_output('cpty-abc', 'package name: (demo) ')
+
+    out = check_user_terminals_tool.invoke({'tail_lines': 5})
+    assert '`cpty-abc` Claude: npm init' in out
+    assert 'ran your (Claude Code) command' in out
+    assert 'package name: (demo)' in out
+
+
+def test_user_terminal_without_label_is_unchanged() -> None:
+    register_user_pty_terminal(session_id='pty-plain', workspace_root='/ws', cwd='/ws')
+    out = check_user_terminals_tool.invoke({'tail_lines': 0})
+    assert '`pty-plain` — status:' in out
+    assert 'Claude Code' not in out

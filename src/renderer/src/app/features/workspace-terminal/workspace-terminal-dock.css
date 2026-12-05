@@ -341,3 +341,205 @@
   border-radius: 4px;
   background-color: var(--t-code-bg);
 }
+
+/* ── Claude terminals: Claude Code commands running in interactive tabs ─────────────────────── */
+
+.workspace-terminal-dock__bar-waiting {
+  padding: 0 0.35rem;
+  border: 1px solid var(--t-warn, #e8b931);
+  color: var(--t-warn, #e8b931);
+  font-size: 0.64rem;
+  line-height: 1.5;
+  animation: workspace-terminal-dock-pulse 1.4s ease-in-out infinite;
+}
+
+.workspace-terminal-dock__tab--claude {
+  max-width: 15rem;
+}
+
+.workspace-terminal-dock__tab--claude.workspace-terminal-dock__tab--other-chat .workspace-terminal-dock__tab-chip {
+  border-style: dashed;
+}
+
+.workspace-terminal-dock__tab--waiting,
+.workspace-terminal-dock__tab--waiting.workspace-terminal-dock__tab--active {
+  color: var(--t-warn, #e8b931);
+  border-bottom-color: var(--t-warn, #e8b931);
+}
+
+.workspace-terminal-dock__tab-chip {
+  flex-shrink: 0;
+  padding: 0 0.25rem;
+  border: 1px solid var(--t-border);
+  color: var(--t-text-muted);
+  font-size: 0.6rem;
+  letter-spacing: 0.04em;
+  line-height: 1.4;
+  text-transform: uppercase;
+}
+
+/* State dot: spinner while running, pulse while waiting, green / red when done. */
+.workspace-terminal-dock__claude-state {
+  flex-shrink: 0;
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: var(--t-text-muted);
+}
+
+.workspace-terminal-dock__claude-state[data-state='running'],
+.workspace-terminal-dock__claude-state[data-state='detached'] {
+  background: transparent;
+  border: 1.5px solid var(--t-primary);
+  border-right-color: transparent;
+  animation: workspace-terminal-dock-spin 0.9s linear infinite;
+}
+
+.workspace-terminal-dock__claude-state[data-state='waiting'] {
+  background: var(--t-warn, #e8b931);
+  animation: workspace-terminal-dock-pulse 1s ease-in-out infinite;
+}
+
+.workspace-terminal-dock__claude-state[data-state='exited'] {
+  background: var(--t-danger, #ff6b6b);
+}
+
+.workspace-terminal-dock__claude-state[data-state='exited'][data-ok] {
+  background: var(--t-success);
+}
+
+.workspace-terminal-dock__claude-state[data-state='killed'],
+.workspace-terminal-dock__claude-state[data-state='failed'] {
+  background: var(--t-danger, #ff6b6b);
+}
+
+.workspace-terminal-dock__tab-stop {
+  border: none;
+  background: transparent;
+  color: var(--t-text-muted);
+  padding: 0 0.1rem;
+  line-height: 1;
+  cursor: pointer;
+  font-size: 0.6rem;
+}
+
+.workspace-terminal-dock__tab-stop:hover {
+  color: var(--t-danger, #ff6b6b);
+}
+
+.workspace-terminal-dock__pane--claude {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  min-height: 0;
+}
+
+.workspace-terminal-dock__claude-banner {
+  flex-shrink: 0;
+  padding: 0.3rem 0.5rem;
+  border: 1px solid var(--t-border-subtle);
+  background: var(--t-hover-bg);
+  color: var(--t-text-muted);
+  font-size: 0.75rem;
+}
+
+.workspace-terminal-dock__claude-banner--waiting {
+  border-color: var(--t-warn, #e8b931);
+  color: var(--t-fg);
+  background: color-mix(in srgb, var(--t-warn, #e8b931) 12%, var(--t-code-bg));
+}
+
+.workspace-terminal-dock__recent {
+  position: static;
+  align-self: center;
+}
+
+.workspace-terminal-dock__recent-toggle {
+  border: none;
+  background: transparent;
+  color: var(--t-text-muted);
+  width: 1.45rem;
+  height: 1.45rem;
+  cursor: pointer;
+  font-size: 0.95rem;
+  line-height: 1;
+}
+
+.workspace-terminal-dock__recent-toggle:hover,
+.workspace-terminal-dock__recent-toggle[aria-expanded='true'] {
+  color: var(--t-primary);
+}
+
+.workspace-terminal-dock__recent-menu {
+  position: absolute;
+  top: 100%;
+  right: 0.25rem;
+  z-index: 5;
+  width: min(26rem, 90%);
+  max-height: 14rem;
+  overflow-y: auto;
+  padding: 0.25rem 0;
+  border: 1px solid var(--t-border);
+  background: var(--t-bg-surface, var(--t-bg-deep));
+  box-shadow: 0 6px 18px rgb(0 0 0 / 0.3);
+}
+
+.workspace-terminal-dock__recent-heading {
+  padding: 0.2rem 0.6rem 0.3rem;
+  color: var(--t-text-muted);
+  font-size: 0.65rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.workspace-terminal-dock__recent-item {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  width: 100%;
+  padding: 0.3rem 0.6rem;
+  border: none;
+  background: transparent;
+  color: var(--t-fg);
+  font-size: 0.74rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.workspace-terminal-dock__recent-item:hover {
+  background: var(--t-hover-bg);
+}
+
+.workspace-terminal-dock__recent-command {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: 'JetBrains Mono', 'Fira Code', 'Cascadia Code', Consolas, monospace;
+}
+
+.workspace-terminal-dock__recent-status {
+  flex-shrink: 0;
+  color: var(--t-text-muted);
+  font-size: 0.68rem;
+}
+
+@keyframes workspace-terminal-dock-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes workspace-terminal-dock-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workspace-terminal-dock__claude-state,
+  .workspace-terminal-dock__bar-waiting {
+    animation: none !important;
+  }
+}

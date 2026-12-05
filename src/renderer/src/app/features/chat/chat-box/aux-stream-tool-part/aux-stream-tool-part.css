@@ -61,3 +61,30 @@ app-aux-stream-tool-part .aux-stream-tool-part__detail pre {
   word-break: break-word;
   color: var(--t-code-text);
 }
+
+/* A Claude Code command running in a ValkAde terminal tab. */
+.aux-stream-tool-part__claude-terminal {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0.2rem 0 0.1rem 1.4rem;
+  color: var(--t-text-muted);
+  font-size: 0.72rem;
+}
+
+.aux-stream-tool-part__claude-terminal--waiting {
+  color: var(--t-warn, #e8b931);
+}
+
+.aux-stream-tool-part__claude-terminal-open {
+  border: 1px solid var(--t-border);
+  background: transparent;
+  color: var(--t-primary);
+  padding: 0.05rem 0.45rem;
+  font-size: 0.7rem;
+  cursor: pointer;
+}
+
+.aux-stream-tool-part__claude-terminal-open:hover {
+  border-color: var(--t-primary);
+}

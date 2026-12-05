@@ -13,6 +13,13 @@
     <span class="workspace-terminal-dock__chevron" [class.workspace-terminal-dock__chevron--open]="expanded()" aria-hidden="true"></span>
     <span class="workspace-terminal-dock__bar-label">
       Terminal
+      @if (claudeWaitingCount() > 0) {
+        <span
+          class="workspace-terminal-dock__bar-waiting"
+          role="status"
+          title="A command Claude ran is waiting for your input"
+        >Waiting for input</span>
+      }
       @if (unseenAgentCommandCount() > 0) {
         <span
           class="workspace-terminal-dock__bar-badge"
@@ -101,8 +108,79 @@
               </button>
             </div>
           }
+          @for (claudeTab of claudeTabs(); track claudeTab.id) {
+            <div
+              class="workspace-terminal-dock__tab workspace-terminal-dock__tab--claude"
+              [class.workspace-terminal-dock__tab--active]="claudeTab.id === activeTabId()"
+              [class.workspace-terminal-dock__tab--waiting]="claudeTab.info.state === 'waiting'"
+              [class.workspace-terminal-dock__tab--other-chat]="isClaudeFromOtherConversation(claudeTab)"
+              role="tab"
+              [attr.aria-selected]="claudeTab.id === activeTabId()"
+              [attr.title]="claudeTabTooltip(claudeTab)"
+              (click)="selectTab(claudeTab.id)"
+            >
+              <span
+                class="workspace-terminal-dock__claude-state"
+                [attr.data-state]="claudeTab.info.state"
+                [attr.data-ok]="claudeTab.info.exitCode === 0 ? '' : null"
+                [attr.aria-label]="claudeStateLabel(claudeTab.info)"
+              ></span>
+              <span class="workspace-terminal-dock__tab-chip">Claude</span>
+              <span class="workspace-terminal-dock__tab-title">{{ claudeTab.title }}</span>
+              @if (isLiveClaude(claudeTab)) {
+                <button
+                  type="button"
+                  class="workspace-terminal-dock__tab-stop"
+                  (click)="stopClaudeTab(claudeTab.id, $event)"
+                  [attr.aria-label]="'Stop ' + claudeTab.title"
+                  title="Stop this command"
+                >■</button>
+              }
+              <button
+                type="button"
+                class="workspace-terminal-dock__tab-close"
+                (click)="closeTab(claudeTab.id, $event)"
+                [attr.aria-label]="'Close ' + claudeTab.title"
+              >
+                ×
+              </button>
+            </div>
+          }
           @if (hasWorkspace()) {
             <button type="button" class="workspace-terminal-dock__tab-add" (click)="addTab()" title="New terminal">+</button>
+          }
+          @if (claudeRecentSessions().length > 0) {
+            <div class="workspace-terminal-dock__recent">
+              <button
+                type="button"
+                class="workspace-terminal-dock__recent-toggle"
+                (click)="toggleClaudeRecent($event)"
+                [attr.aria-expanded]="claudeRecentOpen()"
+                title="Recent commands Claude ran in a terminal"
+              >⋯</button>
+              @if (claudeRecentOpen()) {
+                <div class="workspace-terminal-dock__recent-menu" role="menu">
+                  <div class="workspace-terminal-dock__recent-heading">Recent Claude commands</div>
+                  @for (info of claudeRecentSessions(); track info.sessionId) {
+                    <button
+                      type="button"
+                      class="workspace-terminal-dock__recent-item"
+                      role="menuitem"
+                      (click)="showClaudeSession(info.sessionId)"
+                      [attr.title]="info.command"
+                    >
+                      <span
+                        class="workspace-terminal-dock__claude-state"
+                        [attr.data-state]="info.state"
+                        [attr.data-ok]="info.exitCode === 0 ? '' : null"
+                      ></span>
+                      <span class="workspace-terminal-dock__recent-command">{{ info.description || info.command }}</span>
+                      <span class="workspace-terminal-dock__recent-status">{{ claudeStateLabel(info) }}</span>
+                    </button>
+                  }
+                </div>
+              }
+            </div>
           }
         </div>
       </div>
@@ -144,6 +222,28 @@
               <div class="workspace-terminal-dock__starting">Starting shell…</div>
             }
             <div class="workspace-terminal-dock__xterm-host" [id]="hostDomId(tab.id)"></div>
+          </div>
+        }
+        @for (claudeTab of claudeTabs(); track claudeTab.id) {
+          <div
+            class="workspace-terminal-dock__pane workspace-terminal-dock__pane--claude"
+            [class.workspace-terminal-dock__pane--hidden]="claudeTab.id !== activeTabId()"
+            role="tabpanel"
+          >
+            @if (claudeTab.info.state === 'waiting') {
+              <div class="workspace-terminal-dock__claude-banner workspace-terminal-dock__claude-banner--waiting" role="status">
+                @if (claudeTab.info.detached) {
+                  This command is waiting for your input. Claude stopped waiting for it, so only the command sees your answer.
+                } @else {
+                  Claude's command is waiting for your input. Type your answer below.
+                }
+              </div>
+            } @else if (claudeTab.info.state === 'detached') {
+              <div class="workspace-terminal-dock__claude-banner" role="status">
+                Claude stopped waiting for this command. It keeps running here; close the tab to end it.
+              </div>
+            }
+            <div class="workspace-terminal-dock__xterm-host" [id]="hostDomId(claudeTab.id)"></div>
           </div>
         }
         @for (agentTab of agentCommandTabs(); track agentTab.id) {

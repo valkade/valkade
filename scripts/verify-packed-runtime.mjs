@@ -116,6 +116,12 @@ function checkResourcesDir(resourcesDir, failures) {
     failures.push(`missing ripgrep binary: ${rg}`);
   }
 
+  // Claude terminals: Claude Code's shell runs this with Electron in Node mode (it must be a real file).
+  const ttyHelper = path.join(resourcesDir, 'app.asar.unpacked', 'dist', 'main', 'claude-tty', 'helper', 'valkade-tty.js');
+  if (!existsSync(ttyHelper)) {
+    failures.push(`missing Claude terminal helper (asarUnpack): ${ttyHelper}`);
+  }
+
   if (
     manifest &&
     manifest.arch === process.arch &&

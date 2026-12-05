@@ -1490,6 +1490,7 @@ export class SettingsStore {
         promptIdleCompaction: false,
         bridgeWorkspaceTools: true,
         useValkadeSubagents: false,
+        interactiveTerminal: 'all',
         ...provider.claudeCli,
         ...patch,
       },

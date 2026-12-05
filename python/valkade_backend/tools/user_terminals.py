@@ -58,6 +58,10 @@ class UserPtyTerminalSession:
     cols: int = 80
     rows: int = 24
     started_at: float = field(default_factory=time.monotonic)
+    #: Short description for terminals ValkAde started itself (e.g. ``Claude: npm init``).
+    label: str = ''
+    #: ``claude`` for a Claude Code command running in a terminal tab; empty for the user's own shells.
+    owner: str = ''
     status: str = 'running'  # 'running' | 'exited'
     exit_code: int | None = None
     exited_at: float | None = None
@@ -120,6 +124,8 @@ def register_user_pty_terminal(
     pid: int | None = None,
     cols: int = 80,
     rows: int = 24,
+    label: str = '',
+    owner: str = '',
 ) -> UserPtyTerminalSession:
     sid = (session_id or '').strip()
     if not sid:
@@ -137,6 +143,10 @@ def register_user_pty_terminal(
             existing.pid = pid
         existing.cols = cols
         existing.rows = rows
+        if label.strip():
+            existing.label = label.strip()
+        if owner.strip():
+            existing.owner = owner.strip()
         existing.status = 'running'
         existing.exit_code = None
         existing.exited_at = None
@@ -150,6 +160,8 @@ def register_user_pty_terminal(
         pid=pid,
         cols=cols,
         rows=rows,
+        label=(label or '').strip(),
+        owner=(owner or '').strip(),
     )
     _TERMINALS[sid] = term
     return term
@@ -247,7 +259,7 @@ def _terminals_for_workspace(workspace_path: str) -> list[UserPtyTerminalSession
 @tool(
     CHECK_USER_TERMINALS_NAME,
     description=describe(
-        "Check the user's active interactive PTY terminals and recent scrollback output.",
+        "Check the user's active interactive PTY terminals and recent scrollback output, including the terminal tabs your own shell commands ran in (labelled `Claude: <command>`).",
         when="you need to see what terminals the user has open, their current working directory, running dev servers, or recent shell output/errors.",
         not_="agent-started background jobs (use `list_background_commands` / `wait_for_command`) or running new commands (use `run_command`).",
         shape="read-only; optional `terminal_id` filters to one PTY session (e.g. `pty-...`); `tail_lines` caps recent output lines per terminal (default 80, max 500, 0 = metadata only).",
@@ -291,7 +303,10 @@ def check_user_terminals_tool(
             meta_parts.append(f'shell: `{shell_name}`')
         if term.pid is not None:
             meta_parts.append(f'pid: {term.pid}')
-        lines.append(f'\n{idx}. `{term.session_id}` — {", ".join(meta_parts)}')
+        if term.owner == 'claude':
+            meta_parts.insert(0, 'ran your (Claude Code) command; the user can type into it')
+        title = f' {term.label}' if term.label else ''
+        lines.append(f'\n{idx}. `{term.session_id}`{title} — {", ".join(meta_parts)}')
 
         if safe_tail > 0:
             cleaned_lines = clean_terminal_output(term.buffer)

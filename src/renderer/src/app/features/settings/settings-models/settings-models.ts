@@ -4,6 +4,7 @@ import { toSignal } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import {
   CLAUDE_CLI_AUTOCOMPACT_OPTIONS,
+  CLAUDE_CLI_INTERACTIVE_TERMINAL_OPTIONS,
   CLAUDE_CLI_MODELS,
   DEFAULT_CLAUDE_CLI_MODEL_ID,
   LLM_THINKING_MODE_OPTIONS,
@@ -216,6 +217,10 @@ export class SettingsModels {
     const saved = this.claudeCliSettings().autoCompact;
     return this.claudeCliAutoCompactOptions().some((o) => o.id === saved) ? saved : 'auto';
   });
+  protected readonly claudeCliInteractiveTerminalOptions = CLAUDE_CLI_INTERACTIVE_TERMINAL_OPTIONS.map((o) => ({
+    id: o.id,
+    label: o.label,
+  }));
   protected readonly claudeCliSubscriptionBadge = computed(() => {
     const raw = (this.claudeCli.status()?.subscriptionType ?? '').trim();
     if (!raw) {
@@ -319,6 +324,16 @@ export class SettingsModels {
     }
     if (await this.claudeCli.setEffort(effort)) {
       this.s.mirrorClaudeCliEffort(effort as LlmReasoningEffort);
+    }
+  }
+
+  protected async pickClaudeCliInteractiveTerminal(mode: string): Promise<void> {
+    const option = CLAUDE_CLI_INTERACTIVE_TERMINAL_OPTIONS.find((o) => o.id === mode);
+    if (!option || option.id === this.claudeCliSettings().interactiveTerminal) {
+      return;
+    }
+    if (await this.claudeCli.updateSettings({ interactiveTerminal: option.id })) {
+      this.s.mirrorClaudeCliSettings({ interactiveTerminal: option.id });
     }
   }
 

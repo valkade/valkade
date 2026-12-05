@@ -15,6 +15,22 @@ export const CLAUDE_CLI_AUTOCOMPACT_OPTIONS: readonly { id: string; label: strin
 
 const VALID_AUTOCOMPACT_IDS = new Set(CLAUDE_CLI_AUTOCOMPACT_OPTIONS.map((o) => o.id));
 
+/**
+ * Where Claude Code's Bash / PowerShell commands run:
+ * - `all`: every command ValkAde approves runs in a real terminal (hidden until it needs you);
+ * - `interactive`: only commands that look like they will prompt (`npm init`, `ssh`, REPLs…);
+ * - `off`: Claude Code's own shell, as before.
+ */
+export type ClaudeCliInteractiveTerminalMode = 'all' | 'interactive' | 'off';
+
+export const CLAUDE_CLI_INTERACTIVE_TERMINAL_OPTIONS: readonly { id: ClaudeCliInteractiveTerminalMode; label: string }[] = [
+  { id: 'all', label: 'All commands' },
+  { id: 'interactive', label: 'Only commands likely to prompt' },
+  { id: 'off', label: 'Off' },
+];
+
+const VALID_INTERACTIVE_TERMINAL_MODES = new Set<string>(CLAUDE_CLI_INTERACTIVE_TERMINAL_OPTIONS.map((o) => o.id));
+
 /** Settings persisted on the pinned Claude Code (Subscription) source row. */
 export interface ClaudeCliSettings {
   /** Optional custom CLAUDE_CONFIG_DIR path (empty = default `~/.claude`). */
@@ -36,6 +52,8 @@ export interface ClaudeCliSettings {
    * sub-agents and the roles in Settings → Subagents. Needs the bridge and Subagents enabled.
    */
   useValkadeSubagents: boolean;
+  /** Run Claude Code's shell commands in ValkAde's terminal so you can watch and answer prompts. */
+  interactiveTerminal: ClaudeCliInteractiveTerminalMode;
 }
 
 /** Read-only LSP tools exposed by the ValkAde MCP bridge. */
@@ -103,6 +121,7 @@ export const DEFAULT_CLAUDE_CLI_SETTINGS: Readonly<ClaudeCliSettings> = Object.f
   promptIdleCompaction: false,
   bridgeWorkspaceTools: true,
   useValkadeSubagents: false,
+  interactiveTerminal: 'all',
 });
 
 export function normalizeClaudeCliSettings(raw: unknown): ClaudeCliSettings {
@@ -122,6 +141,10 @@ export function normalizeClaudeCliSettings(raw: unknown): ClaudeCliSettings {
     promptIdleCompaction: typeof obj['promptIdleCompaction'] === 'boolean' ? obj['promptIdleCompaction'] : false,
     bridgeWorkspaceTools: typeof obj['bridgeWorkspaceTools'] === 'boolean' ? obj['bridgeWorkspaceTools'] : true,
     useValkadeSubagents: obj['useValkadeSubagents'] === true,
+    interactiveTerminal:
+      typeof obj['interactiveTerminal'] === 'string' && VALID_INTERACTIVE_TERMINAL_MODES.has(obj['interactiveTerminal'])
+        ? (obj['interactiveTerminal'] as ClaudeCliInteractiveTerminalMode)
+        : 'all',
   };
 }
 

@@ -1,8 +1,12 @@
 import { TestBed } from '@angular/core/testing';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { toolTrailStatusStreamTag, type StreamPart } from '@shared/index';
 import { ToolPillExpansion } from '../tool-pill-expansion';
 import { AuxStreamToolPartComponent } from './aux-stream-tool-part';
+import {
+  ClaudeTtyRevealService,
+  claudeTerminalWorthShowing,
+} from '../../../workspace-terminal/claude-tty-reveal.service';
 
 function edit(extra: Partial<StreamPart> = {}): StreamPart {
   return {
@@ -79,5 +83,79 @@ describe('AuxStreamToolPartComponent expansion', () => {
     again.componentRef.setInput('part', part);
     again.detectChanges();
     expect((again.nativeElement as HTMLElement).querySelector('app-tool-edit-diff')).not.toBeNull();
+  });
+});
+
+describe('AuxStreamToolPartComponent Claude terminal link', () => {
+  const bashRow = (): StreamPart => ({
+    streamTag: toolTrailStatusStreamTag('toolu_x'),
+    label: 'Bash',
+    text: '',
+    toolChainState: 'running',
+  });
+
+  function renderWith(info: Partial<import('@shared/index').ClaudeTtySessionInfo> | null) {
+    const reveal = vi.fn();
+    const map = new Map(
+      info
+        ? [
+            [
+              'toolu_x',
+              {
+                sessionId: 'cpty-1',
+                conversationId: 'c',
+                toolUseId: 'toolu_x',
+                command: 'npm init',
+                cwd: '/w',
+                shellKind: 'bash' as const,
+                background: false,
+                state: 'running' as const,
+                visible: false,
+                interacted: false,
+                detached: false,
+                createdAt: 1,
+                ...info,
+              },
+            ],
+          ]
+        : [],
+    );
+    TestBed.configureTestingModule({
+      providers: [
+        {
+          provide: ClaudeTtyRevealService,
+          useValue: {
+            forToolRow: (part: StreamPart) => {
+              const found = map.get(part.streamTag.replace('tool-trail:', ''));
+              return claudeTerminalWorthShowing(found) ? found : null;
+            },
+            reveal,
+          },
+        },
+      ],
+    });
+    const fixture = TestBed.createComponent(AuxStreamToolPartComponent);
+    fixture.componentRef.setInput('part', bashRow());
+    fixture.detectChanges();
+    return { el: fixture.nativeElement as HTMLElement, reveal };
+  }
+
+  it('points at a command waiting for input and opens its terminal', () => {
+    const { el, reveal } = renderWith({ state: 'waiting', visible: true });
+    const line = el.querySelector('.aux-stream-tool-part__claude-terminal');
+    expect(line?.textContent).toContain('Waiting for your input');
+    expect(line?.classList.contains('aux-stream-tool-part__claude-terminal--waiting')).toBe(true);
+    el.querySelector<HTMLButtonElement>('.aux-stream-tool-part__claude-terminal-open')!.click();
+    expect(reveal).toHaveBeenCalledWith('cpty-1');
+  });
+
+  it('says nothing about a quick command that finished out of sight', () => {
+    const { el } = renderWith({ state: 'exited', exitCode: 0 });
+    expect(el.querySelector('.aux-stream-tool-part__claude-terminal')).toBeNull();
+  });
+
+  it('says nothing for calls that did not run in a terminal', () => {
+    const { el } = renderWith(null);
+    expect(el.querySelector('.aux-stream-tool-part__claude-terminal')).toBeNull();
   });
 });
