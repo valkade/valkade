@@ -70,7 +70,9 @@ const LOGIN_COMMANDS: readonly RegExp[] = [
   /^(?:npm|pnpm|yarn)\s+(?:login|adduser)\b/,
   /^az\s+login\b/,
   /^gcloud\s+(?:auth\s+)?(?:application-default\s+)?login\b/,
-  /^(?:firebase|vercel|netlify|heroku|railway|fly|flyctl|wrangler|supabase|aws\s+sso|aws\s+configure)\s*(?:login)?\b/,
+  // Only the login (and bare `aws configure`): `vercel deploy`, `wrangler dev`, `aws configure get …` do not ask.
+  /^(?:firebase|vercel|netlify|heroku|railway|fly|flyctl|wrangler|supabase|aws\s+sso)\s+login\b/,
+  /^aws\s+configure(?:\s+sso)?(?:\s+--\S+(?:\s+[^-\s]\S*)?)*\s*$/,
   /^gh\s+repo\s+create\s*$/,
   /^ssh-keygen\b/,
   /^ssh-add\b/,
@@ -214,6 +216,19 @@ export function isPromptLine(line: string): boolean {
     return trailingSpace || !/\s/.test(text.trim()) || /^PS [^>]*>$/.test(text.trim());
   }
   return false;
+}
+
+/**
+ * What a terminal emulator sends by itself when a program queries it: cursor position and status
+ * reports, device attributes, mode and colour reports, focus in/out. xterm.js delivers them through the
+ * same channel as keystrokes, but nobody typed them.
+ */
+const TERMINAL_AUTO_REPLY_RE =
+  /^(?:\x1b\[\??[\d;]*R|\x1b\[[?>][\d;]*c|\x1b\[\??[\d;]*\$y|\x1b\[\d*n|\x1b\[[IO]|\x1b\][\d;]+[^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP[^\x1b]*\x1b\\)+$/;
+
+/** True when `data` written to a terminal holds only the emulator's automatic replies (no keystrokes). */
+export function isTerminalAutoReply(data: string): boolean {
+  return TERMINAL_AUTO_REPLY_RE.test(data);
 }
 
 /** Modes programs switch on to read keys themselves: alternate screen, bracketed paste, app cursor keys. */

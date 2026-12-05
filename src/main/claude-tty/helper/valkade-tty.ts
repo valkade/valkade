@@ -143,13 +143,19 @@ function main(): void {
         handle(line);
       }
     });
-    response.on('end', () => {
+    // A dropped connection (ValkAde quit or crashed) closes the response without `end` and without a
+    // request error: without this the helper would exit 0 with half the output.
+    const lost = (): void => {
       handle(buf);
+      buf = '';
       if (!settled) {
         process.stderr.write('\n[ValkAde] The terminal stopped reporting before the command finished.\n');
         finish(1);
       }
-    });
+    };
+    response.on('end', lost);
+    response.on('close', lost);
+    response.on('error', lost);
   });
   request.end(body);
 }

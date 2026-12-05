@@ -341,6 +341,32 @@ describe('ClaudeTtyManager', () => {
       t.advance(RECENT_TTL_MS);
       expect(t.manager.list()).toEqual([]);
     });
+
+    it('forgets a tab the user closed while it was running as soon as it has exited', async () => {
+      const key = callKeyOf((await startCall(t, 'sleep 100')).rewritten);
+      const { sessionId } = t.manager.run(key, { cwd: t.dir, env: {} }, t.sink)!;
+      // The dock asks to forget it before the kill has ended the process.
+      t.manager.forget(sessionId);
+      expect(t.manager.list().map((s) => s.sessionId)).toEqual([sessionId]);
+      t.attached.get(sessionId)!.onExit!(null, null, true);
+      expect(t.sinkMessages.at(-1)).toEqual({ type: 'result', exitCode: 130, note: USER_CLOSED_NOTE });
+      expect(t.manager.list()).toEqual([]);
+    });
+
+    it("does not take the terminal's own replies to a program's queries for the user typing", async () => {
+      const key = callKeyOf((await startCall(t, 'node scripts/setup.js')).rewritten);
+      const { sessionId } = t.manager.run(key, { cwd: t.dir, env: {} }, t.sink)!;
+      const hooks = t.attached.get(sessionId)!;
+      hooks.onData!('\x1b[6nProject name: ');
+      t.advance(1_000);
+      expect(t.events.at(-1)).toMatchObject({ session: { state: 'waiting' } });
+      // Cursor position report, device attributes and focus-in, as xterm.js sends them.
+      hooks.onWrite!('\x1b[1;15R');
+      hooks.onWrite!('\x1b[?1;2c\x1b[I');
+      expect(t.events.at(-1)).toMatchObject({ session: { state: 'waiting', interacted: false } });
+      hooks.onExit!(0, null, false);
+      expect(t.sinkMessages.at(-1)).toEqual({ type: 'result', exitCode: 0 });
+    });
   });
 
   it('endTurn drops calls Claude never ran (and their files)', async () => {

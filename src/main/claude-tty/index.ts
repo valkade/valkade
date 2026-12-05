@@ -40,6 +40,9 @@ function sendToMainRenderer(channel: string, payload: unknown): void {
   }
 }
 
+/** Windows already flashing with a pending `focus` listener. */
+const flashingWindows = new WeakSet<object>();
+
 /** A command waits for the user: flash the taskbar / dock icon until the window is focused. */
 function drawAttention(): void {
   const win = mainState.mainWindow;
@@ -48,7 +51,13 @@ function drawAttention(): void {
   }
   try {
     win.flashFrame(true);
+    // One listener per window however often commands ask while it stays in the background.
+    if (flashingWindows.has(win)) {
+      return;
+    }
+    flashingWindows.add(win);
     win.once('focus', () => {
+      flashingWindows.delete(win);
       if (!win.isDestroyed()) {
         win.flashFrame(false);
       }

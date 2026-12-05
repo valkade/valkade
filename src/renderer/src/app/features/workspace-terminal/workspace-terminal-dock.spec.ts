@@ -44,7 +44,7 @@ vi.mock('@xterm/addon-fit', () => ({
   }),
 }));
 
-import { WorkspaceTerminalDockComponent } from './workspace-terminal-dock';
+import { CLAUDE_RECENT_MAX, WorkspaceTerminalDockComponent } from './workspace-terminal-dock';
 import { ElectronService } from '../../core/electron.service';
 import { ThemedConfirmDialogService } from '../../shared/themed-confirm-dialog/themed-confirm-dialog.service';
 import { Terminal } from '@xterm/xterm';
@@ -1337,9 +1337,75 @@ describe('WorkspaceTerminalDockComponent', () => {
       expect(mockThemedConfirm.open).toHaveBeenCalled();
       expect(mockElectronService.workspacePtyKill).toHaveBeenCalledWith('cpty-1');
       expect(component.claudeTabs()).toEqual([]);
+      // Main forgets it once it has exited, so a dock that mounts again does not bring the tab back.
+      expect(mockElectronService.claudeTtyForget).toHaveBeenCalledWith('cpty-1');
       // Later updates about it are ignored.
       await send(info({ state: 'killed', visible: true }));
       expect(component.claudeSessions()).toEqual([]);
+    });
+
+    it('moves the terminal into the new pane when a tab hidden after a clean exit is shown again', async () => {
+      const element = document.createElement('div');
+      (mockTerminal as { element?: HTMLElement }).element = element;
+      try {
+        // An open dock on the user's own shell: the command's tab mounts without being selected.
+        component.toggleExpanded();
+        await flushUi();
+        fixture.detectChanges();
+        await send(info({ visible: true }));
+        component.selectTab(component.ptyTabs()[0]!.id);
+        await flushUi();
+        expect(mockTerminal.write).toHaveBeenCalledWith(expect.stringContaining('$ npm init'));
+
+        // A clean exit nobody watched: the tab and its pane go away.
+        await send(info({ visible: true, state: 'exited', exitCode: 0 }));
+        expect(component.claudeTabs()).toEqual([]);
+        expect(document.getElementById(component.hostDomId('claude-tty-cpty-1'))).toBeNull();
+
+        component.showClaudeSession('cpty-1');
+        await flushUi();
+        fixture.detectChanges();
+        await flushUi();
+        const host = document.getElementById(component.hostDomId('claude-tty-cpty-1'));
+        expect(host).toBeTruthy();
+        expect(element.parentElement).toBe(host);
+      } finally {
+        delete (mockTerminal as { element?: HTMLElement }).element;
+      }
+    });
+
+    it('keeps only the newest finished hidden commands, dropping older ones with their output', async () => {
+      for (let i = 1; i <= CLAUDE_RECENT_MAX + 3; i += 1) {
+        const sessionId = `cpty-${i}`;
+        claudeTtyStateSubject.next({ session: info({ sessionId, toolUseId: `toolu_${i}`, createdAt: i }) });
+        workspacePtyDataSubject.next({ sessionId, data: `output ${i}\r\n` });
+        claudeTtyStateSubject.next({
+          session: info({ sessionId, toolUseId: `toolu_${i}`, createdAt: i, state: 'exited', exitCode: 0 }),
+        });
+      }
+      // A failure that has a tab and a command still running are not touched.
+      await send(info({ sessionId: 'cpty-failed', visible: true, state: 'exited', exitCode: 1 }));
+      await send(info({ sessionId: 'cpty-live' }));
+
+      const ids = component.claudeSessions().map((s) => s.sessionId);
+      expect(ids).not.toContain('cpty-1');
+      expect(ids).not.toContain('cpty-3');
+      expect(ids).toContain('cpty-4');
+      expect(ids).toContain(`cpty-${CLAUDE_RECENT_MAX + 3}`);
+      expect(ids).toContain('cpty-failed');
+      expect(ids).toContain('cpty-live');
+      expect(ids.length).toBe(CLAUDE_RECENT_MAX + 2);
+
+      // A dropped command can no longer be opened; a kept one still shows its output.
+      component.showClaudeSession('cpty-1');
+      await flushUi();
+      expect(component.expanded()).toBe(false);
+      component.showClaudeSession('cpty-4');
+      await flushUi();
+      fixture.detectChanges();
+      await flushUi();
+      expect(mockTerminal.write).toHaveBeenCalledWith(expect.stringContaining('output 4'));
+      expect(mockTerminal.write).not.toHaveBeenCalledWith(expect.stringContaining('output 1\r\n'));
     });
 
     it('closing a finished command forgets it without asking', async () => {

@@ -63,7 +63,11 @@ export class ClaudeTtyRevealService {
     this.byToolUseId.update((prev) => {
       const next = new Map(prev);
       for (const info of usable) {
-        next.set(info.toolUseId, info);
+        // Most commands finish out of sight and no row points at them again: do not keep those.
+        next.delete(info.toolUseId);
+        if (claudeTerminalWorthShowing(info)) {
+          next.set(info.toolUseId, info);
+        }
       }
       return next;
     });

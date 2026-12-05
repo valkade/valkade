@@ -18,6 +18,7 @@ import type { IPty } from 'node-pty';
 import {
   createInputWaitDetector,
   createPlainTextStream,
+  isTerminalAutoReply,
   predictInteractiveCommand,
   type ClaudeCliInteractiveTerminalMode,
   type ClaudeTtyRunMessage,
@@ -128,6 +129,8 @@ interface Session {
   backgroundId?: string;
   /** Ended from the dock's Stop button (not by closing the tab, not by Claude). */
   stoppedByUser?: boolean;
+  /** The dock closed its tab while it was running: drop it as soon as it has exited. */
+  forgetOnExit?: boolean;
 }
 
 function commandLabel(command: string): string {
@@ -334,7 +337,12 @@ export class ClaudeTtyManager {
       },
       {
         onData: (data) => this.onData(session, data),
-        onWrite: () => this.onUserInput(session),
+        onWrite: (data) => {
+          // The dock's terminal answers a program's queries (cursor position…) by itself: not the user.
+          if (!isTerminalAutoReply(data)) {
+            this.onUserInput(session);
+          }
+        },
         onExit: (exitCode, _signal, removed) => this.onExit(session, exitCode, removed),
       },
     );
@@ -423,10 +431,17 @@ export class ClaudeTtyManager {
     }
   }
 
-  /** The dock closed a finished session's tab: forget it. */
+  /**
+   * The dock closed a session's tab: forget it. A running one (its close also ends it) is forgotten when
+   * it exits, so a dock that mounts again does not bring back a tab the user closed.
+   */
   forget(sessionId: string): void {
     const session = this.sessions.get(sessionId);
-    if (!session || this.isLive(session)) {
+    if (!session) {
+      return;
+    }
+    if (this.isLive(session)) {
+      session.forgetOnExit = true;
       return;
     }
     this.dispose(session);
@@ -520,6 +535,10 @@ export class ClaudeTtyManager {
     this.update(session, { state: ended ? 'killed' : 'exited', exitCode: ended ? null : exitCode });
     // The replacement command reads the cwd file after the helper exits; nobody will when it is gone.
     void removeCallFiles(session.files, { keepCwdFile: Boolean(sink) });
+    if (session.forgetOnExit) {
+      this.dispose(session);
+      return;
+    }
     session.disposeTimer = this.deps.setTimeout(() => this.dispose(session), RECENT_TTL_MS);
   }
 

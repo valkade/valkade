@@ -430,7 +430,7 @@ export {
 export { claudePlanSteps, planTitleWithoutPrefix } from './claude-plan-steps';
 export { createPlainTextStream, plainTerminalLines, plainTerminalText } from './terminal-plain-text';
 export type { PlainTextStream } from './terminal-plain-text';
-export { createInputWaitDetector, predictInteractiveCommand } from './claude-tty-detect';
+export { createInputWaitDetector, isTerminalAutoReply, predictInteractiveCommand } from './claude-tty-detect';
 export type { InputWaitDetector, InputWaitReason } from './claude-tty-detect';
 export { CLAUDE_TTY_TAB_ID_PREFIX, claudeTtyTabId, isClaudeTtyTabId } from './claude-tty-ipc';
 export type {

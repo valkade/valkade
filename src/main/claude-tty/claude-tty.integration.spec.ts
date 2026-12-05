@@ -4,6 +4,8 @@
  * manager. Only the PTY is swapped for plain pipes (node-pty is built for Electron's ABI).
  */
 import { spawn } from 'node:child_process';
+import * as http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { mkdtempSync, mkdirSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
@@ -202,4 +204,39 @@ describe.skipIf(!powershell)('Claude terminals end to end (PowerShell)', () => {
     expect(res2.stdout).toContain('now in: ps dir');
     expect(res2.status).toBe(0);
   }, 90_000);
+});
+
+describe('valkade-tty helper', () => {
+  it('fails instead of reporting success when ValkAde drops the connection mid-command', async () => {
+    if (!helperAvailable) {
+      return;
+    }
+    // A broker that starts streaming and then goes away (ValkAde quit or crashed).
+    const server = http.createServer((req, res) => {
+      req.resume();
+      req.on('end', () => {
+        res.writeHead(200, { 'Content-Type': 'application/x-ndjson' });
+        res.write(`${JSON.stringify({ type: 'out', text: 'partial output\n' })}\n`);
+        setTimeout(() => res.socket?.end(), 100);
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/claude-tty`;
+      const child = spawn(process.execPath, [helperPath, 'a'.repeat(24), path.join(dir, 'no-such-meta.json')], {
+        env: { ...process.env, VALKADE_TTY_URL: url, VALKADE_TTY_TOKEN: 'token' },
+        windowsHide: true,
+      });
+      let stdout = '';
+      let stderr = '';
+      child.stdout.on('data', (d: Buffer) => (stdout += d.toString('utf8')));
+      child.stderr.on('data', (d: Buffer) => (stderr += d.toString('utf8')));
+      const status = await new Promise<number | null>((resolve) => child.on('close', resolve));
+      expect(stdout).toContain('partial output');
+      expect(stderr).toContain('stopped reporting');
+      expect(status).toBe(1);
+    } finally {
+      server.close();
+    }
+  }, 60_000);
 });

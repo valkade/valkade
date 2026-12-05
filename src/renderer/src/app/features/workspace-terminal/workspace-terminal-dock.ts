@@ -70,6 +70,9 @@ export interface ClaudeTerminalTab {
   title: string;
 }
 
+/** Finished Claude commands kept out of sight for the recent menu; older ones go, with their output. */
+export const CLAUDE_RECENT_MAX = 20;
+
 /** Live Claude terminal states (the process is still running). */
 function isLiveClaudeState(state: ClaudeTtySessionInfo['state']): boolean {
   return state === 'running' || state === 'waiting' || state === 'detached';
@@ -194,7 +197,7 @@ export class WorkspaceTerminalDockComponent implements OnDestroy {
   readonly claudeRecentSessions = computed(() =>
     this.claudeSessions()
       .filter((s) => !s.visible)
-      .slice(-20)
+      .slice(-CLAUDE_RECENT_MAX)
       .reverse(),
   );
 
@@ -1444,6 +1447,7 @@ export class WorkspaceTerminalDockComponent implements OnDestroy {
       this.appendCappedBacklog(this.ptyBacklogByTab, claudeTtyTabId(info.sessionId), this.claudeHeader(info) + replay);
       this.claudeSessions.update((list) => [...list, info]);
     }
+    this.pruneHiddenClaudeSessions();
     // A command that was already waiting for the user when the dock came back still needs them.
     const waiting = this.claudeTabs().find((t) => t.info.state === 'waiting');
     if (waiting) {
@@ -1491,6 +1495,7 @@ export class WorkspaceTerminalDockComponent implements OnDestroy {
     } else {
       this.claudeSessions.update((list) => list.map((s) => (s.sessionId === sessionId ? info : s)));
     }
+    this.pruneHiddenClaudeSessions();
 
     if (ev.reveal && info.visible) {
       this.revealClaudeTab(sessionId);
@@ -1507,6 +1512,26 @@ export class WorkspaceTerminalDockComponent implements OnDestroy {
     }
   }
 
+  /**
+   * Every command Claude runs is a session here, most of them never shown: keep the newest finished
+   * hidden ones for the recent menu and drop the rest with their buffered output.
+   */
+  private pruneHiddenClaudeSessions(): void {
+    const hiddenDone = this.claudeSessions().filter((s) => !s.visible && !isLiveClaudeState(s.state));
+    const excess = hiddenDone.length - CLAUDE_RECENT_MAX;
+    if (excess <= 0) {
+      return;
+    }
+    const drop = new Set(hiddenDone.slice(0, excess).map((s) => s.sessionId));
+    for (const sessionId of drop) {
+      this.disposeXterm(claudeTtyTabId(sessionId));
+      this.osc7RemainderBySession.delete(sessionId);
+      this.dockHiddenClaudeIds.delete(sessionId);
+      this.watchedClaudeIds.delete(sessionId);
+    }
+    this.claudeSessions.update((list) => list.filter((s) => !drop.has(s.sessionId)));
+  }
+
   private async closeClaudeTab(tabId: string): Promise<void> {
     const tab = this.claudeTabs().find((t) => t.id === tabId);
     if (!tab) {
@@ -1519,9 +1544,9 @@ export class WorkspaceTerminalDockComponent implements OnDestroy {
       }
       // Ends the command; Claude is told the user closed its terminal.
       await this.electron.workspacePtyKill(tab.sessionId);
-    } else {
-      void this.electron.claudeTtyForget(tab.sessionId);
     }
+    // Main drops it too (a running one once it has exited), so a dock that mounts again does not bring it back.
+    void this.electron.claudeTtyForget(tab.sessionId);
     this.closedClaudeSessionIds.add(tab.sessionId);
     const wasActive = this.activeTabId() === tabId;
     this.disposeXterm(tabId);
@@ -1549,11 +1574,18 @@ export class WorkspaceTerminalDockComponent implements OnDestroy {
       return;
     }
     for (const tab of this.claudeTabs()) {
-      if (this.xterms.has(tab.id)) {
-        continue;
-      }
       const host = document.getElementById(this.hostDomId(tab.id));
       if (!host) {
+        continue;
+      }
+      const mounted = this.xterms.get(tab.id);
+      if (mounted) {
+        // A tab hidden after a clean exit loses its pane; shown again (the recent menu, "Open terminal")
+        // it gets a new one, so move the terminal there or the pane stays empty.
+        const el = mounted.terminal.element;
+        if (el && el.parentElement !== host) {
+          host.appendChild(el);
+        }
         continue;
       }
       const terminal = new Terminal({

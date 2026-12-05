@@ -4,6 +4,7 @@ import {
   PROMPT_QUIET_MS,
   createInputWaitDetector,
   isPromptLine,
+  isTerminalAutoReply,
   predictInteractiveCommand,
 } from './claude-tty-detect';
 
@@ -28,6 +29,11 @@ describe('predictInteractiveCommand', () => {
     'FOO=1 npm init',
     '$name = Read-Host "Name"',
     'read -p "Continue? " ok',
+    'vercel login',
+    'wrangler login',
+    'aws sso login --profile dev',
+    'aws configure',
+    'aws configure --profile dev',
   ])('%s → interactive', (command) => {
     expect(predictInteractiveCommand(command)).toBe(true);
   });
@@ -51,6 +57,14 @@ describe('predictInteractiveCommand', () => {
     'sudo -n true',
     'Get-ChildItem',
     'echo "please read the docs"',
+    'vercel deploy --prod',
+    'wrangler deploy',
+    'supabase db push',
+    'fly status',
+    'firebase deploy --only hosting',
+    'heroku logs --tail',
+    'aws configure get region',
+    'aws configure list',
   ])('%s → not interactive', (command) => {
     expect(predictInteractiveCommand(command)).toBe(false);
   });
@@ -132,5 +146,32 @@ describe('createInputWaitDetector', () => {
 
   it('stays quiet before any output', () => {
     expect(createInputWaitDetector().poll(50_000)).toBeNull();
+  });
+});
+
+describe('isTerminalAutoReply', () => {
+  it.each([
+    ['cursor position report', '\x1b[12;40R'],
+    ['device attributes', '\x1b[?1;2c'],
+    ['secondary device attributes', '\x1b[>0;276;0c'],
+    ['mode report', '\x1b[?2004;1$y'],
+    ['status report', '\x1b[0n'],
+    ['focus in and out', '\x1b[I\x1b[O'],
+    ['colour report', '\x1b]11;rgb:1e1e/1e1e/1e1e\x1b\\'],
+    ['several replies at once', '\x1b[?1;2c\x1b[1;1R'],
+  ])('%s → automatic', (_name, data) => {
+    expect(isTerminalAutoReply(data)).toBe(true);
+  });
+
+  it.each([
+    ['text', 'y\r'],
+    ['enter', '\r'],
+    ['an arrow key', '\x1b[A'],
+    ['ctrl+c', '\x03'],
+    ['a paste', '\x1b[200~hello\x1b[201~'],
+    ['a reply followed by typing', '\x1b[1;1Ry'],
+    ['nothing', ''],
+  ])('%s → the user', (_name, data) => {
+    expect(isTerminalAutoReply(data)).toBe(false);
   });
 });
