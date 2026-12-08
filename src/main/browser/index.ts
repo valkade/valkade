@@ -62,13 +62,13 @@ function liveMainWindow() {
   return win && !win.isDestroyed() ? win : null;
 }
 
-/** The display ValkAde is on, and its window's position: what a browser window there would report. */
+/** The display ValkAde is on: the screen a browser window there would report. */
 function tabScreenMetrics(): ScreenMetrics | null {
   try {
     const win = liveMainWindow();
     const bounds = win?.getBounds();
     const display = bounds ? screen.getDisplayMatching(bounds) : screen.getPrimaryDisplay();
-    return screenMetricsForDisplay(display, bounds);
+    return screenMetricsForDisplay(display);
   } catch {
     return null;
   }

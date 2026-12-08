@@ -44,13 +44,24 @@ describe('translateInput', () => {
     expect(translateInput(key('z', ['meta', 'shift']), 'darwin')).toEqual([{ kind: 'edit', command: 'redo' }]);
   });
 
+  it('gives every mouse and wheel event a screen position (Chromium reports 0,0 without one)', () => {
+    for (const input of [
+      { kind: 'mouse', type: 'down', x: 120.4, y: 80.6, button: 'left', buttons: ['left'], clickCount: 1, modifiers: [] },
+      { kind: 'mouse', type: 'move', x: 120.4, y: 80.6, button: 'left', buttons: [], clickCount: 0, modifiers: [] },
+      { kind: 'wheel', x: 120.4, y: 80.6, deltaX: 0, deltaY: 120, modifiers: [] },
+    ] as const) {
+      const [step] = translateInput(input, 'win32');
+      expect(step).toMatchObject({ kind: 'event', event: { x: 120, y: 81, globalX: 120, globalY: 81 } });
+    }
+  });
+
   it('flips wheel deltas into Chromium convention, keeps held buttons on drags, and omits button on hover', () => {
     const [wheel] = translateInput({ kind: 'wheel', x: 5, y: 6, deltaX: 0, deltaY: 120, modifiers: [] }, 'win32');
     expect(wheel).toMatchObject({ event: { type: 'mouseWheel', deltaY: -120, wheelTicksY: -1, canScroll: true } });
     const [move] = translateInput({ kind: 'mouse', type: 'move', x: 1.4, y: 2.6, button: 'left', buttons: ['left'], clickCount: 0, modifiers: ['shift'] }, 'win32');
-    expect(move).toEqual({ kind: 'event', event: { type: 'mouseMove', x: 1, y: 3, clickCount: 0, modifiers: ['shift', 'leftbuttondown'] } });
+    expect(move).toEqual({ kind: 'event', event: { type: 'mouseMove', x: 1, y: 3, globalX: 1, globalY: 3, clickCount: 0, modifiers: ['shift', 'leftbuttondown'] } });
     const [down] = translateInput({ kind: 'mouse', type: 'down', x: 4, y: 5, button: 'right', buttons: ['right'], clickCount: 1, modifiers: [] }, 'win32');
-    expect(down).toEqual({ kind: 'event', event: { type: 'mouseDown', x: 4, y: 5, button: 'right', clickCount: 1, modifiers: ['rightbuttondown'] } });
+    expect(down).toEqual({ kind: 'event', event: { type: 'mouseDown', x: 4, y: 5, globalX: 4, globalY: 5, button: 'right', clickCount: 1, modifiers: ['rightbuttondown'] } });
   });
 
   it('inserts committed text as-is', () => {
@@ -120,6 +131,91 @@ function fakeTarget(): InputTarget & { events: unknown[] } {
 describe('InputRouter', () => {
   const down: BrowserInputEvent = { kind: 'mouse', type: 'down', x: 1, y: 1, button: 'left', buttons: ['left'], clickCount: 1, modifiers: [] };
   const move: BrowserInputEvent = { kind: 'mouse', type: 'move', x: 1, y: 1, button: 'left', buttons: [], clickCount: 0, modifiers: [] };
+
+  it('sends nothing to the page for events a cross-site iframe took', async () => {
+    const arbiter = new ControlArbiter();
+    const router = new InputRouter({ arbiter, platform: 'win32', recorder: () => null, includeTypedText: () => false });
+    const target = { ...fakeTarget(), dispatchToFrame: vi.fn(async (e: BrowserInputEvent) => e.kind === 'mouse' && e.type === 'down') };
+    await router.dispatchUser('t1', target, down);
+    await router.dispatchUser('t1', target, move);
+    expect(target.dispatchToFrame).toHaveBeenCalledTimes(2);
+    expect(target.events).toEqual([expect.objectContaining({ type: 'mouseMove' })]);
+  });
+
+  it('falls back to the page when iframe delivery fails', async () => {
+    const arbiter = new ControlArbiter();
+    const router = new InputRouter({ arbiter, platform: 'win32', recorder: () => null, includeTypedText: () => false });
+    const target = { ...fakeTarget(), dispatchToFrame: vi.fn(async () => { throw new Error('frame gone'); }) };
+    await router.dispatchUser('t1', target, down);
+    expect(target.events).toEqual([expect.objectContaining({ type: 'mouseDown' })]);
+  });
+
+  it('keeps arrival order when iframe routing is slow and callers do not await', async () => {
+    const arbiter = new ControlArbiter();
+    const router = new InputRouter({ arbiter, platform: 'win32', recorder: () => null, includeTypedText: () => false });
+    const order: string[] = [];
+    const base = fakeTarget();
+    const target: InputTarget = {
+      ...base,
+      sendInputEvent: (e) => { order.push(`page:${e.type}`); },
+      // The first event takes longest to route; it must still be delivered first.
+      dispatchToFrame: async (e) => {
+        await new Promise((resolve) => setTimeout(resolve, e.kind === 'mouse' && e.type === 'down' ? 20 : 0));
+        return false;
+      },
+    };
+    const up: BrowserInputEvent = { ...down, type: 'up', buttons: [] };
+    void router.dispatchUser('t1', target, down);
+    void router.dispatchUser('t1', target, move);
+    await router.dispatchUser('t1', target, up);
+    expect(order).toEqual(['page:mouseDown', 'page:mouseMove', 'page:mouseUp']);
+  });
+
+  it('delivers only the newest of the pointer moves that pile up behind slow iframe routing', async () => {
+    const arbiter = new ControlArbiter();
+    const router = new InputRouter({ arbiter, platform: 'win32', recorder: () => null, includeTypedText: () => false });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const target = { ...fakeTarget(), dispatchToFrame: async () => { await gate; return false; } };
+    const drag = (x: number): BrowserInputEvent => ({ ...move, x, y: x, buttons: ['left'] });
+    void router.dispatchUser('t1', target, down);
+    void router.dispatchUser('t1', target, drag(5));
+    void router.dispatchUser('t1', target, drag(7));
+    const newest = router.dispatchUser('t1', target, drag(9));
+    // A move with other buttons is a different gesture, and the release must never be skipped.
+    void router.dispatchUser('t1', target, { ...move, x: 11, y: 11 });
+    const up = router.dispatchUser('t1', target, { ...down, type: 'up', buttons: [] });
+    release();
+    await Promise.all([newest, up]);
+    expect(target.events.map((e) => [(e as { type: string }).type, (e as { x: number }).x])).toEqual([
+      ['mouseDown', 1], ['mouseMove', 9], ['mouseMove', 11], ['mouseUp', 1],
+    ]);
+  });
+
+  it('drops an agent event whose lease ended while it waited its turn or was being routed', async () => {
+    const arbiter = new ControlArbiter();
+    const router = new InputRouter({ arbiter, platform: 'win32', recorder: () => null, includeTypedText: () => false });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const dispatchToFrame = vi.fn(async () => { await gate; return false; });
+    const target = { ...fakeTarget(), dispatchToFrame };
+    const first = router.dispatchUser('t1', target, move);
+    const lease = arbiter.acquire('t1', { id: 's1', label: 'Agent' });
+    const queued = expect(router.dispatchAgent('t1', target, lease, down)).rejects.toMatchObject({ code: 'USER_TOOK_OVER' });
+    arbiter.takeOver('t1', 'user-button');
+    release();
+    await first;
+    await queued;
+    // Never routed, never sent: only the user's own move reached the page.
+    expect(dispatchToFrame).toHaveBeenCalledTimes(1);
+    expect(target.events).toEqual([expect.objectContaining({ type: 'mouseMove' })]);
+
+    arbiter.releaseToAgent('t1');
+    const again = arbiter.acquire('t1', { id: 's1', label: 'Agent' });
+    dispatchToFrame.mockImplementationOnce(async () => { arbiter.takeOver('t1', 'user-button'); return false; });
+    await expect(router.dispatchAgent('t1', target, again, down)).rejects.toMatchObject({ code: 'USER_TOOK_OVER' });
+    expect(target.events).toHaveLength(1);
+  });
 
   it('passes user input through when nobody else drives', async () => {
     const arbiter = new ControlArbiter();

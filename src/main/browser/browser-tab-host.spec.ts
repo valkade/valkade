@@ -148,7 +148,7 @@ function createHost() {
     ephemeral: false,
     createdBy: 'user',
     viewport: { width: 800, height: 600, scaleFactor: 1 },
-    screenMetrics: () => ({ screenWidth: 2560, screenHeight: 1440, positionX: 100, positionY: 50 }),
+    screenMetrics: () => ({ screenWidth: 2560, screenHeight: 1440 }),
     refs: new RefTable(),
     useSharedTexture: false,
     frameRate: () => 30,
