@@ -2,6 +2,11 @@
  * In-process CDP for one tab via `webContents.debugger` (never `--remote-debugging-port`, which
  * would expose every app window). `Runtime` is deliberately never enabled; scripts that need the
  * page run in isolated worlds so pages cannot observe or tamper with them.
+ *
+ * Cross-site iframes run in their own renderer, and an offscreen tab never routes input to them, so
+ * the session also auto-attaches to every out-of-process iframe (flattened sessions) for
+ * `FrameInputRouter` to deliver input straight to the frame. Only the page's own session reaches
+ * `on()` listeners.
  */
 import { BrowserAgentError } from '../browser-errors';
 
@@ -10,68 +15,70 @@ export interface DebuggerLike {
   attach(protocolVersion?: string): void;
   detach(): void;
   isAttached(): boolean;
-  sendCommand(method: string, params?: unknown): Promise<unknown>;
-  on(event: 'message', listener: (event: unknown, method: string, params: unknown) => void): unknown;
+  sendCommand(method: string, params?: unknown, sessionId?: string): Promise<unknown>;
+  on(event: 'message', listener: (event: unknown, method: string, params: unknown, sessionId?: string) => void): unknown;
   on(event: 'detach', listener: (event: unknown, reason: string) => void): unknown;
 }
 
 export const CDP_DEFAULT_TIMEOUT_MS = 10_000;
 
-/** The monitor and window position a page should see (DIPs), instead of the offscreen view's own size at 0,0. */
+/** Auto-attach to out-of-process iframes only (never workers), without pausing them. */
+const FRAME_AUTO_ATTACH = {
+  autoAttach: true,
+  waitForDebuggerOnStart: false,
+  flatten: true,
+  filter: [{ type: 'iframe', exclude: false }, { exclude: true }],
+};
+
+interface AttachedToTarget {
+  sessionId: string;
+  targetInfo: { targetId: string; type: string };
+  waitingForDebugger?: boolean;
+}
+
+/** The monitor a page should see (DIPs), instead of the offscreen view's own size. */
 export interface ScreenMetrics {
   screenWidth: number;
   screenHeight: number;
-  positionX: number;
-  positionY: number;
 }
 
 const MAX_CDP_SCREEN_DIMENSION = 10_000_000;
 
-/**
- * Compute display-relative screen metrics for CDP (`Emulation.setDeviceMetricsOverride` requires
- * `0 <= positionX <= screenWidth` and `0 <= positionY <= screenHeight`, whereas Windows maximized
- * frames report `-8,-8` and secondary monitors report global virtual-desktop coordinates).
- */
-export function screenMetricsForDisplay(
-  display: { size: { width: number; height: number }; bounds: { x: number; y: number }; workArea: { x: number; y: number } },
-  windowBounds?: { x: number; y: number } | null,
-): ScreenMetrics | null {
+/** Screen size of the display ValkAde is on, or null when it reports none. */
+export function screenMetricsForDisplay(display: { size: { width: number; height: number } }): ScreenMetrics | null {
   const screenWidth = Math.round(display.size.width);
   const screenHeight = Math.round(display.size.height);
   if (!Number.isFinite(screenWidth) || !Number.isFinite(screenHeight) || screenWidth <= 0 || screenHeight <= 0) {
     return null;
   }
-  const rawX = (windowBounds?.x ?? display.workArea.x) - display.bounds.x;
-  const rawY = (windowBounds?.y ?? display.workArea.y) - display.bounds.y;
   return {
     screenWidth: Math.min(MAX_CDP_SCREEN_DIMENSION, screenWidth),
     screenHeight: Math.min(MAX_CDP_SCREEN_DIMENSION, screenHeight),
-    positionX: Number.isFinite(rawX) ? Math.max(0, Math.min(screenWidth, Math.round(rawX))) : 0,
-    positionY: Number.isFinite(rawY) ? Math.max(0, Math.min(screenHeight, Math.round(rawY))) : 0,
   };
 }
 
 /**
- * Only the screen and window position are overridden: width/height 0 and `dontSetVisibleSize` leave
- * the viewport and scale to the real view, so rendering is unchanged. Chromium rejects negative
- * positions or positions outside `[0, screenWidth/screenHeight]` (e.g. maximized Windows frames at
- * `-8,-8` or multi-monitor coordinates), so clamp into valid CDP ranges here too.
+ * Only the screen size is overridden: width/height 0 and `dontSetVisibleSize` leave the viewport
+ * and scale to the real view, so rendering is unchanged.
+ *
+ * The window stays at 0,0. Chromium refuses this override on cross-origin iframe targets ("top-level
+ * targets" only), and those iframes always see the window at 0,0, so any other position would make
+ * the frames disagree, and so would mouse events, whose screen coordinates are page coordinates
+ * (`input-translate.ts`). Challenge widgets (Cloudflare Turnstile) run in exactly such an iframe.
  */
 function screenOverride(metrics: ScreenMetrics) {
-  const clamp = (value: number, max: number) =>
-    Number.isFinite(value) ? Math.max(0, Math.min(max, Math.round(value))) : 0;
-  const screenWidth = clamp(metrics.screenWidth, MAX_CDP_SCREEN_DIMENSION);
-  const screenHeight = clamp(metrics.screenHeight, MAX_CDP_SCREEN_DIMENSION);
+  const clamp = (value: number) =>
+    Number.isFinite(value) ? Math.max(0, Math.min(MAX_CDP_SCREEN_DIMENSION, Math.round(value))) : 0;
   return {
     width: 0,
     height: 0,
     deviceScaleFactor: 0,
     mobile: false,
     dontSetVisibleSize: true,
-    screenWidth,
-    screenHeight,
-    positionX: clamp(metrics.positionX, screenWidth),
-    positionY: clamp(metrics.positionY, screenHeight),
+    screenWidth: clamp(metrics.screenWidth),
+    screenHeight: clamp(metrics.screenHeight),
+    positionX: 0,
+    positionY: 0,
   };
 }
 
@@ -82,6 +89,10 @@ export class CdpSession {
   private focusEmulated = false;
   private screen: ScreenMetrics | null = null;
   private disposed = false;
+  /** Out-of-process iframes: frame id (their target id) → flattened session id. */
+  private readonly frameSessions = new Map<string, string>();
+  /** And back: session id → its frame, and the session it was attached through (undefined = the page's). */
+  private readonly sessionFrames = new Map<string, { frameId: string; parent: string | undefined }>();
 
   constructor(private readonly dbg: DebuggerLike) {}
 
@@ -94,17 +105,28 @@ export class CdpSession {
     }
     if (!this.wired) {
       this.wired = true;
-      this.dbg.on('message', (_event, method, params) => {
+      this.dbg.on('message', (_event, method, params, sessionId) => {
+        if (method === 'Target.attachedToTarget') this.onFrameAttached(params as AttachedToTarget, sessionId || undefined);
+        else if (method === 'Target.detachedFromTarget') this.onFrameDetached((params as { sessionId?: string }).sessionId);
+        // Iframe sessions only carry Target events; page listeners never see a frame's events.
+        if (sessionId) return;
         for (const listener of this.listeners.get(method) ?? []) listener(params);
       });
       this.dbg.on('detach', () => {
         this.ready = null;
+        this.frameSessions.clear();
+        this.sessionFrames.clear();
       });
     }
     if (!this.ready) {
       this.ready = (async () => {
         await this.dbg.sendCommand('Page.enable');
         await this.dbg.sendCommand('Page.setLifecycleEventsEnabled', { enabled: true });
+        try {
+          await this.dbg.sendCommand('Target.setAutoAttach', FRAME_AUTO_ATTACH);
+        } catch {
+          // Input into cross-site iframes is lost, but the page still works.
+        }
         if (this.focusEmulated) {
           await this.dbg.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
         }
@@ -149,11 +171,16 @@ export class CdpSession {
   }
 
   async send<T = unknown>(method: string, params?: unknown, timeoutMs = CDP_DEFAULT_TIMEOUT_MS): Promise<T> {
+    return this.sendTo<T>(undefined, method, params, timeoutMs);
+  }
+
+  /** `send` to an iframe's session (`frameSession`), or to the page's when `sessionId` is undefined. */
+  async sendTo<T = unknown>(sessionId: string | undefined, method: string, params?: unknown, timeoutMs = CDP_DEFAULT_TIMEOUT_MS): Promise<T> {
     await this.attach();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return (await Promise.race([
-        this.dbg.sendCommand(method, params),
+        sessionId ? this.dbg.sendCommand(method, params, sessionId) : this.dbg.sendCommand(method, params),
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => reject(new BrowserAgentError('TIMEOUT', `${method} timed out.`)), timeoutMs);
         }),
@@ -163,6 +190,45 @@ export class CdpSession {
       throw new BrowserAgentError('CDP_ERROR', `${method} failed: ${error instanceof Error ? error.message : String(error)}`);
     } finally {
       if (timer) clearTimeout(timer);
+    }
+  }
+
+  /** Whether any out-of-process iframe is attached (pages without one skip frame hit-testing). */
+  hasFrameSessions(): boolean {
+    return this.frameSessions.size > 0;
+  }
+
+  /** Session of the out-of-process iframe whose frame id (a frame owner's `frameId`) is `frameId`. */
+  frameSession(frameId: string): string | undefined {
+    return this.frameSessions.get(frameId);
+  }
+
+  isFrameSessionLive(sessionId: string): boolean {
+    return this.sessionFrames.has(sessionId);
+  }
+
+  private onFrameAttached(info: AttachedToTarget, parent: string | undefined): void {
+    const { sessionId, targetInfo } = info;
+    if (targetInfo?.type === 'iframe') {
+      this.frameSessions.set(targetInfo.targetId, sessionId);
+      this.sessionFrames.set(sessionId, { frameId: targetInfo.targetId, parent });
+      // Flattened auto-attach is per session: an iframe's own cross-site iframes need it too.
+      void this.dbg.sendCommand('Target.setAutoAttach', FRAME_AUTO_ATTACH, sessionId).catch(() => undefined);
+    }
+    // Nothing is attached paused, but never leave a target waiting on a debugger that won't resume it.
+    if (info.waitingForDebugger) {
+      void this.dbg.sendCommand('Runtime.runIfWaitingForDebugger', undefined, sessionId).catch(() => undefined);
+    }
+  }
+
+  private onFrameDetached(sessionId: string | undefined): void {
+    const frame = sessionId ? this.sessionFrames.get(sessionId) : undefined;
+    if (!sessionId || !frame) return;
+    this.sessionFrames.delete(sessionId);
+    if (this.frameSessions.get(frame.frameId) === sessionId) this.frameSessions.delete(frame.frameId);
+    // A frame takes its own iframes with it; their sessions end with this one, reported or not.
+    for (const [child, info] of [...this.sessionFrames]) {
+      if (info.parent === sessionId) this.onFrameDetached(child);
     }
   }
 
@@ -179,6 +245,8 @@ export class CdpSession {
   dispose(): void {
     this.disposed = true;
     this.listeners.clear();
+    this.frameSessions.clear();
+    this.sessionFrames.clear();
     try {
       if (this.dbg.isAttached()) this.dbg.detach();
     } catch {

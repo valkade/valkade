@@ -1,6 +1,11 @@
 /**
  * Renderer input (DOM vocabulary) → Electron `sendInputEvent` events. Pure, so the mapping is
  * tested without Chromium. Coordinates are CSS px of the page viewport (OSR input is DIP).
+ *
+ * Mouse events also carry their screen position (`globalX`/`globalY`); without it Chromium reports
+ * `screenX`/`screenY` as 0,0 for every event, which no real mouse produces and bot checks
+ * (Cloudflare Turnstile) reject. Tab windows sit at 0,0 in every frame (see `screenOverride` in
+ * `cdp-session.ts`), so the screen position equals the page position.
  */
 import type { InputEvent, KeyboardInputEvent, MouseInputEvent, MouseWheelInputEvent } from 'electron';
 import type { BrowserInputEvent, BrowserModifier, BrowserMouseButton } from '../../../shared/browser/browser-input';
@@ -144,6 +149,8 @@ export function translateInput(input: BrowserInputEvent, platform: NodeJS.Platfo
         type,
         x: Math.round(input.x),
         y: Math.round(input.y),
+        globalX: Math.round(input.x),
+        globalY: Math.round(input.y),
         ...(input.type === 'down' || input.type === 'up' ? { button: input.button } : {}),
         clickCount: Math.max(0, Math.min(3, input.clickCount)),
         modifiers: modifiers(input.modifiers, held),
@@ -156,6 +163,8 @@ export function translateInput(input: BrowserInputEvent, platform: NodeJS.Platfo
         type: 'mouseWheel',
         x: Math.round(input.x),
         y: Math.round(input.y),
+        globalX: Math.round(input.x),
+        globalY: Math.round(input.y),
         deltaX: -input.deltaX || 0,
         deltaY: -input.deltaY || 0,
         wheelTicksX: -input.deltaX / 120 || 0,

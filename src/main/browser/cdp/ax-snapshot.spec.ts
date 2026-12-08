@@ -271,12 +271,12 @@ describe('CdpController actions & cleanup', () => {
     const moves = sentEvents.slice(0, -4);
     expect(moves.length).toBeGreaterThanOrEqual(DEFAULT_AGENT_POINTER_MOTION.minSteps);
     expect(moves.every((e) => (e as { type: string }).type === 'mouseMove')).toBe(true);
-    expect(moves[moves.length - 1]).toEqual({ type: 'mouseMove', x: 30, y: 20, clickCount: 0, modifiers: [] });
+    expect(moves[moves.length - 1]).toEqual({ type: 'mouseMove', x: 30, y: 20, globalX: 30, globalY: 20, clickCount: 0, modifiers: [] });
     expect(sentEvents.slice(-4)).toEqual([
-      { type: 'mouseDown', x: 30, y: 20, button: 'left', clickCount: 1, modifiers: ['leftbuttondown'] },
-      { type: 'mouseUp', x: 30, y: 20, button: 'left', clickCount: 1, modifiers: [] },
-      { type: 'mouseDown', x: 30, y: 20, button: 'left', clickCount: 2, modifiers: ['leftbuttondown'] },
-      { type: 'mouseUp', x: 30, y: 20, button: 'left', clickCount: 2, modifiers: [] },
+      { type: 'mouseDown', x: 30, y: 20, globalX: 30, globalY: 20, button: 'left', clickCount: 1, modifiers: ['leftbuttondown'] },
+      { type: 'mouseUp', x: 30, y: 20, globalX: 30, globalY: 20, button: 'left', clickCount: 1, modifiers: [] },
+      { type: 'mouseDown', x: 30, y: 20, globalX: 30, globalY: 20, button: 'left', clickCount: 2, modifiers: ['leftbuttondown'] },
+      { type: 'mouseUp', x: 30, y: 20, globalX: 30, globalY: 20, button: 'left', clickCount: 2, modifiers: [] },
     ]);
     // Last 4 sleeps are: preClickPause, clickHold #1, interClickPause, clickHold #2.
     const [preClick, hold1, interClick, hold2] = sleeps.slice(-4);
@@ -293,15 +293,15 @@ describe('CdpController actions & cleanup', () => {
     sentEvents.length = 0;
     await controller.click(lease, ref, { button: 'right' });
     expect(sentEvents).toEqual([
-      { type: 'mouseMove', x: 30, y: 20, clickCount: 0, modifiers: [] },
-      { type: 'mouseDown', x: 30, y: 20, button: 'right', clickCount: 1, modifiers: ['rightbuttondown'] },
-      { type: 'mouseUp', x: 30, y: 20, button: 'right', clickCount: 1, modifiers: [] },
+      { type: 'mouseMove', x: 30, y: 20, globalX: 30, globalY: 20, clickCount: 0, modifiers: [] },
+      { type: 'mouseDown', x: 30, y: 20, globalX: 30, globalY: 20, button: 'right', clickCount: 1, modifiers: ['rightbuttondown'] },
+      { type: 'mouseUp', x: 30, y: 20, globalX: 30, globalY: 20, button: 'right', clickCount: 1, modifiers: [] },
     ]);
 
     sentEvents.length = 0;
     sleeps.length = 0;
     await controller.hover(lease, ref);
-    expect(sentEvents).toEqual([{ type: 'mouseMove', x: 30, y: 20, clickCount: 0, modifiers: [] }]);
+    expect(sentEvents).toEqual([{ type: 'mouseMove', x: 30, y: 20, globalX: 30, globalY: 20, clickCount: 0, modifiers: [] }]);
     expect(sleeps).toHaveLength(1);
     expect(sleeps[0]).toBeGreaterThanOrEqual(DEFAULT_AGENT_POINTER_MOTION.hoverSettleMs[0]);
     expect(sleeps[0]).toBeLessThanOrEqual(DEFAULT_AGENT_POINTER_MOTION.hoverSettleMs[1]);
@@ -310,7 +310,7 @@ describe('CdpController actions & cleanup', () => {
     sentEvents.length = 0;
     await controller.scroll(lease, { direction: 'down', amount: 300 });
     expect(sentEvents.length).toBeGreaterThan(2);
-    expect(sentEvents[sentEvents.length - 2]).toEqual({ type: 'mouseMove', x: 400, y: 300, clickCount: 0, modifiers: [] });
+    expect(sentEvents[sentEvents.length - 2]).toEqual({ type: 'mouseMove', x: 400, y: 300, globalX: 400, globalY: 300, clickCount: 0, modifiers: [] });
     expect(sentEvents[sentEvents.length - 1]).toEqual(
       expect.objectContaining({ type: 'mouseWheel', x: 400, y: 300, deltaX: 0, deltaY: -300, canScroll: true }),
     );

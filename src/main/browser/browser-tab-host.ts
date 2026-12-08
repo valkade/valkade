@@ -25,10 +25,27 @@ import type { FrameTransport } from './frame/frame-transport';
 import { PaintScheduler } from './frame/paint-scheduler';
 import { SharedTextureFrameTransport } from './frame/shared-texture-transport';
 import type { ControlArbiter } from './input/control-arbiter';
+import { FrameInputRouter } from './input/frame-input';
 import type { InputRouter, InputTarget } from './input/input-router';
 import { checkNavigation, checkNavigationSync } from './navigation-policy';
 import type { BrowserRecorder } from './recording/recorder';
 import { readSiteName } from './site-name';
+
+/** The tab's webContents as an input target that also reaches cross-site iframes (`frame-input.ts`). */
+function tabInputTarget(wc: WebContents, frames: FrameInputRouter): InputTarget {
+  return {
+    isDestroyed: () => wc.isDestroyed(),
+    sendInputEvent: (event) => wc.sendInputEvent(event),
+    copy: () => wc.copy(),
+    cut: () => wc.cut(),
+    paste: () => wc.paste(),
+    selectAll: () => wc.selectAll(),
+    undo: () => wc.undo(),
+    redo: () => wc.redo(),
+    insertText: (text) => wc.insertText(text),
+    dispatchToFrame: (event) => frames.dispatch(event),
+  };
+}
 
 /** Origin of a URL, or '' when it has none (about:blank, invalid). */
 function originOf(url: string): string {
@@ -102,7 +119,7 @@ export interface BrowserTabHostDeps {
   initialSiteName?: string;
   initialFaviconDataUrl?: string | null;
   viewport: BrowserViewport;
-  /** The monitor and window position pages should see; null leaves Chromium's offscreen defaults. */
+  /** The monitor pages should see; null leaves Chromium's offscreen defaults. */
   screenMetrics?(): ScreenMetrics | null;
   /** The tab's ref table; it outlives this host so refs keep numbering across deload/rebuild. */
   refs: RefTable;
@@ -189,7 +206,6 @@ export class BrowserTabHost implements CdpControllerHost {
       useSharedTexture: deps.useSharedTexture,
     });
     this.wc = this.window.webContents;
-    this.input = this.wc;
     this.paint = new PaintScheduler(this.wc, deps.frameRate);
     this.paint.setDemand('view', 0);
     const requestRepaint = () => this.paint.forceRepaint(this.useSharedTexture);
@@ -202,6 +218,7 @@ export class BrowserTabHost implements CdpControllerHost {
         })
       : new CpuBitmapFrameTransport(() => this.viewport.scaleFactor, requestRepaint);
     this.cdp = new CdpSession(this.wc.debugger);
+    this.input = tabInputTarget(this.wc, new FrameInputRouter(this.cdp, deps.platform));
     this.screenMetrics = deps.screenMetrics?.() ?? null;
     this.controller = new CdpController(this, deps.router);
     this.state = {

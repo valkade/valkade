@@ -55,7 +55,7 @@ export interface BrowserTabManagerDeps {
   gpuSupported?: (settingEnabled: boolean) => boolean;
   /** Mirror the tab UA into Electron's app-wide fallback so workers report it too (production only). */
   applyAppUserAgent?: (ua: string) => void;
-  /** The monitor and window position tabs report to pages (production: the app window's display). */
+  /** The monitor tabs report to pages (production: the app window's display). */
   screenMetrics?: () => ScreenMetrics | null;
   /** Open a page popup as a real window (production: `createBrowserPopupWindow`); absent, popups are tabs. */
   createPopupWindow?: (options: BrowserWindowConstructorOptions, hooks: { onWindowOpen(url: string): void }) => BrowserWindow;
