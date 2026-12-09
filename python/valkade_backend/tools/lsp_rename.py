@@ -396,24 +396,16 @@ def _rename_with_server(rel: str, server: str, line: int, old_name: str, new_nam
 @tool(
     LSP_RENAME_SYMBOL_NAME,
     description=describe(
-        'Rename a symbol everywhere it is used, through the language server; every changed file is written to '
-        'disk immediately',
-        when='renaming a function, method, class, type, variable or field, in one file or across files',
-        not_='renaming files; text that is not code (comments, strings, docs: use the edit tools)',
-        shape=(
-            f'`line` is 1-based and must contain `symbol` as a whole word (its first match on that line outside '
-            'quotes is used); '
-            f'`symbol` and `new_name` are bare identifiers (`count`, not `self.count`); {_LSP_EXTENSIONS}; '
-            'all files change or none do'
-        ),
-        verify=VERIFY_LSP,
+        'Rename a code symbol across all references via LSP (atomic, immediate)',
+        not_='renaming files, comments, or strings',
+        shape=f'`symbol` and `new_name` are bare identifiers (`count`, not `self.count`); {_LSP_EXTENSIONS}',
     ),
 )
 def lsp_rename_symbol(
     relative_path: Annotated[str, RELATIVE_PATH],
-    line: Annotated[int, '1-based line that contains the symbol'],
-    symbol: Annotated[str, 'current name, exactly as written on that line'],
-    new_name: Annotated[str, 'new name'],
+    line: Annotated[int, '1-based line containing `symbol`'],
+    symbol: Annotated[str, 'current bare identifier'],
+    new_name: Annotated[str, 'new bare identifier'],
 ) -> str:
     blocked = mutation_tools_blocked_reason()
     if blocked:

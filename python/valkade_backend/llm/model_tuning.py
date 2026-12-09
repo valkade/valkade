@@ -206,31 +206,30 @@ def tool_calling_and_edit_semantics_suffix(
     """
     _ = direct_workspace_edits
     return (
-        '\n\nModel note (tools): Never put tool arguments or <tool_call> XML in plain assistant text—'
-        'only use the API tool channel.\n'
+        '\n\nInvoke tools only through the API tool-calling channel; never write raw tool calls in plain assistant text.\n'
     )
 
 
 def parallel_batching_prompt_suffix() -> str:
     """When parallel tool calls are enabled, encourage batching independent reads in one completion."""
     return (
-        '\nModel note (parallel tools): When the API allows multiple tool calls in one completion, you may batch '
-        'independent read, search, or LSP inspection calls together in a single turn.\n'
+        '\nBatch independent read, search, or LSP calls together in one turn when possible.\n'
     )
 
 
 def qwen_vision_prompt_suffix(connection: RuntimeConnection) -> str:
     """Hint to use ``read_workspace_image`` when Qwen preset is active on a Qwen3.5 vision model."""
+    from valkade_backend.tools.workspace_image import _server_reports_no_vision
+
     if not qwen_optimize_profile_active(connection):
         return ''
     if not is_qwen35_vision_model(connection.model):
         return ''
+    if _server_reports_no_vision(connection):
+        return ''
     return (
-        '\nModel note (Qwen vision): For PNG/JPEG/GIF/WebP/BMP in the workspace, call '
-        '`read_workspace_image` with the relative path. The tool attaches the image for visual analysis '
-        '(OCR, diagrams, UI screenshots). Optional `focus` narrows what to inspect. '
-        'When the user attaches an image in chat, a vision turn is injected automatically; you may also '
-        'call `read_workspace_image` using the path from the `Attached image:` line to re-open it later.\n'
+        '\nFor workspace images (PNG/JPEG/GIF/WebP/BMP), call `read_workspace_image` (optional `focus`). '
+        'Chat-attached images load automatically; re-open via `read_workspace_image` using the `Attached image:` path.\n'
     )
 
 

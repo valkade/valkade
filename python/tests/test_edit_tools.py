@@ -82,10 +82,12 @@ def test_write_creates_file_with_parents_and_journals_create(journaled) -> None:
     [(b'one\r\ntwo\r\n', 'lf', b'one\ntwo\n'), (b'one\ntwo\n', 'crlf', b'one\r\ntwo\r\n')],
 )
 def test_the_same_text_with_another_newline_is_a_real_write(journaled, before, newline, after) -> None:
+    from valkade_backend.tools.edit import write_workspace_text
+
     target = journaled.workspace / 'a.txt'
     target.write_bytes(before)
 
-    out = write_workspace_file.invoke({'relative_path': 'a.txt', 'content': 'one\ntwo\n', 'newline': newline})
+    out = write_workspace_text('a.txt', 'one\ntwo\n', newline=newline)
 
     assert out.startswith('Updated'), out
     assert target.read_bytes() == after
@@ -95,7 +97,7 @@ def test_crlf_in_the_text_does_not_double_on_a_crlf_file(journaled) -> None:
     target = journaled.workspace / 'a.txt'
     target.write_bytes(b'x\r\ny\r\n')
 
-    write_workspace_file.invoke({'relative_path': 'a.txt', 'content': 'new\r\ntext\r\n', 'newline': 'crlf'})
+    write_workspace_file.invoke({'relative_path': 'a.txt', 'content': 'new\r\ntext\r\n'})
 
     assert target.read_bytes() == b'new\r\ntext\r\n'
 
@@ -135,7 +137,7 @@ def test_rewriting_identical_content_says_no_change_and_writes_nothing(journaled
     target.write_bytes(b'one\r\ntwo\r\n')
     before = target.stat().st_mtime_ns
 
-    out = write_workspace_file.invoke({'relative_path': 'same.txt', 'content': 'one\ntwo\n', 'newline': 'preserve'})
+    out = write_workspace_file.invoke({'relative_path': 'same.txt', 'content': 'one\ntwo\n'})
 
     assert out.startswith('No change: `same.txt`'), out
     assert not out.startswith('Tool error')

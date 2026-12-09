@@ -11,6 +11,7 @@ import logging
 from typing import Annotated
 
 from langchain_core.tools import tool
+from pydantic import Field
 
 from valkade_backend.domain import SessionState
 from valkade_backend.lang_agent.subagents import (
@@ -24,7 +25,7 @@ from valkade_backend.lang_agent.subagents import (
 )
 from valkade_backend.session import state
 from valkade_backend.session.state import current_session_id
-from valkade_backend.tools.tool_conventions import describe, tool_output_cap
+from valkade_backend.tools.tool_conventions import describe, none_to_default, tool_output_cap
 
 logger = logging.getLogger('valkade.tools.subagent_control')
 
@@ -57,15 +58,16 @@ def _running_names(parent: SessionState) -> str:
 @tool(
     WAIT_FOR_SUBAGENTS_NAME,
     description=describe(
-        'Wait for sub-agents you started to finish and get their reports',
-        when="you need background sub-agents' results before going on",
-        not_='a spawn call that already returned the report',
-        shape='`names`: names or ids (omit for all); returns once they all finished or at the timeout '
-        '(they keep running)',
+        'Wait for background sub-agents to finish and return their reports',
+        shape='`names`: names/ids (empty = all)',
     ),
 )
 async def wait_for_subagents_tool(
-    names: Annotated[list[str] | None, 'sub-agent names or ids; omit for all of yours'] = None,
+    names: Annotated[
+        list[str],
+        none_to_default(list),
+        'sub-agent names or ids; empty = all',
+    ] = Field(default_factory=list),
     timeout_seconds: Annotated[int, 'max seconds to wait'] = 600,
 ) -> str:
     _sid, parent, error = _main_session()
@@ -119,11 +121,7 @@ async def wait_for_subagents_tool(
 
 @tool(
     STOP_SUBAGENT_NAME,
-    description=describe(
-        'Stop a running sub-agent you started and get its partial report',
-        when='its task is no longer needed or it went off track',
-        shape='`name`: its name or id',
-    ),
+    description=describe('Stop a running sub-agent and get its partial report'),
 )
 async def stop_subagent_tool(
     name: Annotated[str, 'sub-agent name or id'],

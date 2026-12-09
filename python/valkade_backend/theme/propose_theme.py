@@ -14,9 +14,10 @@ import re
 import uuid
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 from langchain_core.tools import tool
+from pydantic import BeforeValidator
 
 from valkade_backend.session.state import current_session_id, get_session
 from valkade_backend.tools.tool_conventions import describe
@@ -393,21 +394,32 @@ def build_theme_proposal_payload(doc: dict[str, Any], summary: str, warnings: li
 
 
 _TOOL_DESCRIPTION = describe(
-    'Propose a complete app theme the user can preview live and save from a card in chat; does not pause',
-    when='the user asks for a new look, color scheme or theme, or wants an element group restyled',
-    not_='editor behaviour settings (Settings → Editor)',
+    'Propose an app theme card the user can preview and save in chat',
     shape=(
-        '`theme` = {name, mode: dark|light, description?, tokens: {"--t-…": cssValue}, groups?: {"<category>.<name>": '
-        '{tokens?, css?, background?: {opacity 0–1, fit}}}, monaco?: {base, colors: {id: "#rrggbb"}, rules: [{token, '
-        'foreground: "rrggbb", fontStyle?}]}}; `summary` = 1–2 sentences for the card. Group `css` is plain CSS scoped '
-        'to that group: `.cls {…}` styles descendants, `& {…}` / `&:hover {…}` the group root; prefer tokens for '
-        "colors. Load token names, group ids and each group's class names with `activate_context('theme')` first"
+        '`theme` = {name, mode: dark|light, description?, tokens: {"--t-…": cssValue}, '
+        'groups?: {"<cat>.<name>": {tokens?, css?, background?}}, monaco?: {base, colors, rules}}; '
+        '`summary` = 1–2 sentences'
     ),
 )
 
 
+def _coerce_theme_json_string(value: Any) -> Any:
+    """Allow JSON-stringified theme dicts without emitting ``anyOf`` in the tool schema."""
+    if isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+        except json.JSONDecodeError:
+            return value
+        if isinstance(parsed, dict):
+            return parsed
+    return value
+
+
 @tool(PROPOSE_THEME_NAME, description=_TOOL_DESCRIPTION)
-async def propose_theme_tool(theme: dict[str, Any] | str, summary: str = '') -> str:
+async def propose_theme_tool(
+    theme: Annotated[dict[str, Any], BeforeValidator(_coerce_theme_json_string)],
+    summary: str = '',
+) -> str:
     doc, notes = validate_theme_proposal(theme)
     if doc is None:
         return 'Tool error: ' + '; '.join(notes)

@@ -26,7 +26,7 @@ import time
 import uuid
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Annotated
+from typing import Annotated, Literal
 
 from langchain_core.tools import tool
 
@@ -49,9 +49,10 @@ from valkade_backend.runtime.agent_shell import (
 )
 from valkade_backend.session.state import current_session_id, get_session, mutation_tools_blocked_reason
 from valkade_backend.tools.terminal_text import plain_terminal_text
-from valkade_backend.tools.tool_conventions import describe
+from valkade_backend.tools.tool_conventions import describe, none_to_default
 
 RUN_COMMAND_NAME = 'run_command'
+BACKGROUND_COMMAND_NAME = 'background_command'
 WAIT_FOR_COMMAND_NAME = 'wait_for_command'
 KILL_BACKGROUND_COMMAND_NAME = 'kill_background_command'
 LIST_BACKGROUND_COMMANDS_NAME = 'list_background_commands'
@@ -171,6 +172,7 @@ STATUS_EXITED = 'exited'
 STATUS_KILLED = 'killed'
 
 __all__ = [
+    'BACKGROUND_COMMAND_NAME',
     'HarnessCommandResult',
     'KILL_BACKGROUND_COMMAND_NAME',
     'LIST_BACKGROUND_COMMANDS_NAME',
@@ -178,6 +180,7 @@ __all__ = [
     'RUN_COMMAND_STREAM_TAG_PREFIX',
     'WAIT_FOR_COMMAND_NAME',
     'background_command_jobs',
+    'background_command_tool',
     'background_command_tools',
     'handle_background_command_terminal_closed',
     'kill_background_command_tool',
@@ -532,9 +535,8 @@ def _format_report(job: CommandJob, *, waited_sec: float) -> str:
     if job.status == STATUS_RUNNING:
         lines.append('')
         lines.append(
-            f'Next: `{WAIT_FOR_COMMAND_NAME}` with command_id `{job.job_id}` to keep waiting, '
-            f'`{KILL_BACKGROUND_COMMAND_NAME}` to stop it, or leave it running (e.g. dev servers) '
-            'and continue with other work.'
+            f'Next: `{BACKGROUND_COMMAND_NAME}` (action="wait" or "kill", command_id `{job.job_id}`), '
+            'or leave it running (e.g. dev servers) and continue with other work.'
         )
     return '\n'.join(lines) + '\n'
 
@@ -751,22 +753,22 @@ def _find_session_job(session_id: str, command_id: str) -> tuple[CommandJob | No
 
 
 @tool(RUN_COMMAND_NAME, description=describe(
-    'Run a command in the agent shell (PowerShell on Windows, `/bin/sh` elsewhere) as a managed background '
-    'job (stdout+stderr merged)',
-    when='builds, tests, git, scripts, smoke checks and long-lived dev servers—anything without a dedicated tool',
+    'Run a shell command as a managed background job (stdout+stderr merged)',
+    when='builds, tests, git, scripts, and dev servers',
     not_='interactive commands (stdin is closed)',
     shape=(
-        'bundle related steps in one call (separators, or one step per line); asks the user to approve unless '
-        'Auto Run is on; `elevate` (or a leading `sudo`) for admin work asks for '
-        f'Admin first; waits `wait_seconds` (default {CLARA_RUN_COMMAND_DEFAULT_WAIT_SEC}s, max '
-        f'{CLARA_RUN_COMMAND_MAX_WAIT_SEC}s), then returns a command id for `wait_for_command` / '
-        '`kill_background_command` if still running'
+        f'waits `wait_seconds` (default {CLARA_RUN_COMMAND_DEFAULT_WAIT_SEC}s, max {CLARA_RUN_COMMAND_MAX_WAIT_SEC}s); '
+        f'if still running, returns a command id for `{BACKGROUND_COMMAND_NAME}`; `elevate` requires Admin'
     ),))
 async def run_command_tool(
-    command: Annotated[str, 'command line or short multi-line script, e.g. `npm ci; npm test`'],
-    cwd: Annotated[str, 'workspace-relative working directory (empty = workspace root)'] = '',
-    wait_seconds: Annotated[float | None, 'seconds to wait before reporting; 0 = fire and forget'] = None,
-    elevate: Annotated[bool, 'administrator/root privileges (needs Admin)'] = False,
+    command: Annotated[str, 'command line or short script'],
+    cwd: Annotated[str, 'workspace-relative working dir (empty = root)'] = '',
+    wait_seconds: Annotated[
+        float,
+        none_to_default(float(CLARA_RUN_COMMAND_DEFAULT_WAIT_SEC)),
+        'seconds to wait; 0 = fire and forget',
+    ] = float(CLARA_RUN_COMMAND_DEFAULT_WAIT_SEC),
+    elevate: Annotated[bool, 'run as admin/root (needs Admin)'] = False,
 ) -> str:
 
     sid = (current_session_id.get() or '').strip()
@@ -849,7 +851,7 @@ async def run_command_tool(
         listing = ', '.join(f'`{job.job_id}` ({_command_preview(job.command_text)})' for job in running)
         return (
             f'Tool error: {_MAX_RUNNING_JOBS_PER_SESSION} background commands are already running: {listing}. '
-            f'Finish or `{KILL_BACKGROUND_COMMAND_NAME}` one first.'
+            f'Finish or stop one with `{BACKGROUND_COMMAND_NAME}` (action="kill") first.'
         )
 
     from valkade_backend.runtime.python_env import session_workspace_subprocess_env, with_subprocess_color_env
@@ -878,20 +880,7 @@ async def run_command_tool(
     return await _wait_and_report(job, wait_sec)
 
 
-@tool(WAIT_FOR_COMMAND_NAME, description=describe(
-    'Wait longer on a running background command and collect its new output.',
-    when=f'`{RUN_COMMAND_NAME}` reported a command as still running and you need its result or logs.',
-    not_='starting commands (use `run_command`).',
-    shape=(
-        f'waits up to `wait_seconds` (default {CLARA_RUN_COMMAND_DEFAULT_WAIT_SEC}s, 0 = status check only, '
-        f'max {CLARA_RUN_COMMAND_MAX_WAIT_SEC}s); returns only output new since the last report; '
-        'callable repeatedly.'
-    ),))
-async def wait_for_command_tool(
-    command_id: Annotated[str, 'id returned by run_command'],
-    wait_seconds: Annotated[float | None, 'extra seconds to wait; 0 = just report current status'] = None,
-) -> str:
-
+async def _wait_for_command_impl(command_id: str, wait_seconds: float | None = None) -> str:
     sid = (current_session_id.get() or '').strip()
     if not sid:
         return 'Tool error: no active session.'
@@ -906,15 +895,7 @@ async def wait_for_command_tool(
     return await _wait_and_report(job, wait_sec)
 
 
-@tool(KILL_BACKGROUND_COMMAND_NAME, description=describe(
-    'Stop a background command started by `run_command` (terminates the whole process tree).',
-    when='a command hangs, loops, or a dev server is no longer needed.',
-    not_='host processes not started by `run_command` (kill those outside this tool surface).',
-    shape='no confirmation needed (the command was already user-approved); returns the final output.',))
-async def kill_background_command_tool(
-    command_id: Annotated[str, 'id returned by run_command'],
-) -> str:
-
+async def _kill_background_command_impl(command_id: str) -> str:
     sid = (current_session_id.get() or '').strip()
     if not sid:
         return 'Tool error: no active session.'
@@ -927,12 +908,7 @@ async def kill_background_command_tool(
     return await _wait_and_report(job, _KILL_REPORT_TIMEOUT_SEC)
 
 
-@tool(LIST_BACKGROUND_COMMANDS_NAME, description=describe(
-    'List background commands started by `run_command` in this session.',
-    when='recovering a lost command id or checking what is still running.',
-    shape='read-only; shows id, status, elapsed time, and command line.',))
-async def list_background_commands_tool() -> str:
-
+def _list_background_commands_impl() -> str:
     sid = (current_session_id.get() or '').strip()
     if not sid:
         return 'Tool error: no active session.'
@@ -951,6 +927,67 @@ async def list_background_commands_tool() -> str:
         command_preview = one_line if len(one_line) <= 80 else one_line[:77] + '...'
         lines.append(f'{index}. `{job.job_id}` — {status} — `{command_preview}` (cwd `{job.cwd_label}`)')
     return '\n'.join(lines) + '\n'
+
+
+@tool(
+    BACKGROUND_COMMAND_NAME,
+    description=describe(
+        'Manage background commands started by `run_command`: wait for new output, kill a process tree, or list jobs',
+        when='a `run_command` job is still running or you need to check/stop session jobs',
+        shape=(
+            '`action`: wait|kill|list; `command_id` required for wait/kill; '
+            f'`wait_seconds` for wait (default {CLARA_RUN_COMMAND_DEFAULT_WAIT_SEC}s, 0 = status check, max {CLARA_RUN_COMMAND_MAX_WAIT_SEC}s)'
+        ),
+    ),
+)
+async def background_command_tool(
+    action: Annotated[Literal['wait', 'kill', 'list'], 'operation to perform'],
+    command_id: Annotated[str, 'id from `run_command` (for wait/kill)'] = '',
+    wait_seconds: Annotated[
+        float,
+        none_to_default(float(CLARA_RUN_COMMAND_DEFAULT_WAIT_SEC)),
+        'seconds to wait (for wait; 0 = status check)',
+    ] = float(CLARA_RUN_COMMAND_DEFAULT_WAIT_SEC),
+) -> str:
+    act = str(action or '').strip().lower()
+    if act == 'list':
+        return _list_background_commands_impl()
+    if act == 'wait':
+        return await _wait_for_command_impl(command_id, wait_seconds)
+    if act == 'kill':
+        return await _kill_background_command_impl(command_id)
+    return 'Tool error: `action` must be wait, kill, or list.'
+
+
+@tool(WAIT_FOR_COMMAND_NAME, description=describe(
+    'Wait longer on a running background command and collect its new output.',
+    when=f'`{RUN_COMMAND_NAME}` reported a command as still running and you need its result or logs.',
+    shape=f'waits up to `wait_seconds` (default {CLARA_RUN_COMMAND_DEFAULT_WAIT_SEC}s, 0 = status check).',))
+async def wait_for_command_tool(
+    command_id: Annotated[str, 'id returned by run_command'],
+    wait_seconds: Annotated[
+        float,
+        none_to_default(float(CLARA_RUN_COMMAND_DEFAULT_WAIT_SEC)),
+        'extra seconds to wait; 0 = status check',
+    ] = float(CLARA_RUN_COMMAND_DEFAULT_WAIT_SEC),
+) -> str:
+    return await _wait_for_command_impl(command_id, wait_seconds)
+
+
+@tool(KILL_BACKGROUND_COMMAND_NAME, description=describe(
+    'Stop a background command started by `run_command` (terminates the whole process tree).',
+    when='a command hangs, loops, or a dev server is no longer needed.',))
+async def kill_background_command_tool(
+    command_id: Annotated[str, 'id returned by run_command'],
+) -> str:
+    return await _kill_background_command_impl(command_id)
+
+
+@tool(LIST_BACKGROUND_COMMANDS_NAME, description=describe(
+    'List background commands started by `run_command` in this session.',
+    when='recovering a lost command id or checking what is still running.',))
+async def list_background_commands_tool() -> str:
+    return _list_background_commands_impl()
 
 
 async def handle_background_command_terminal_closed(session_id: str, command_id: str) -> tuple[bool, str]:
@@ -1024,7 +1061,5 @@ async def kill_session_background_commands(session_id: str) -> None:
 def background_command_tools() -> list[object]:
     return [
         run_command_tool,
-        wait_for_command_tool,
-        kill_background_command_tool,
-        list_background_commands_tool,
+        background_command_tool,
     ]

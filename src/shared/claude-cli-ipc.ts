@@ -63,6 +63,7 @@ export const CLAUDE_CLI_BRIDGE_LSP_READ_TOOLS: readonly string[] = [
   'mcp__valkade__lsp_find_definition',
   'mcp__valkade__lsp_find_references',
   'mcp__valkade__lsp_get_document_symbols',
+  'mcp__valkade__lsp_navigate',
   'mcp__valkade__lsp_find_implementations',
   'mcp__valkade__lsp_workspace_symbols',
   'mcp__valkade__lsp_call_hierarchy',

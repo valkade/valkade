@@ -74,21 +74,15 @@ def _background_started_text(run: SubagentRun) -> str:
 
 
 _SPAWN_DESCRIPTION = describe(
-    'Hand a task to a sub-agent (an independent copy of you with your tools) and get its report',
-    when='work splits into independent parts (separate areas to investigate or edit); '
-    'several calls in one response run in parallel. `background=true` if you have other work meanwhile',
-    not_='small steps you can do yourself, follow-ups to an earlier sub-agent (it ends after reporting), '
-    'or anything that needs the user (sub-agents cannot ask)',
-    shape='`task` must stand alone: the sub-agent sees none of this chat. Give each sub-agent disjoint files',
-    verify='read the files a report says changed before relying on them',
+    'Delegate a self-contained task to an independent sub-agent and get its report',
+    when='work splits into independent parts; multiple calls run in parallel',
+    not_='trivial steps or tasks needing user input (sub-agents cannot ask)',
+    shape='`task` must stand alone (sub-agent sees none of this chat); give disjoint files',
 )
 
-_TASK_HELP = 'complete instructions: goal, relevant paths, constraints, what to report back'
-_NAME_HELP = 'short unique label shown to the user, e.g. "api-tests"'
-_BACKGROUND_HELP = (
-    'return at once; the report reaches you by itself before a later step (or via wait_for_subagents), '
-    'and if you finish first the turn waits for it'
-)
+_TASK_HELP = 'self-contained instructions: goal, paths, constraints, expected report'
+_NAME_HELP = 'short unique label, e.g. "api-tests"'
+_BACKGROUND_HELP = 'return immediately; report arrives later (or via wait_for_subagents)'
 
 
 async def _spawn(

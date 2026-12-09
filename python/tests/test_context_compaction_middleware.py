@@ -432,8 +432,8 @@ def overhead_tokens(sess: SessionState) -> int:
 
 
 def small_window(sess: SessionState) -> int:
-    """A window a few big reads fill, with room for overhead and an event's target."""
-    return overhead_tokens(sess) * 2 + 8000
+    """A window a few big reads fill, with room for overhead, compaction notes, and an event's target."""
+    return max(10_500, overhead_tokens(sess) * 2 + 8000)
 
 
 def read_script(rounds: int, size: int, *, final: str = 'all done', start: int = 0) -> list[dict]:
@@ -746,7 +746,6 @@ async def test_crossing_round_keeps_its_call_with_a_placeholder(session: Session
 async def test_block_carries_the_digest_of_the_whole_thread(session: SessionState) -> None:
     window = small_window(session)
     set_window(window)
-    session.prompt_tree_changes = [('created', 'new_file.py'), ('deleted', 'old_file.py')]
     server = MockServer(read_script(10, 6000))
     graph = fake_graph(server, session)
 
@@ -756,7 +755,6 @@ async def test_block_carries_the_digest_of_the_whole_thread(session: SessionStat
     assert 'User requests, oldest first:\n- Fix the parser.' in block
     # p0 left the view with the cut, and stays a fact.
     assert 'Files read: p0.txt' in block and 'p1.txt' in block
-    assert '+ new_file.py, - old_file.py' in block
 
 
 async def test_parallel_rounds_stay_whole_on_a_small_window(session: SessionState) -> None:
@@ -1093,7 +1091,7 @@ async def test_notes_use_the_cut_view_when_the_current_one_has_no_room(session: 
     window = small_window(session)
     set_window(window)
     # Big rounds: the step that crosses the trigger leaves no room for the notes output on the current view.
-    server = MockServer(read_script(10, 6000))
+    server = MockServer(read_script(10, 8000))
     graph = fake_graph(server, session)
 
     _state, _lines, error = await run_graph(graph, thread(), user_turn())

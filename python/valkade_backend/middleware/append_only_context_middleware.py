@@ -1,7 +1,7 @@
 """Keep a Claude thread append-only: the system prompt and tools it started with, changes as appended messages.
 
 Claude's preserved thinking binds each thinking block to the system prompt, the tool definitions and every
-message before it. A thread that re-renders its system prompt (a re-frozen workspace tree, another model in
+message before it. A thread that re-renders its system prompt (another model in
 the connection line, a speech setting, the managed workspace text) or offers another tool set (an MCP server
 connected, a sub-agent tool) on a later call would invalidate every earlier block, and after a restart every
 graph renders both again.

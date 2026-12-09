@@ -312,6 +312,11 @@ describe('claude-cli-runner', () => {
     expect(disallowed).not.toContain('Edit');
     const sysPrompt = args[args.indexOf('--append-system-prompt') + 1] ?? '';
     expect(sysPrompt).toContain('`lsp_rename_symbol` (once the user approves your plan)');
+    expect(sysPrompt).toContain('`lsp_navigate`');
+    expect(sysPrompt).not.toContain('`lsp_find_implementations`');
+    expect(sysPrompt).not.toContain('`lsp_call_hierarchy`');
+    expect(sysPrompt).not.toContain('`lsp_type_hierarchy`');
+    expect(args[args.indexOf('--allowedTools') + 1] ?? '').toContain('mcp__valkade__lsp_navigate');
 
     // With Auto Run on, the approved plan switches to bypassPermissions, which must be allowed up front.
     const autoArgs = buildClaudeCliArgs({ ...base, autoApplyMode: true });

@@ -256,7 +256,6 @@ def test_javafx_versions_must_match(workspace_env) -> None:
 @pytest.mark.parametrize(
     'kwargs',
     [
-        {'build_tool': 'ant', 'main_class': 'app.Main'},
         {'build_tool': 'maven', 'main_class': 'app.Main;'},
         {'build_tool': 'maven', 'main_class': 'app.Main', 'dependencies': ['gson']},
         {'build_tool': 'maven', 'main_class': 'app.Main', 'dependencies': ['a:b:<1>']},
@@ -267,6 +266,12 @@ def test_javafx_versions_must_match(workspace_env) -> None:
 def test_rejects_bad_arguments_without_writing(workspace_env, kwargs: dict[str, object]) -> None:
     out = _run(**kwargs)
     assert out.startswith('Tool error'), out
+    assert list(workspace_env.workspace.iterdir()) == []
+
+
+def test_rejects_unknown_build_tool_via_schema_enum(workspace_env) -> None:
+    with pytest.raises(ValueError):
+        _run(build_tool='ant', main_class='app.Main')
     assert list(workspace_env.workspace.iterdir()) == []
 
 
@@ -296,7 +301,12 @@ def test_tool_is_bound_only_in_editor_mode() -> None:
     assert JAVA_BOOTSTRAP_PROJECT_NAME not in {t.name for t in read_only_tools}
 
 
-def test_edit_semantics_tells_model_to_bootstrap_java_builds() -> None:
-    block = edit_semantics_block()
-    assert '`java_bootstrap_project`' in block
-    assert 'Never hard-code jar' in block
+def test_java_context_pack_tells_model_to_bootstrap_java_builds() -> None:
+    import valkade_backend.context_packs  # noqa: F401
+    from valkade_backend.context_packs.registry import get_pack
+
+    pack = get_pack('java')
+    assert pack is not None
+    assert '`java_bootstrap_project`' in pack.body
+    assert 'Never hard-code jar' in pack.body
+    assert 'java_bootstrap_project' in pack.deferred_tool_names

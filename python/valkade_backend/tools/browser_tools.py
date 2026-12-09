@@ -19,13 +19,14 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import OrderedDict
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from langchain_core.tools import tool
+from pydantic import BeforeValidator, Field
 
 from valkade_backend.config import env_valkade
 from valkade_backend.session.state import current_session_id, get_session, mutation_tools_blocked_reason, runtime_config
-from valkade_backend.tools.tool_conventions import describe, tool_output_cap
+from valkade_backend.tools.tool_conventions import describe, none_to_default, tool_output_cap
 from valkade_backend.tools.workspace_image import (
     VisionImagePayload,
     _server_reports_no_vision,
@@ -683,9 +684,7 @@ async def browser_tabs_tool() -> str:
     BROWSER_SNAPSHOT_NAME,
     description=describe(
         'Read a browser tab as an accessibility tree with element refs.',
-        when='before clicking or typing, and after an action to see what changed.',
-        not_='a screenshot; refs go stale after the page navigates.',
-        shape='optional tab_id (default: your current tab).',
+        when='before clicking/typing and after actions (refs go stale on navigation).',
     ),
 )
 async def browser_snapshot_tool(tab_id: Annotated[str, _TAB_ID_HINT] = '') -> str:
@@ -843,17 +842,15 @@ async def capture_browser_screenshot(
     BROWSER_SCREENSHOT_NAME,
     response_format='content_and_artifact',
     description=describe(
-        'Capture a visual screenshot of a live integrated browser tab or a single element (such as an image, canvas, or SVG) by ref.',
-        when='inspecting visual layout, individual images, charts, canvases, or embedding captures in your reply.',
-        not_='a replacement for browser_snapshot refs (use browser_snapshot first to discover image/element refs).',
-        shape='optional tab_id (default: your current tab), ref (element ref from browser_snapshot to capture just that element), full_page (default false, capped at 4096px tall; cannot combine with ref), focus (optional visual hint).',
+        'Capture a screenshot of a browser tab or one element by `ref`.',
+        not_='a replacement for `browser_snapshot` refs; `ref` cannot combine with `full_page=true`.',
     ),
 )
 async def browser_screenshot_tool(
     tab_id: Annotated[str, _TAB_ID_HINT] = '',
-    ref: Annotated[str, 'optional element ref from browser_snapshot (e.g. an image, canvas, or svg ref) to capture just that element'] = '',
-    full_page: Annotated[bool, 'capture the full scrollable page (capped at 4096px tall) instead of just the visible viewport'] = False,
-    focus: Annotated[str, 'optional short visual focus hint (what to check in the screenshot)'] = '',
+    ref: Annotated[str, 'optional element ref from browser_snapshot'] = '',
+    full_page: Annotated[bool, 'capture full scrollable page (max 4096px)'] = False,
+    focus: Annotated[str, 'optional visual focus hint'] = '',
 ) -> tuple[str, VisionImagePayload | None]:
     return await capture_browser_screenshot(tab_id=tab_id, ref=ref, full_page=full_page, focus=focus)
 
@@ -861,10 +858,7 @@ async def browser_screenshot_tool(
 @tool(
     BROWSER_NAVIGATE_NAME,
     description=describe(
-        "Open a URL in the integrated browser, signed in as the user (shared profile).",
-        when='visiting a public site or a localhost dev server.',
-        not_='LAN/private addresses, file: or app URLs.',
-        shape='url required; optional tab_id (default: your own tab, opened if needed). Editor mode; Auto Run off asks first.',
+        'Open a public or localhost http(s) URL in the integrated browser.',
         verify='browser_snapshot.',
     ),
 )
@@ -901,17 +895,14 @@ async def browser_navigate_tool(
 @tool(
     BROWSER_WAIT_NAME,
     description=describe(
-        'Wait for a browser tab to finish loading, match a URL substring, or show specific text.',
-        when='after clicking or submitting when an SPA updates asynchronously.',
-        not_='a blind sleep; pass `text` and/or `url_contains` (or omit both to wait for page load).',
-        shape='optional text (case-insensitive snapshot match), url_contains, timeout_ms (100–15000, default 5000), tab_id.',
+        'Wait for a tab to load, match `url_contains`, or show `text`.',
         verify='browser_snapshot.',
     ),
 )
 async def browser_wait_tool(
-    text: Annotated[str, 'case-insensitive text to wait for in the page snapshot'] = '',
-    url_contains: Annotated[str, 'substring to wait for in the tab URL'] = '',
-    timeout_ms: Annotated[int, 'max wait in milliseconds (100–15000)'] = 5000,
+    text: Annotated[str, 'case-insensitive text to wait for'] = '',
+    url_contains: Annotated[str, 'URL substring to wait for'] = '',
+    timeout_ms: Annotated[int, 'max wait ms (100..15000)'] = 5000,
     tab_id: Annotated[str, _TAB_ID_HINT] = '',
 ) -> str:
     gated = _gate(BROWSER_WAIT_NAME, {'text': text, 'url_contains': url_contains, 'timeout_ms': timeout_ms, 'tab_id': tab_id})
@@ -957,16 +948,12 @@ async def browser_wait_tool(
 
 @tool(
     BROWSER_CLICK_NAME,
-    description=describe(
-        'Click an element in a browser tab by its snapshot ref (supports left/right/middle and double-click).',
-        shape='ref from the latest browser_snapshot; optional button (left|right|middle), click_count (1|2), tab_id. Editor mode; Auto Run off asks first.',
-        verify='browser_snapshot.',
-    ),
+    description=describe('Click an element by snapshot `ref`.', verify='browser_snapshot.'),
 )
 async def browser_click_tool(
     ref: Annotated[str, _REF_HINT],
-    button: Annotated[str, 'mouse button: left, right, or middle'] = 'left',
-    click_count: Annotated[int, '1 for single-click, 2 for double-click'] = 1,
+    button: Annotated[Literal['left', 'right', 'middle'], 'mouse button'] = 'left',
+    click_count: Annotated[int, '1=single, 2=double'] = 1,
     tab_id: Annotated[str, _TAB_ID_HINT] = '',
 ) -> str:
     sid = (current_session_id.get() or '').strip()
@@ -1019,11 +1006,7 @@ async def browser_click_tool(
 
 @tool(
     BROWSER_HOVER_NAME,
-    description=describe(
-        'Move the pointer over an element in a browser tab to reveal hover menus or tooltips.',
-        shape='ref from the latest browser_snapshot; optional tab_id. Editor mode; Auto Run off asks first.',
-        verify='browser_snapshot.',
-    ),
+    description=describe('Hover over an element by snapshot `ref`.', verify='browser_snapshot.'),
 )
 async def browser_hover_tool(
     ref: Annotated[str, _REF_HINT],
@@ -1056,17 +1039,12 @@ async def browser_hover_tool(
 
 @tool(
     BROWSER_SCROLL_NAME,
-    description=describe(
-        'Scroll the page or a scrollable element in a browser tab.',
-        when='revealing off-screen or infinite-scroll content before taking a snapshot.',
-        shape='direction (down|up|left|right, default down), amount in px (1–5000, default 500); optional ref and tab_id. Editor mode; Auto Run off asks first.',
-        verify='browser_snapshot.',
-    ),
+    description=describe('Scroll the page or a scrollable element.', verify='browser_snapshot.'),
 )
 async def browser_scroll_tool(
-    direction: Annotated[str, 'scroll direction: down, up, left, or right'] = 'down',
-    amount: Annotated[int, 'scroll distance in CSS px (1–5000)'] = 500,
-    ref: Annotated[str, 'optional element ref to scroll over; empty = viewport center'] = '',
+    direction: Annotated[Literal['down', 'up', 'left', 'right'], 'scroll direction'] = 'down',
+    amount: Annotated[int, 'distance in px (1..5000)'] = 500,
+    ref: Annotated[str, 'optional element ref; empty = viewport'] = '',
     tab_id: Annotated[str, _TAB_ID_HINT] = '',
 ) -> str:
     sid = (current_session_id.get() or '').strip()
@@ -1108,19 +1086,21 @@ async def browser_scroll_tool(
 @tool(
     BROWSER_PRESS_KEY_NAME,
     description=describe(
-        'Press a keyboard key or shortcut in the focused browser tab.',
-        when='dismissing dialogs (Escape), moving focus (Tab), stepping lists (ArrowDown/ArrowUp), or paging (PageDown).',
-        not_='clipboard shortcuts (Ctrl/Cmd+C/V/X) or window/DevTools shortcuts (blocked).',
-        shape='key (e.g. Escape, Enter, Tab, ArrowDown, PageDown, Space); optional modifiers list (shift, control, alt, meta) and tab_id. Editor mode; Auto Run off asks first.',
+        'Press a key or shortcut in the focused browser tab.',
+        not_='clipboard or window/DevTools shortcuts (blocked).',
         verify='browser_snapshot.',
     ),
 )
 async def browser_press_key_tool(
-    key: Annotated[str, 'key name (e.g. Escape, Enter, Tab, ArrowDown, PageDown) or single character'],
-    modifiers: Annotated[list[str] | None, 'optional modifier keys: shift, control, alt, meta'] = None,
+    key: Annotated[str, 'key name (e.g. Escape, Enter, Tab, ArrowDown) or char'],
+    modifiers: Annotated[
+        list[str],
+        none_to_default(list),
+        'optional modifier keys: shift, control, alt, meta',
+    ] = Field(default_factory=list),
     tab_id: Annotated[str, _TAB_ID_HINT] = '',
 ) -> str:
-    norm_key, norm_mods, key_err = _normalize_key_and_modifiers(key, modifiers)
+    norm_key, norm_mods, key_err = _normalize_key_and_modifiers(key, modifiers or None)
     if key_err:
         return key_err
     sid = (current_session_id.get() or '').strip()
@@ -1150,14 +1130,10 @@ async def browser_press_key_tool(
 
 @tool(
     BROWSER_HISTORY_NAME,
-    description=describe(
-        'Navigate browser tab history (back, forward, or reload).',
-        shape='action (back|forward|reload); optional tab_id. Editor mode; Auto Run off asks first.',
-        verify='browser_snapshot.',
-    ),
+    description=describe('Navigate tab history (back, forward, or reload).', verify='browser_snapshot.'),
 )
 async def browser_history_tool(
-    action: Annotated[str, 'history action: back, forward, or reload'],
+    action: Annotated[Literal['back', 'forward', 'reload'], 'history action'],
     tab_id: Annotated[str, _TAB_ID_HINT] = '',
 ) -> str:
     act = str(action or '').strip().lower()
@@ -1187,9 +1163,8 @@ async def browser_history_tool(
 @tool(
     BROWSER_TYPE_NAME,
     description=describe(
-        'Replace the text of a field in a browser tab, optionally pressing Enter.',
-        not_='passwords, one-time codes or card numbers (refused; ask the user).',
-        shape='ref from browser_snapshot, text (≤4000 chars), submit presses Enter; optional tab_id. Editor mode; Auto Run off asks first.',
+        'Replace text in a browser field by `ref`, optionally pressing Enter.',
+        not_='passwords, OTPs, or payment fields.',
     ),
 )
 async def browser_type_tool(
@@ -1414,26 +1389,29 @@ def _valid_finite_number(val: Any, min_val: float, max_val: float) -> float | No
 @tool(
     BROWSER_VIDEO_STATE_NAME,
     description=describe(
-        'Inspect HTML5 <video> players on a browser tab (including iframes, Shadow DOM, and custom/hover-hidden player control schemas) via an isolated-world hook.',
-        when='checking video playback state, timestamps, duration, rate, volume, buffered ranges, captions/subtitles, recent events, custom player controls (including hover-hidden chrome, ARIA states, and shortcuts), or getting refs for browser_video_control / browser_hover / browser_click / browser_screenshot.',
-        shape='optional ref, video_index (0–31), include_cues (default true), include_controls (default true), tab_id.',
-        verify='browser_screenshot(ref=...) to inspect the current video frame visually; call browser_hover(ref=<video_ref>) before clicking hover_hidden custom controls.',
+        'Inspect HTML5 `<video>` players (state, captions, custom controls, refs) on a tab.',
+        verify='browser_screenshot(ref=...) or browser_video_control.',
     ),
 )
 async def browser_video_state_tool(
-    ref: Annotated[str, 'optional element ref of a specific <video> from browser_snapshot'] = '',
-    video_index: Annotated[int | None, 'optional 0-based video index (0–31); omit to list all videos'] = None,
-    include_cues: Annotated[bool, 'include active and nearby textTrack caption cues (default true)'] = True,
-    include_controls: Annotated[bool, 'include custom player UI control schema, including hover-hidden controls (default true)'] = True,
+    ref: Annotated[str, 'optional <video> ref'] = '',
+    video_index: Annotated[int, none_to_default(-1), '0..31; -1 = all videos'] = -1,
+    include_cues: Annotated[bool, 'include caption cues'] = True,
+    include_controls: Annotated[bool, 'include custom player controls'] = True,
     tab_id: Annotated[str, _TAB_ID_HINT] = '',
 ) -> str:
     ref_norm = str(ref or '').strip()
     if ref_norm and not _REF_RE.fullmatch(ref_norm):
         return 'Tool error: `ref` must be a ref from browser_snapshot, like e12.'
+    idx_val: int | None = None
     if video_index is not None:
-        if isinstance(video_index, bool) or not isinstance(video_index, int) or not 0 <= video_index <= _VIDEO_INDEX_MAX:
+        if isinstance(video_index, bool) or not isinstance(video_index, int):
             return f'Tool error: `video_index` must be an integer between 0 and {_VIDEO_INDEX_MAX}.'
-    if ref_norm and video_index is not None:
+        if video_index != -1:
+            if not 0 <= video_index <= _VIDEO_INDEX_MAX:
+                return f'Tool error: `video_index` must be an integer between 0 and {_VIDEO_INDEX_MAX}.'
+            idx_val = video_index
+    if ref_norm and idx_val is not None:
         return 'Tool error: specify either `ref` or `video_index`, not both.'
     if not isinstance(include_cues, bool):
         return 'Tool error: `include_cues` must be a boolean.'
@@ -1443,7 +1421,7 @@ async def browser_video_state_tool(
         BROWSER_VIDEO_STATE_NAME,
         {
             'ref': ref_norm,
-            'video_index': video_index,
+            'video_index': idx_val,
             'include_cues': include_cues,
             'include_controls': include_controls,
             'tab_id': tab_id,
@@ -1463,8 +1441,8 @@ async def browser_video_state_tool(
         label = _ref_label(sid, tab, ref_norm)
         if label:
             body['expect_label'] = label
-    if video_index is not None:
-        body['video_index'] = video_index
+    if idx_val is not None:
+        body['video_index'] = idx_val
     payload, error = await asyncio.to_thread(_broker_call, 'video_state', body, _ACTION_TIMEOUT_SEC)
     if error or payload is None:
         return error or 'Tool error: browser unavailable.'
@@ -1563,28 +1541,31 @@ def _format_overlay_item(item: dict[str, Any]) -> str:
 @tool(
     BROWSER_VIDEO_OVERLAYS_NAME,
     description=describe(
-        'Inspect HTML5 video players and ad-overlay iframes for skip buttons (skip ad/intro/recap/credits), ad close/dismiss buttons, countdown timers, active ad badges, and sequential multi-ad pods (e.g. Ad 1 of 2).',
-        when='checking whether a video has a clickable Skip Ad, Skip Intro, or Ad Close button, tracking sequential multi-ad pods (1 of 2, 2 of 2), or checking if an ad countdown is active before clicking.',
-        shape='optional ref (video ref), video_index (0–31), tab_id. Read-only; returns clickable [ref=eN] targets for browser_click.',
-        verify='browser_click(ref=...) on an actionable skip or ad-close ref, then re-run browser_video_overlays if sequential ads are queued.',
+        'Inspect video players and ad iframes for skip/close buttons, countdowns, and multi-ad pods.',
+        verify='browser_click(ref=...) on an actionable skip/close ref.',
     ),
 )
 async def browser_video_overlays_tool(
-    ref: Annotated[str, 'optional <video> element ref from browser_video_state or browser_snapshot'] = '',
-    video_index: Annotated[int | None, 'optional 0-based video index (0–31); omit to inspect all videos'] = None,
+    ref: Annotated[str, 'optional <video> ref'] = '',
+    video_index: Annotated[int, none_to_default(-1), '0..31; -1 = all videos'] = -1,
     tab_id: Annotated[str, _TAB_ID_HINT] = '',
 ) -> str:
     ref_norm = str(ref or '').strip()
     if ref_norm and not _REF_RE.fullmatch(ref_norm):
         return 'Tool error: `ref` must be a ref from browser_snapshot or browser_video_state, like e12.'
+    idx_val: int | None = None
     if video_index is not None:
-        if isinstance(video_index, bool) or not isinstance(video_index, int) or not 0 <= video_index <= _VIDEO_INDEX_MAX:
+        if isinstance(video_index, bool) or not isinstance(video_index, int):
             return f'Tool error: `video_index` must be an integer between 0 and {_VIDEO_INDEX_MAX}.'
-    if ref_norm and video_index is not None:
+        if video_index != -1:
+            if not 0 <= video_index <= _VIDEO_INDEX_MAX:
+                return f'Tool error: `video_index` must be an integer between 0 and {_VIDEO_INDEX_MAX}.'
+            idx_val = video_index
+    if ref_norm and idx_val is not None:
         return 'Tool error: specify either `ref` or `video_index`, not both.'
     gated = _gate(
         BROWSER_VIDEO_OVERLAYS_NAME,
-        {'ref': ref_norm, 'video_index': video_index, 'tab_id': tab_id},
+        {'ref': ref_norm, 'video_index': idx_val, 'tab_id': tab_id},
     )
     if gated:
         return gated
@@ -1600,8 +1581,8 @@ async def browser_video_overlays_tool(
         label = _ref_label(sid, tab, ref_norm)
         if label:
             body['expect_label'] = label
-    if video_index is not None:
-        body['video_index'] = video_index
+    if idx_val is not None:
+        body['video_index'] = idx_val
     payload, error = await asyncio.to_thread(_broker_call, 'video_overlays', body, _ACTION_TIMEOUT_SEC)
     if error or payload is None:
         return error or 'Tool error: browser unavailable.'
@@ -1709,29 +1690,33 @@ async def browser_video_overlays_tool(
 @tool(
     BROWSER_VIDEO_CONTROL_NAME,
     description=describe(
-        'Control an HTML5 <video> player on a browser tab via an isolated-world hook (with user gesture).',
-        when='playing, pausing, seeking, stepping frames, changing playback rate/volume/mute, or toggling HTML5 captions.',
-        shape=(
-            'action (play|pause|toggle|seek|step_frame|set_rate|mute|unmute|set_volume|captions); '
-            'optional ref or video_index (default: primary video), time_seconds/delta_seconds (for seek), '
-            'frames (-300..300 for step_frame), rate (0.25..4.0), volume (0..1), '
-            'captions_mode (showing|hidden|disabled), captions_track (index or lang/label), tab_id. '
-            'Editor mode; Auto Run off asks first.'
-        ),
-        verify='browser_screenshot(ref=...) to inspect the frame visually, or browser_video_state.',
+        'Control an HTML5 `<video>` player (play/pause/seek/step_frame/rate/volume/captions).',
+        shape='pass only args for `action`: seek (`time_seconds` or `delta_seconds`), step_frame (`frames`), set_rate (`rate`), set_volume (`volume`), captions (`captions_mode`, optional `captions_track`).',
+        verify='browser_screenshot(ref=...) or browser_video_state.',
     ),
 )
 async def browser_video_control_tool(
-    action: Annotated[str, 'play, pause, toggle, seek, step_frame, set_rate, mute, unmute, set_volume, or captions'],
-    ref: Annotated[str, 'optional <video> element ref from browser_video_state or browser_snapshot'] = '',
-    video_index: Annotated[int | None, 'optional 0-based video index (0–31); omit both ref and video_index for primary video'] = None,
-    time_seconds: Annotated[float | None, 'absolute timestamp in seconds (for action="seek")'] = None,
-    delta_seconds: Annotated[float | None, 'relative offset in seconds, e.g. 10 or -10 (for action="seek")'] = None,
-    frames: Annotated[int | None, 'frames to step at ~30fps, -300..300, default 1 (for action="step_frame")'] = None,
-    rate: Annotated[float | None, 'playback rate 0.25..4.0 (for action="set_rate")'] = None,
-    volume: Annotated[float | None, 'volume 0.0..1.0 (for action="set_volume")'] = None,
-    captions_mode: Annotated[str, 'showing, hidden, or disabled (for action="captions")'] = '',
-    captions_track: Annotated[str | int, 'optional track index (e.g. 0 or "0") or language/label (e.g. "en") (for action="captions")'] = '',
+    action: Annotated[
+        Literal['play', 'pause', 'toggle', 'seek', 'step_frame', 'set_rate', 'mute', 'unmute', 'set_volume', 'captions'],
+        'video action',
+    ],
+    ref: Annotated[str, 'optional <video> ref'] = '',
+    video_index: Annotated[int, none_to_default(-1), '0..31; -1 = primary video'] = -1,
+    time_seconds: Annotated[float, none_to_default(-1.0), 'absolute seek seconds (>=0; -1 = unset)'] = -1.0,
+    delta_seconds: Annotated[float, none_to_default(0.0), 'relative seek seconds (for seek)'] = 0.0,
+    frames: Annotated[int, none_to_default(1), 'frames to step (-300..300, non-zero; default 1)'] = 1,
+    rate: Annotated[float, none_to_default(0.0), 'playback rate 0.25..4.0 (for set_rate)'] = 0.0,
+    volume: Annotated[float, none_to_default(-1.0), 'volume 0.0..1.0 (-1 = unset, for set_volume)'] = -1.0,
+    captions_mode: Annotated[
+        Literal['', 'showing', 'hidden', 'disabled'],
+        none_to_default(''),
+        'caption mode (for captions)',
+    ] = '',
+    captions_track: Annotated[
+        str,
+        BeforeValidator(lambda v: '' if v is None else (str(v) if isinstance(v, int) and not isinstance(v, bool) else v)),
+        'track index (e.g. "0") or lang/label (for captions)',
+    ] = '',
     tab_id: Annotated[str, _TAB_ID_HINT] = '',
 ) -> str:
     act = str(action or '').strip().lower()
@@ -1740,10 +1725,15 @@ async def browser_video_control_tool(
     ref_norm = str(ref or '').strip()
     if ref_norm and not _REF_RE.fullmatch(ref_norm):
         return 'Tool error: `ref` must be a ref from browser_snapshot or browser_video_state, like e12.'
+    idx_val: int | None = None
     if video_index is not None:
-        if isinstance(video_index, bool) or not isinstance(video_index, int) or not 0 <= video_index <= _VIDEO_INDEX_MAX:
+        if isinstance(video_index, bool) or not isinstance(video_index, int):
             return f'Tool error: `video_index` must be an integer between 0 and {_VIDEO_INDEX_MAX}.'
-    if ref_norm and video_index is not None:
+        if video_index != -1:
+            if not 0 <= video_index <= _VIDEO_INDEX_MAX:
+                return f'Tool error: `video_index` must be an integer between 0 and {_VIDEO_INDEX_MAX}.'
+            idx_val = video_index
+    if ref_norm and idx_val is not None:
         return 'Tool error: specify either `ref` or `video_index`, not both.'
 
     body: dict[str, Any] = {'action': act}
@@ -1751,16 +1741,18 @@ async def browser_video_control_tool(
     if ref_norm:
         body['ref'] = ref_norm
         gate_input['ref'] = ref_norm
-    if video_index is not None:
-        body['video_index'] = video_index
-        gate_input['video_index'] = video_index
+    if idx_val is not None:
+        body['video_index'] = idx_val
+        gate_input['video_index'] = idx_val
 
+    t_provided = time_seconds is not None and not (isinstance(time_seconds, (int, float)) and not isinstance(time_seconds, bool) and float(time_seconds) == -1.0)
+    d_provided = delta_seconds is not None and not (isinstance(delta_seconds, (int, float)) and not isinstance(delta_seconds, bool) and float(delta_seconds) == 0.0)
     if act == 'seek':
-        if time_seconds is None and delta_seconds is None:
+        if not t_provided and not d_provided:
             return 'Tool error: `seek` requires `time_seconds` or `delta_seconds`.'
-        if time_seconds is not None and delta_seconds is not None:
+        if t_provided and d_provided:
             return 'Tool error: `seek` accepts either `time_seconds` or `delta_seconds`, not both.'
-        if time_seconds is not None:
+        if t_provided:
             t_val = _valid_finite_number(time_seconds, 0.0, _VIDEO_SEEK_MAX_SECONDS)
             if t_val is None:
                 return f'Tool error: `time_seconds` must be between 0 and {int(_VIDEO_SEEK_MAX_SECONDS)}.'

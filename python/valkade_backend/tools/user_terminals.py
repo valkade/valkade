@@ -38,6 +38,7 @@ __all__ = [
     'append_user_pty_output',
     'check_user_terminals_tool',
     'clear_all_user_pty_terminals',
+    'has_active_user_pty_terminals',
     'mark_user_pty_exited',
     'register_user_pty_terminal',
     'remove_user_pty_terminal',
@@ -256,19 +257,23 @@ def _terminals_for_workspace(workspace_path: str) -> list[UserPtyTerminalSession
     return matched if matched else all_terms
 
 
+def has_active_user_pty_terminals(workspace_path: str = '') -> bool:
+    """True when at least one non-stale user PTY terminal exists (for tool gating)."""
+    return bool(_terminals_for_workspace(workspace_path))
+
+
 @tool(
     CHECK_USER_TERMINALS_NAME,
     description=describe(
-        "Check the user's active interactive PTY terminals and recent scrollback output, including the terminal tabs your own shell commands ran in (labelled `Claude: <command>`).",
-        when="you need to see what terminals the user has open, their current working directory, running dev servers, or recent shell output/errors.",
-        not_="agent-started background jobs (use `list_background_commands` / `wait_for_command`) or running new commands (use `run_command`).",
-        shape="read-only; optional `terminal_id` filters to one PTY session (e.g. `pty-...`); `tail_lines` caps recent output lines per terminal (default 80, max 500, 0 = metadata only).",
+        "Inspect the user's open PTY terminals and recent scrollback output.",
+        not_='agent background jobs (use `background_command`) or running commands (use `run_command`).',
+        shape='optional `terminal_id`; `tail_lines` (default 80, max 500, 0 = metadata only).',
     ),
 )
 @tool_errors_as_text
 def check_user_terminals_tool(
-    terminal_id: Annotated[str, 'optional PTY session id (e.g. `pty-...`); empty = all active user terminals'] = '',
-    tail_lines: Annotated[int, 'recent output lines to include per terminal (0 = list metadata only, max 500)'] = _DEFAULT_TAIL_LINES,
+    terminal_id: Annotated[str, 'optional PTY session id; empty = all'] = '',
+    tail_lines: Annotated[int, 'recent output lines per terminal (0 = metadata only, max 500)'] = _DEFAULT_TAIL_LINES,
 ) -> str:
     sid = (current_session_id.get() or '').strip()
     workspace_path = ''

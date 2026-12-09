@@ -78,6 +78,7 @@ const TOOL_SPECS: Readonly<Record<string, ToolSpec>> = {
   batch_delete_workspace_entries: { verb: 'Delete', category: 'other' },
   copy_workspace_files: { verb: 'Copy', category: 'other' },
   run_command: { verb: 'Run', category: 'run' },
+  background_command: { verb: 'Command', category: 'run' },
   wait_for_command: { verb: 'Wait', category: 'run' },
   kill_background_command: { verb: 'Stop command', category: 'run' },
   list_background_commands: { verb: 'Commands', category: 'run' },
@@ -87,6 +88,7 @@ const TOOL_SPECS: Readonly<Record<string, ToolSpec>> = {
   lsp_find_definition: { verb: 'Definition', category: 'lsp' },
   lsp_find_references: { verb: 'References', category: 'lsp' },
   lsp_get_document_symbols: { verb: 'Symbols', category: 'lsp' },
+  lsp_navigate: { verb: 'Navigate', category: 'lsp' },
   lsp_find_implementations: { verb: 'Implementations', category: 'lsp' },
   lsp_call_hierarchy: { verb: 'Call hierarchy', category: 'lsp' },
   lsp_type_hierarchy: { verb: 'Type hierarchy', category: 'lsp' },
@@ -199,7 +201,12 @@ function targetFromResult(name: string, category: ToolPillCategory, text: string
   if (image) {
     return image[1]!.trim();
   }
-  if (name === 'run_command' || name === 'wait_for_command' || name === 'kill_background_command') {
+  if (
+    name === 'run_command' ||
+    name === 'background_command' ||
+    name === 'wait_for_command' ||
+    name === 'kill_background_command'
+  ) {
     // The status line is truncated, so a long command may lose its closing backtick.
     const cmd = /Command: `([^`]+?)(?:`|…?$)/.exec(text);
     return cmd ? cmd[1]!.trim() : '';

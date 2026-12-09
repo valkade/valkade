@@ -171,13 +171,9 @@ def _perform_copy(root: Path, copies: list[CopyWorkspaceFileItem | dict], overwr
 
 
 @tool(COPY_WORKSPACE_FILES_NAME, description=describe(
-    'Copy existing workspace files to new destinations; runs immediately',
-    when='duplicating files without rewriting content',
-    not_='directory trees; moves (copy, then `delete_workspace_entries`)',
-    shape=(
-        f'each `copies` item has `source_path` + `destination_path` ({RELATIVE_PATH}); parent folders created; '
-        '`overwrite=true` to replace existing destinations'
-    ),
+    'Copy workspace files to new paths immediately (creates parent dirs)',
+    not_='directory trees',
+    shape='`copies`: `[{source_path, destination_path}]`; `overwrite=true` replaces existing',
 ))
 def copy_workspace_files(copies: list[CopyWorkspaceFileItem], overwrite: bool = False) -> str:
     blocked = mutation_tools_blocked_reason(current_session_id.get())

@@ -95,7 +95,7 @@ def test_gemma_sampling_kwargs_always_empty() -> None:
 def test_combined_suffix_gemma_has_no_family_prompt_notes() -> None:
     c = _conn(model='google/gemma-4-it', parallel=False, optimization_preset='gemma', thinking_mode='on')
     s = combined_model_prompt_suffix(c)
-    assert 'Model note (tools)' in s
+    assert 'API tool-calling channel' in s
     assert 'Model note (Gemma' not in s
     assert '<|channel>thought' not in s
     assert 'sparse experts' not in s
@@ -105,8 +105,8 @@ def test_combined_suffix_gemma_has_no_family_prompt_notes() -> None:
 def test_combined_suffix_does_not_restate_edit_semantics() -> None:
     c = _conn(model='gpt-4o', parallel=False, optimization_preset='generic', architecture_hint='auto')
     s = combined_model_prompt_suffix(c)
-    assert 'Model note (tools)' in s
-    assert 'API tool channel' in s
+    assert 'API tool-calling channel' in s
+    assert '<tool_call>' not in s
     assert '**Edit semantics' not in s
     assert '**Workspace edits:**' not in s
     assert 'land_in_workspace=true' not in s
@@ -226,30 +226,29 @@ def test_connection_max_output_tokens_override() -> None:
 def test_combined_suffix_includes_universal_tool_rules_for_non_qwen() -> None:
     c = _conn(model='gpt-4o', parallel=False, optimization_preset='generic')
     s = combined_model_prompt_suffix(c)
-    assert 'Model note (tools)' in s
-    assert 'API tool channel' in s
+    assert 'API tool-calling channel' in s
     assert 'Model note (Qwen)' not in s
-    assert 'parallel tools' not in s
+    assert 'Batch independent' not in s
 
 
 def test_combined_suffix_parallel_hint_when_parallel_enabled() -> None:
     c = _conn(model='gpt-4o', parallel=True, optimization_preset='generic')
     s = combined_model_prompt_suffix(c)
-    assert 'parallel tools' in s
+    assert 'Batch independent' in s
 
 
 def test_combined_suffix_qwen_preset_has_no_staging_note() -> None:
     c = _conn(model='local-model', parallel=True, optimization_preset='qwen')
     s = combined_model_prompt_suffix(c)
     assert 'land_in_workspace' not in s
-    assert 'Model note (tools)' in s
+    assert 'API tool-calling channel' in s
     assert 'one tool call per assistant turn' not in s
     assert '**Edit semantics' not in s
 
 
 def test_qwen_system_prompt_suffix_backward_compat() -> None:
     s = qwen_system_prompt_suffix()
-    assert 'Model note (tools)' in s
+    assert 'API tool-calling channel' in s
     assert 'land_in_workspace' not in s
     assert 'one tool call per assistant turn' not in s
     assert '**Edit semantics' not in s

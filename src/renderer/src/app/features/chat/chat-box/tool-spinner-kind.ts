@@ -42,6 +42,7 @@ const SHELL_COMMAND_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
 /** Shell / background-command tools (terminal spinner). */
 const RUN_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
   'run_command',
+  'background_command',
   'wait_for_command',
   'list_background_commands',
   'kill_background_command',
@@ -154,6 +155,7 @@ const TOOL_GLYPHS: Readonly<Record<string, ToolGlyph>> = {
   lsp_find_definition: 'definition',
   lsp_find_references: 'references',
   lsp_get_document_symbols: 'symbols',
+  lsp_navigate: 'references',
   lsp_find_implementations: 'definition',
   lsp_call_hierarchy: 'references',
   lsp_type_hierarchy: 'references',
@@ -180,6 +182,7 @@ const TOOL_GLYPHS: Readonly<Record<string, ToolGlyph>> = {
   fetch_url: 'fetch',
   browser_screenshot: 'screenshot',
   run_command: 'command',
+  background_command: 'commands',
   wait_for_command: 'wait',
   kill_background_command: 'stop-command',
   list_background_commands: 'commands',

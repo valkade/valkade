@@ -10,9 +10,7 @@ from valkade_backend.xml.namespaces import XML_EXTENSIONS
 register_pack(
     ContextPack(
         id='xml',
-        summary=(
-            'XML/XSD/XSL search-and-zoom playbook (auto on `structured_*` for XML-family files, or `activate_context`)'
-        ),
+        summary='XML/XSD/XSL structured search-and-zoom (`structured_*` tools)',
         body=dedent(
             """
             XML structured-read workflow:
@@ -25,5 +23,6 @@ register_pack(
         ).strip(),
         tool_names=('structured_overview', 'search_structured', 'read_structured_section'),
         path_suffixes=tuple(sorted(XML_EXTENSIONS)),
+        deferred_tool_names=('structured_overview', 'search_structured', 'read_structured_section'),
     )
 )

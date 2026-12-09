@@ -370,7 +370,7 @@ def fork_subagent_session(
     limits its tools and adds to its prompt.
     """
     child = SessionState(
-        workspace=dataclasses.replace(parent.workspace, semantic_index_pending=[], prompt_tree_changes=[]),
+        workspace=dataclasses.replace(parent.workspace, semantic_index_pending=[]),
         lsp=parent.lsp,
         edits=parent.edits,
     )

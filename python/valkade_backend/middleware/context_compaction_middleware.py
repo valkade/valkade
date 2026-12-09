@@ -634,9 +634,9 @@ class ContextCompactionMiddleware(AgentMiddleware):
         request, session, cc = call.request, call.session, call.cc
         window, ratio = call.window, call.ratio
         messages = call.raw_messages
-        digest, _ = build_digest(messages, session.prompt_tree_changes, digest_cap_chars(window))
+        digest, _ = build_digest(messages, digest_cap_chars(window))
         # Per request: a new one going over old files again is new work. FACTS keep the whole thread's coverage.
-        _, progress = build_digest(_current_turn(messages), (), digest_cap_chars(window))
+        _, progress = build_digest(_current_turn(messages), digest_cap_chars(window))
         notes_chars = max(len(str(cc.get('notes') or '')), notes_allowance_chars(window))
         kept = kept_messages(request.messages, cc, call.request_cap)
         old_cut = cc.get('cut_id')

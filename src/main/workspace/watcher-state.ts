@@ -22,14 +22,13 @@ export interface WorkspaceWatcherState {
   /** Debounced watch batch: one kind per path, see {@link batchedChangeKind}. */
   pendingChanges: Map<string, WorkspaceChangeKind>;
   syncVersion: number;
-  lastTree: string;
   lastSyncedAt: string | null;
   recentChanges: WorkspaceChangeRecord[];
 }
 
 /**
  * The kind a path has in a watch batch: the last one, except that writing a file just created leaves it new.
- * A plain new file arrives as created then updated, and what is new is what the frozen prompt tree needs told.
+ * A plain new file arrives as created then updated, so incremental indexers / LSP still see it as new.
  */
 export function batchedChangeKind(
   previous: WorkspaceChangeKind | undefined,

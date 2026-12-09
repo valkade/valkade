@@ -17,7 +17,6 @@ describe('buildContextCapacitySnapshot', () => {
       },
       messages,
       streamingParts,
-      workspaceContextText: 'src/\n  app/\n    shell.ts',
     });
 
     expect(snapshot.maxTokens).toBe(8_000);
@@ -36,7 +35,6 @@ describe('buildContextCapacitySnapshot', () => {
       },
       messages: [],
       streamingParts: [],
-      workspaceContextText: '',
     });
 
     expect(snapshot.maxTokens).toBe(128_000);
@@ -55,12 +53,10 @@ describe('buildContextCapacitySnapshot', () => {
       },
       messages: [{ role: 'user', text: 'x'.repeat(4000) }],
       streamingParts: [],
-      workspaceContextText: '',
       measuredPromptTokens: 42,
       measuredBaselineFallbackTokens: estimateTranscriptContextTokens({
         messages: [{ role: 'user', text: 'x'.repeat(4000) }],
         streamingParts: [],
-        workspaceContextText: '',
       }),
     });
 
@@ -77,12 +73,10 @@ describe('buildContextCapacitySnapshot', () => {
     const baseline = estimateTranscriptContextTokens({
       messages,
       streamingParts: baselineParts,
-      workspaceContextText: '',
     });
     const grown = estimateTranscriptContextTokens({
       messages,
       streamingParts: grownParts,
-      workspaceContextText: '',
     });
     expect(grown).toBeGreaterThan(baseline);
 
@@ -94,7 +88,6 @@ describe('buildContextCapacitySnapshot', () => {
       },
       messages,
       streamingParts: grownParts,
-      workspaceContextText: '',
       measuredPromptTokens: 10_000,
       measuredBaselineFallbackTokens: baseline,
     });
@@ -112,7 +105,6 @@ describe('buildContextCapacitySnapshot', () => {
       },
       messages: [{ role: 'user', text: 'hi' }],
       streamingParts: [{ streamTag: 'tool', label: 'read', text: 'z'.repeat(800) }],
-      workspaceContextText: '',
       measuredPromptTokens: 20_000,
       // Baseline as if captured when the stream was larger; UI estimate can stay high after compaction.
       measuredBaselineFallbackTokens: 50_000,

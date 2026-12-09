@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence, Set as AbstractSet
 from dataclasses import dataclass
+from typing import Any
 
 
 @dataclass(frozen=True)
 class ContextPack:
-    """Deferred playbook knowledge for a tool family or service.
+    """Deferred playbook knowledge (and optionally deferred tools) activated on demand.
 
-    ``summary`` is always advertised in the system-prompt catalog. ``body`` is
-    injected once per session when the pack activates (first matching tool use
-    or explicit ``activate_context``).
+    ``summary`` is advertised in the system-prompt catalog. ``body`` is injected once per
+    session when the pack activates (first matching tool use or explicit ``activate_context``).
+    Tools named in ``deferred_tool_names`` stay hidden from model requests until this pack
+    (or another pack listing the same tool) is activated.
     """
 
     id: str
@@ -22,6 +25,8 @@ class ContextPack:
     #: When non-empty with ``tool_names``, activation also requires the tool's
     #: ``relative_path`` argument to end with one of these suffixes (case-insensitive).
     path_suffixes: tuple[str, ...] = ()
+    #: Tool names hidden from model calls until this pack is active in the session.
+    deferred_tool_names: tuple[str, ...] = ()
 
 
 _PACKS: dict[str, ContextPack] = {}
@@ -79,17 +84,49 @@ def packs_for_tool(tool_name: str, *, relative_path: str | None = None) -> list[
     return out
 
 
-def format_context_catalog() -> str:
-    """Short always-on inventory of registered packs for the system prompt."""
+def deferred_tool_pack_ids() -> dict[str, set[str]]:
+    """Map each deferred tool name to the set of pack ids that unlock it."""
     import valkade_backend.context_packs.packs  # noqa: F401
 
-    packs = list_packs()
+    mapping: dict[str, set[str]] = {}
+    for pack in _PACKS.values():
+        for name in pack.deferred_tool_names:
+            if name:
+                mapping.setdefault(name, set()).add(pack.id)
+    return mapping
+
+
+def _entry_tool_name(tool: Any) -> str:
+    if isinstance(tool, dict):
+        fn = tool.get('function')
+        if isinstance(fn, dict) and fn.get('name'):
+            return str(fn['name'])
+        return str(tool.get('name') or '')
+    return str(getattr(tool, 'name', '') or getattr(tool, '__name__', ''))
+
+
+def filter_deferred_tools(tools: Sequence[Any], activated_packs: AbstractSet[str]) -> list[Any]:
+    """Return ``tools`` minus any deferred tool whose unlocking packs are not yet active."""
+    deferred = deferred_tool_pack_ids()
+    if not deferred:
+        return list(tools)
+    out: list[Any] = []
+    for tool in tools:
+        required_any = deferred.get(_entry_tool_name(tool))
+        if required_any and not (required_any & activated_packs):
+            continue
+        out.append(tool)
+    return out
+
+
+def format_context_catalog(*, exclude_ids: AbstractSet[str] = frozenset()) -> str:
+    """Compact inventory of registered packs for the system prompt."""
+    import valkade_backend.context_packs.packs  # noqa: F401
+
+    packs = [p for p in list_packs() if p.id not in exclude_ids]
     if not packs:
         return ''
-    lines = [
-        '- **Context packs** (workflow knowledge; auto-load on first related tool use, '
-        'or call `activate_context`):'
-    ]
+    lines = ['- **Context packs** (call `activate_context` to load guidance & unlock deferred tools):']
     for pack in packs:
         lines.append(f'  - `{pack.id}` — {pack.summary}')
     return '\n'.join(lines) + '\n'

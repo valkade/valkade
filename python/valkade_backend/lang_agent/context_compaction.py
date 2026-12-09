@@ -96,7 +96,6 @@ _REQUEST_VERBATIM_CHARS = 300
 _LAST_COMMANDS = 5
 _REPORT_EXCERPT_CHARS = 300
 _COMMAND_TEXT_CHARS = 120
-_DIGEST_CHANGES_SHOWN = 20
 
 _READ_FILE_TOOL = 'read_workspace_file'
 _WRITE_FILE_TOOL = 'write_workspace_file'
@@ -104,7 +103,7 @@ _REPLACE_LINES_TOOL = 'replace_workspace_lines'
 _REPLACE_SNIPPET_TOOL = 'replace_workspace_snippet'
 GUARDED_EDIT_TOOLS = frozenset({_WRITE_FILE_TOOL, _REPLACE_LINES_TOOL, _REPLACE_SNIPPET_TOOL})
 _RENAME_SYMBOL_TOOL = 'lsp_rename_symbol'
-_COMMAND_TOOLS = frozenset({'run_command', 'wait_for_command'})
+_COMMAND_TOOLS = frozenset({'run_command', 'background_command', 'wait_for_command'})
 _REPORT_TOOLS = frozenset({'spawn_subagent', 'wait_for_subagents'})
 _MARK_STEPS_TOOL = 'mark_build_plan_steps_complete'
 #: Cut at the head (a later part can be asked for); other results keep head and tail.
@@ -818,18 +817,8 @@ def _fit_sections(sections: list[_Section], max_chars: int) -> str:
     return '\n'.join(rendered[index] for index in range(len(filled)))
 
 
-def _changes_item(changes: Sequence[tuple[str, str]]) -> list[str]:
-    shown = changes[-_DIGEST_CHANGES_SHOWN:]
-    # A renamed path is the new name: to the tree in the prompt, it is an added path.
-    parts = [f'{"-" if kind == "deleted" else "+"} {path}' for kind, path in shown]
-    if len(changes) > len(shown):
-        parts.insert(0, f'{len(changes) - len(shown)} more')
-    return parts
-
-
 def build_digest(
     messages: Sequence[BaseMessage],
-    changes: Sequence[tuple[str, str]],
     max_chars: int,
 ) -> tuple[str, list[int]]:
     """The FACTS of a block, rebuilt from the whole thread so no event can lose them, and the progress counts.
@@ -918,7 +907,6 @@ def build_digest(
             _Section('File resets', resets),
             _Section('Sub-agent report excerpts', reports),
             _Section('Plan steps', [plan_progress] if plan_progress else [], bullets=False),
-            _Section('Workspace changes since the tree in your instructions', _changes_item(changes), bullets=False),
         ],
         max_chars,
     )

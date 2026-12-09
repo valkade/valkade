@@ -439,7 +439,6 @@ export class App implements OnInit, OnDestroy {
    * broadcasts until the user opens a workspace this session.
    */
   private holdStartupHomePage = false;
-  protected readonly workspaceContextText = signal('');
   protected readonly currentWorkspace = computed(() => {
     const id = this.currentWorkspaceId();
     return this.workspaces().find(w => w.id === id) ?? null;
@@ -815,7 +814,6 @@ export class App implements OnInit, OnDestroy {
       connection,
       messages: this.messages(),
       streamingParts: this.streamingParts(),
-      workspaceContextText: this.workspaceContextText(),
       measuredPromptTokens: this.activeMeasuredPromptTokens(),
       measuredBaselineFallbackTokens: this.activeMeasuredBaselineFallbackTokens(),
     });
@@ -1077,8 +1075,6 @@ export class App implements OnInit, OnDestroy {
             this.syncWorkspaceContext(ws.path);
           }
         }, 0);
-      } else {
-        this.workspaceContextText.set('');
       }
     });
 
@@ -3652,14 +3648,12 @@ export class App implements OnInit, OnDestroy {
     const syncToken = ++this.workspaceSyncToken;
 
     try {
-      const tree = await this.electron.readDirectoryRecursive(workspacePath);
       if (syncToken !== this.workspaceSyncToken || convId !== this.activeConversationId()) {
         return;
       }
-      this.workspaceContextText.set(tree);
       const ws = this.currentWorkspace();
       const pyId = (ws?.pythonInterpreterId ?? '').trim();
-      await this.electron.setWorkspaceContext(convId, workspacePath, tree, {
+      await this.electron.setWorkspaceContext(convId, workspacePath, '', {
         workspaceId: this.currentWorkspaceId() ?? '',
         ...(pyId ? { pythonInterpreterId: pyId } : {}),
       });
@@ -3806,7 +3800,6 @@ export class App implements OnInit, OnDestroy {
     return estimateTranscriptContextTokens({
       messages: this.messages(),
       streamingParts: this.streamingParts(),
-      workspaceContextText: this.workspaceContextText(),
     });
   }
 

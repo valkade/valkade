@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from langchain_core.tools import tool
 
@@ -34,6 +34,7 @@ LSP_IMPLEMENTATIONS_NAME = 'lsp_find_implementations'
 LSP_WORKSPACE_SYMBOLS_NAME = 'lsp_workspace_symbols'
 LSP_CALL_HIERARCHY_NAME = 'lsp_call_hierarchy'
 LSP_TYPE_HIERARCHY_NAME = 'lsp_type_hierarchy'
+LSP_NAVIGATE_NAME = 'lsp_navigate'
 
 __all__ = [
     'LSP_GET_DIAGNOSTICS_NAME',
@@ -45,6 +46,7 @@ __all__ = [
     'LSP_WORKSPACE_SYMBOLS_NAME',
     'LSP_CALL_HIERARCHY_NAME',
     'LSP_TYPE_HIERARCHY_NAME',
+    'LSP_NAVIGATE_NAME',
     'LSP_READ_TOOLS',
 ]
 
@@ -303,21 +305,17 @@ _NAMED_LOCATION_LIMIT = 50
 
 
 @tool(LSP_GET_DIAGNOSTICS_NAME, description=describe(
-    'Return LSP diagnostics for one file, or every cached diagnostic when `relative_path` is empty '
-    '(the result says whether Python files never opened are included)',
+    'Return LSP diagnostics for one file, or all cached diagnostics when `relative_path` is empty',
     when='checking errors after edits or auditing workspace health',
-    shape=f'{_LSP_EXTENSIONS}; always checked against the file on disk; `refresh_active_document=true` forces a new analysis pass',
+    shape=f'{_LSP_EXTENSIONS}; `refresh_active_document=true` forces re-analysis',
 ))
 def lsp_get_diagnostics(
     relative_path: Annotated[str, f'{RELATIVE_PATH}; empty = all cached'] = '',
-    refresh_active_document: Annotated[bool, 'force the server to re-analyze even if the file is unchanged'] = False,
-    encoding: Annotated[str, 'empty = Settings default'] = '',
+    refresh_active_document: Annotated[bool, 'force re-analysis'] = False,
 ) -> str:
     rel = normalize_relative_posix_path(relative_path)
     try:
-        enc = validate_workspace_encoding(
-            (encoding or '').strip() or (runtime_config.tools.default_workspace_encoding or 'utf-8')
-        )
+        enc = _default_encoding()
         if rel:
             rel2, server = _require_lsp_read_path(rel)
             return _file_diagnostics(
@@ -335,10 +333,7 @@ def lsp_get_diagnostics(
         return _format_lsp_tool_error('diagnostics lookup', exc, relative_path=rel, server=srv)
 
 
-@tool(LSP_HOVER_NAME, description=describe('Resolve LSP hover information at a line/character position.',
-        when='need type docs or quick symbol context at cursor.',
-        not_='whole-file reads (use `read_workspace_file`).',
-        shape=_POSITION,))
+@tool(LSP_HOVER_NAME, description=describe('Get LSP type/doc hover info at a position.', shape=_POSITION))
 def lsp_hover(
     relative_path: Annotated[str, RELATIVE_PATH],
     line: Annotated[int, '1-based line'],
@@ -359,10 +354,7 @@ def lsp_hover(
         return _format_lsp_tool_error('hover lookup', exc, relative_path=relative_path, server=srv)
 
 
-@tool(LSP_DEFINITION_NAME, description=describe('Find the definition location for the symbol at a line/character position.',
-        when='jumping to where a symbol is declared.',
-        not_='listing all symbols (use `lsp_get_document_symbols`).',
-        shape=_POSITION,))
+@tool(LSP_DEFINITION_NAME, description=describe('Jump to the definition of the symbol at a position.', shape=_POSITION))
 def lsp_find_definition(
     relative_path: Annotated[str, RELATIVE_PATH],
     line: Annotated[int, '1-based line'],
@@ -380,15 +372,12 @@ def lsp_find_definition(
         return _format_lsp_tool_error('definition lookup', exc, relative_path=relative_path, server=srv)
 
 
-@tool(LSP_REFERENCES_NAME, description=describe('Find references for the symbol at a line/character position.',
-        when='tracing usages or impact of a symbol.',
-        not_='text grep across the repo (use `search_workspace`).',
-        shape=f'{_POSITION}; `include_declaration` adds the definition site',))
+@tool(LSP_REFERENCES_NAME, description=describe('Find references to the symbol at a position.', not_='text grep (use `search_workspace`).', shape=_POSITION))
 def lsp_find_references(
     relative_path: Annotated[str, RELATIVE_PATH],
     line: Annotated[int, '1-based line'],
     character: Annotated[int, '1-based column'],
-    include_declaration: Annotated[bool, 'also list the definition site'] = False,
+    include_declaration: Annotated[bool, 'include definition site'] = False,
 ) -> str:
 
     try:
@@ -402,12 +391,7 @@ def lsp_find_references(
         return _format_lsp_tool_error('reference lookup', exc, relative_path=relative_path, server=srv)
 
 
-@tool(LSP_DOCUMENT_SYMBOLS_NAME, description=describe(
-    'List document symbols for a file using the active LSP session.',
-    when='need a structural outline before reading or editing.',
-    not_='cross-file search (use `search_workspace` or `lsp_find_references`).',
-    shape=_LSP_EXTENSIONS,
-))
+@tool(LSP_DOCUMENT_SYMBOLS_NAME, description=describe('List document symbols (outline) for a file.', shape=_LSP_EXTENSIONS))
 def lsp_get_document_symbols(relative_path: Annotated[str, RELATIVE_PATH]) -> str:
 
     try:
@@ -460,98 +444,88 @@ def _feature_lookup(
     return f'{title}: nothing found for `{rel}` at {line}:{character}.'
 
 
-@tool(LSP_IMPLEMENTATIONS_NAME, description=describe(
-    'Find implementations or overrides of the symbol at a line/character position.',
-    when='finding which subclasses override a method or implement an interface.',
-    not_='plain usages (use `lsp_find_references`).',
+def _lsp_navigate_impl(action: str, relative_path: str, line: int, character: int) -> str:
+    act = str(action or '').strip().lower()
+    if act == 'implementations':
+        spec = ('implementation', 'implementationProvider', 'Implementations', None, 'implementation lookup')
+    elif act == 'callers':
+        spec = ('callHierarchy', 'callHierarchyProvider', 'Callers', {'direction': 'incoming'}, 'call hierarchy lookup')
+    elif act == 'callees':
+        spec = ('callHierarchy', 'callHierarchyProvider', 'Callees', {'direction': 'outgoing'}, 'call hierarchy lookup')
+    elif act == 'supertypes':
+        spec = ('typeHierarchy', 'typeHierarchyProvider', 'Supertypes', {'direction': 'supertypes'}, 'type hierarchy lookup')
+    elif act == 'subtypes':
+        spec = ('typeHierarchy', 'typeHierarchyProvider', 'Subtypes', {'direction': 'subtypes'}, 'type hierarchy lookup')
+    else:
+        return 'Tool error: `action` must be implementations, callers, callees, supertypes, or subtypes.'
+    feature, provider, title, params, op_label = spec
+    try:
+        return _feature_lookup(
+            relative_path,
+            int(line),
+            int(character),
+            feature=feature,
+            provider=provider,
+            title=title,
+            params=params,
+        )
+    except Exception as exc:
+        srv = lsp_server_for_path(normalize_relative_posix_path(relative_path))
+        return _format_lsp_tool_error(op_label, exc, relative_path=relative_path, server=srv)
+
+
+@tool(LSP_NAVIGATE_NAME, description=describe(
+    'Inspect implementations, call hierarchy (callers/callees), or type hierarchy (supertypes/subtypes) at a position.',
     shape=_POSITION,
 ))
+def lsp_navigate(
+    action: Annotated[Literal['implementations', 'callers', 'callees', 'supertypes', 'subtypes'], 'hierarchy or implementation lookup'],
+    relative_path: Annotated[str, RELATIVE_PATH],
+    line: Annotated[int, '1-based line'],
+    character: Annotated[int, '1-based column'],
+) -> str:
+    return _lsp_navigate_impl(action, relative_path, line, character)
+
+
+@tool(LSP_IMPLEMENTATIONS_NAME, description=describe('Find implementations or overrides at a position.', shape=_POSITION))
 def lsp_find_implementations(
     relative_path: Annotated[str, RELATIVE_PATH],
     line: Annotated[int, '1-based line'],
     character: Annotated[int, '1-based column'],
 ) -> str:
-
-    try:
-        return _feature_lookup(
-            relative_path,
-            int(line),
-            int(character),
-            feature='implementation',
-            provider='implementationProvider',
-            title='Implementations',
-        )
-    except Exception as exc:
-        srv = lsp_server_for_path(normalize_relative_posix_path(relative_path))
-        return _format_lsp_tool_error('implementation lookup', exc, relative_path=relative_path, server=srv)
+    return _lsp_navigate_impl('implementations', relative_path, line, character)
 
 
-@tool(LSP_CALL_HIERARCHY_NAME, description=describe(
-    'List the direct callers or callees of the function at a line/character position.',
-    when='tracing who calls a function or what it calls, one level at a time.',
-    not_='every textual usage (use `lsp_find_references`).',
-    shape=f'{_POSITION}; `direction` is `incoming` (callers) or `outgoing` (callees)',
-))
+@tool(LSP_CALL_HIERARCHY_NAME, description=describe('List callers or callees at a position.', shape=_POSITION))
 def lsp_call_hierarchy(
     relative_path: Annotated[str, RELATIVE_PATH],
     line: Annotated[int, '1-based line'],
     character: Annotated[int, '1-based column'],
-    direction: Annotated[str, '`incoming` = callers, `outgoing` = callees'] = 'incoming',
+    direction: Annotated[Literal['incoming', 'outgoing'], 'incoming=callers, outgoing=callees'] = 'incoming',
 ) -> str:
-
-    try:
-        outgoing = (direction or '').strip().lower() == 'outgoing'
-        return _feature_lookup(
-            relative_path,
-            int(line),
-            int(character),
-            feature='callHierarchy',
-            provider='callHierarchyProvider',
-            title='Callees' if outgoing else 'Callers',
-            params={'direction': 'outgoing' if outgoing else 'incoming'},
-        )
-    except Exception as exc:
-        srv = lsp_server_for_path(normalize_relative_posix_path(relative_path))
-        return _format_lsp_tool_error('call hierarchy lookup', exc, relative_path=relative_path, server=srv)
+    act: Literal['callers', 'callees'] = 'callees' if str(direction or '').strip().lower() == 'outgoing' else 'callers'
+    return _lsp_navigate_impl(act, relative_path, line, character)
 
 
-@tool(LSP_TYPE_HIERARCHY_NAME, description=describe(
-    'List the direct supertypes or subtypes of the class at a line/character position.',
-    when='walking a class inheritance tree.',
-    shape=f'{_POSITION}; `direction` is `supertypes` or `subtypes`',
-))
+@tool(LSP_TYPE_HIERARCHY_NAME, description=describe('List supertypes or subtypes at a position.', shape=_POSITION))
 def lsp_type_hierarchy(
     relative_path: Annotated[str, RELATIVE_PATH],
     line: Annotated[int, '1-based line'],
     character: Annotated[int, '1-based column'],
-    direction: Annotated[str, '`supertypes` or `subtypes`'] = 'supertypes',
+    direction: Annotated[Literal['supertypes', 'subtypes'], 'supertypes or subtypes'] = 'supertypes',
 ) -> str:
-
-    try:
-        subtypes = (direction or '').strip().lower() == 'subtypes'
-        return _feature_lookup(
-            relative_path,
-            int(line),
-            int(character),
-            feature='typeHierarchy',
-            provider='typeHierarchyProvider',
-            title='Subtypes' if subtypes else 'Supertypes',
-            params={'direction': 'subtypes' if subtypes else 'supertypes'},
-        )
-    except Exception as exc:
-        srv = lsp_server_for_path(normalize_relative_posix_path(relative_path))
-        return _format_lsp_tool_error('type hierarchy lookup', exc, relative_path=relative_path, server=srv)
+    act: Literal['supertypes', 'subtypes'] = 'subtypes' if str(direction or '').strip().lower() == 'subtypes' else 'supertypes'
+    return _lsp_navigate_impl(act, relative_path, line, character)
 
 
 @tool(LSP_WORKSPACE_SYMBOLS_NAME, description=describe(
-    'Find classes, functions and other symbols by name across the workspace.',
-    when='you know a symbol name but not which file declares it.',
-    not_='free-text search (use `search_workspace`).',
-    shape='`relative_path` is any file in the target language and picks the language server',
+    'Search symbols by name across the workspace.',
+    not_='free-text grep (use `search_workspace`).',
+    shape='`relative_path` picks the language server',
 ))
 def lsp_workspace_symbols(
-    relative_path: Annotated[str, f'{RELATIVE_PATH}; any file in the target language'],
-    query: Annotated[str, 'symbol name or part of it'],
+    relative_path: Annotated[str, f'{RELATIVE_PATH}; any file in target language'],
+    query: Annotated[str, 'symbol name or fragment'],
 ) -> str:
 
     try:
@@ -574,8 +548,6 @@ LSP_READ_TOOLS: list[Any] = [
     lsp_find_definition,
     lsp_find_references,
     lsp_get_document_symbols,
-    lsp_find_implementations,
-    lsp_call_hierarchy,
-    lsp_type_hierarchy,
+    lsp_navigate,
     lsp_workspace_symbols,
 ]
