@@ -1,6 +1,6 @@
 {
   "name": "valkade",
-  "version": "0.7.5",
+  "version": "0.7.6",
   "description": "ValkAde — Your local-first agentic dev environment.",
   "main": "dist/main/index.js",
   "private": true,
