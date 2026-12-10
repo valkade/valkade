@@ -14,6 +14,7 @@ const tty = vi.hoisted(() => ({
   prepareCall: vi.fn(),
   setBackgroundId: vi.fn(),
   killBackground: vi.fn(),
+  hasPendingCalls: vi.fn(() => false),
 }));
 
 vi.mock('./claude-tty', () => ({
@@ -23,6 +24,7 @@ vi.mock('./claude-tty', () => ({
     prepareCall: tty.prepareCall,
     setBackgroundId: tty.setBackgroundId,
     killBackground: tty.killBackground,
+    hasPendingCalls: tty.hasPendingCalls,
   }),
 }));
 
@@ -338,6 +340,14 @@ describe('Claude Code turns with Claude terminals', () => {
       message: { content: [{ type: 'tool_use', id: 'toolu_bg', name: 'Bash', input: { command: 'npm run dev', run_in_background: true } }] },
     });
     t.write({
+      type: 'system',
+      subtype: 'task_started',
+      task_id: 'bash_9',
+      tool_use_id: 'toolu_bg',
+      is_backgrounded: true,
+      task_type: 'local_bash',
+    });
+    t.write({
       type: 'user',
       message: {
         content: [
@@ -353,5 +363,114 @@ describe('Claude Code turns with Claude terminals', () => {
     expect(tty.setBackgroundId).toHaveBeenCalledWith('conv-tty', 'toolu_bg', 'bash_9');
     expect(tty.killBackground).toHaveBeenCalledWith('conv-tty', 'bash_9');
     await t.finish();
+  });
+
+  it('keeps the full post-result exit grace while a wrapped helper call is still pending', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      tty.hasPendingCalls.mockReturnValue(true);
+      const fake = createFakeChild();
+      const kill = vi.fn(() => true);
+      Object.assign(fake.child, { pid: undefined, kill });
+      const spawned = new Promise<void>((resolve) => {
+        setClaudeCliSpawnForTests((() => {
+          setImmediate(resolve);
+          return fake.child;
+        }) as unknown as typeof import('child_process').spawn);
+      });
+      const provider = createPinnedClaudeCliProvider();
+      provider.claudeCli = {
+        ...DEFAULT_CLAUDE_CLI_SETTINGS,
+        captureTurnDiffs: false,
+        bridgeWorkspaceTools: false,
+        interactiveTerminal: 'all',
+      };
+      const turn = runClaudeCliChatTurn({
+        conversationId: 'conv-tty',
+        message: 'Start server',
+        provider,
+        applyMode: true,
+        autoApplyMode: true,
+        composerMode: 'agent',
+        allowWebAccess: false,
+        workspaceRoot: workspace,
+        workspaceNotes: [],
+        signal: new AbortController().signal,
+        emit: () => {},
+      });
+      await spawned;
+      const write = (line: Record<string, unknown>): void => void fake.stdout.write(`${JSON.stringify(line)}\n`);
+      write({
+        type: 'system',
+        subtype: 'background_tasks_changed',
+        tasks: [{ task_id: 'b_srv', task_type: 'local_bash', description: 'Dev server' }],
+      });
+      write({ type: 'result', result: 'Started.', is_error: false });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(fake.child.stdin!.writableEnded).toBe(true);
+      // Still within the 5s grace because a prepared helper call has not connected yet.
+      expect(kill).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(4_500);
+      expect(kill).toHaveBeenCalled();
+      expect(await turn).toBe('completed');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('records early background ids from task_started on subagent turns too', async () => {
+    const fake = createFakeChild();
+    const spawned = new Promise<void>((resolve) => {
+      setClaudeCliSpawnForTests((() => {
+        setImmediate(resolve);
+        return fake.child;
+      }) as unknown as typeof import('child_process').spawn);
+    });
+    const provider = createPinnedClaudeCliProvider();
+    provider.claudeCli = {
+      ...DEFAULT_CLAUDE_CLI_SETTINGS,
+      captureTurnDiffs: false,
+      bridgeWorkspaceTools: false,
+      interactiveTerminal: 'all',
+    };
+    const turn = runClaudeCliChatTurn({
+      conversationId: 'conv-tty',
+      message: 'Start background task',
+      provider,
+      applyMode: true,
+      autoApplyMode: true,
+      composerMode: 'agent',
+      allowWebAccess: false,
+      workspaceRoot: workspace,
+      workspaceNotes: [],
+      signal: new AbortController().signal,
+      emit: () => {},
+      subagent: {
+        parentConversationId: 'conv-parent',
+        parentTurnId: 'turn-1',
+        name: 'Builder',
+        role: {
+          name: 'Builder',
+          readOnly: false,
+          tools: ['read', 'edit', 'commands'],
+        },
+      },
+    });
+    await spawned;
+    fake.stdout.write(
+      `${JSON.stringify({
+        type: 'system',
+        subtype: 'task_started',
+        task_id: 'bash_sub',
+        tool_use_id: 'toolu_sub_bg',
+        is_backgrounded: true,
+        task_type: 'local_bash',
+      })}\n`,
+    );
+    await waitFor(() => tty.setBackgroundId.mock.calls.length > 0);
+    expect(tty.setBackgroundId).toHaveBeenCalledWith('conv-tty', 'toolu_sub_bg', 'bash_sub');
+    fake.stdout.write(`${JSON.stringify({ type: 'result', result: 'Done.', is_error: false })}\n`);
+    fake.finish(0);
+    expect(await turn).toBe('completed');
   });
 });

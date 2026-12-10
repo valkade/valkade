@@ -201,7 +201,9 @@ export function buildWrappedCommand(
   const cwdFile = psQuote(files.cwdFile);
   return [
     "$env:ELECTRON_RUN_AS_NODE = '1'",
-    `& ${psQuote(execPath)} ${psQuote(helperPath)} ${psQuote(callKey)} ${psQuote(files.metaPath)}`,
+    // Pipe through `Write-Output` so Windows PowerShell waits for GUI-subsystem Electron binaries
+    // (`ValkAde.exe` / `electron.exe`), streams stdout (including under redirection), and sets `$LASTEXITCODE`.
+    `& ${psQuote(execPath)} ${psQuote(helperPath)} ${psQuote(callKey)} ${psQuote(files.metaPath)} | Write-Output`,
     '$__vtEc = $LASTEXITCODE',
     'Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue',
     `if (Test-Path -LiteralPath ${cwdFile}) { $__vtCwd = (Get-Content -LiteralPath ${cwdFile} -Raw); if ($__vtCwd) { Set-Location -LiteralPath $__vtCwd.Trim() }; Remove-Item -LiteralPath ${cwdFile} -ErrorAction SilentlyContinue }`,

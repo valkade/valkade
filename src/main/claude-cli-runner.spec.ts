@@ -2055,6 +2055,241 @@ function attachFakeSpawn(
     }
   });
 
+  it('ends promptly when a background shell remains at result and ignores post-result control requests without hanging', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const fake = createFakeChildProcess();
+      const kill = vi.fn(() => true);
+      Object.assign(fake.child, { pid: undefined, kill });
+      configureClaudeCliStatusForTests({ resolveExe: async () => '/usr/local/bin/claude' });
+      const spawned = attachFakeSpawn(fake);
+      const provider = createPinnedClaudeCliProvider();
+      provider.claudeCli = { ...DEFAULT_CLAUDE_CLI_SETTINGS, captureTurnDiffs: false, bridgeWorkspaceTools: false };
+      const emitted: ParsedAgentStreamPayload[] = [];
+
+      const turn = runClaudeCliChatTurn({
+        conversationId: 'conv-bg-shell-linger',
+        message: 'Start dev server',
+        provider,
+        applyMode: true,
+        autoApplyMode: false,
+        composerMode: 'agent',
+        allowWebAccess: false,
+        workspaceRoot: null,
+        workspaceNotes: [],
+        signal: new AbortController().signal,
+        emit: (p) => emitted.push(p),
+      });
+      await spawned;
+      const write = (line: Record<string, unknown>): void => void fake.stdout.write(`${JSON.stringify(line)}\n`);
+      write({
+        type: 'system',
+        subtype: 'background_tasks_changed',
+        tasks: [{ task_id: 'b_srv', task_type: 'local_bash', description: 'Dev server' }],
+      });
+      write({ type: 'assistant', message: { content: [{ type: 'text', text: 'Dev server started.' }] } });
+      write({ type: 'result', result: 'Dev server started.', is_error: false });
+      // A fast background task finishes right after result and tries to start a follow-up turn
+      // with a permission prompt while stdin is already closed: it must neither leak nor deadlock.
+      write({ type: 'assistant', message: { content: [{ type: 'text', text: 'Should be ignored.' }] } });
+      write({
+        type: 'control_request',
+        request_id: 'req-late',
+        request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'echo late' } },
+      });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(fake.child.stdin!.writableEnded).toBe(true);
+      expect(kill).toHaveBeenCalled();
+      expect(await turn).toBe('completed');
+      expect(emitted.some((e) => e.type === 'accept_command')).toBe(false);
+      expect(emitted.filter((e) => e.type === 'chunk').map((e) => (e.type === 'chunk' ? e.delta : '')).join('')).toBe(
+        'Dev server started.',
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not re-arm idleCloseTimer when background shells change during a follow-up reply', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const fake = createFakeChildProcess();
+      configureClaudeCliStatusForTests({ resolveExe: async () => '/usr/local/bin/claude' });
+      const spawned = attachFakeSpawn(fake);
+      const provider = createPinnedClaudeCliProvider();
+      provider.claudeCli = { ...DEFAULT_CLAUDE_CLI_SETTINGS, captureTurnDiffs: false, bridgeWorkspaceTools: false };
+      const emitted: ParsedAgentStreamPayload[] = [];
+      let questionRequestId = '';
+
+      const turn = runClaudeCliChatTurn({
+        conversationId: 'conv-bg-agent-and-shell',
+        message: 'Explore and run dev server',
+        provider,
+        applyMode: true,
+        autoApplyMode: true,
+        composerMode: 'agent',
+        allowWebAccess: false,
+        workspaceRoot: null,
+        workspaceNotes: [],
+        signal: new AbortController().signal,
+        emit: (p) => {
+          emitted.push(p);
+          if (p.type === 'agent_question') {
+            questionRequestId = p.agentQuestion.requestId;
+          }
+        },
+      });
+      await spawned;
+      const write = (line: Record<string, unknown>): void => void fake.stdout.write(`${JSON.stringify(line)}\n`);
+      const tick = () => vi.advanceTimersByTimeAsync(10);
+
+      write({
+        type: 'system',
+        subtype: 'background_tasks_changed',
+        tasks: [
+          { task_id: 'a1', task_type: 'local_agent' },
+          { task_id: 'b1', task_type: 'local_bash' },
+        ],
+      });
+      write({ type: 'result', result: 'Working in background.', is_error: false });
+      await tick();
+
+      // Background agent finishes while the background shell is still running.
+      write({
+        type: 'system',
+        subtype: 'background_tasks_changed',
+        tasks: [{ task_id: 'b1', task_type: 'local_bash' }],
+      });
+      await tick();
+
+      // Claude starts its follow-up reply with a question card.
+      write({ type: 'assistant', message: { content: [{ type: 'text', text: 'Need input.' }] } });
+      write({
+        type: 'control_request',
+        request_id: 'req-shell-q',
+        request: {
+          subtype: 'can_use_tool',
+          tool_name: 'AskUserQuestion',
+          input: { questions: [{ question: 'Continue?', options: [{ label: 'Yes' }, { label: 'No' }] }] },
+        },
+      });
+      await tick();
+      expect(questionRequestId).toBe('req-shell-q');
+
+      // While the user is still reading the question card, the background shell exits.
+      // This must not re-arm idleCloseTimer or emit a duplicate background_wait: false.
+      write({ type: 'system', subtype: 'background_tasks_changed', tasks: [] });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(fake.child.stdin!.writableEnded).toBe(false);
+      expect(emitted.filter((e) => e.type === 'background_wait')).toEqual([
+        { type: 'background_wait', waiting: true },
+        { type: 'background_wait', waiting: false },
+      ]);
+
+      resolveClaudeCliQuestion('conv-bg-agent-and-shell', 'req-shell-q', 'submit', [
+        { questionId: 'cc-q-1', optionId: 'cc-q-1-opt-1' },
+      ]);
+      await tick();
+      write({ type: 'result', result: 'Done.', is_error: false });
+      await tick();
+      expect(fake.child.stdin!.writableEnded).toBe(true);
+      fake.finish(0);
+      expect(await turn).toBe('completed');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('ignores trailing sub-agent frames when waiting for a follow-up reply after background agents finish', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const fake = createFakeChildProcess();
+      const kill = vi.fn(() => true);
+      Object.assign(fake.child, { pid: undefined, kill });
+      configureClaudeCliStatusForTests({ resolveExe: async () => '/usr/local/bin/claude' });
+      const spawned = attachFakeSpawn(fake);
+      const provider = createPinnedClaudeCliProvider();
+      provider.claudeCli = { ...DEFAULT_CLAUDE_CLI_SETTINGS, captureTurnDiffs: false, bridgeWorkspaceTools: false };
+
+      const turn = runClaudeCliChatTurn({
+        conversationId: 'conv-bg-subagent-trailing',
+        message: 'Explore in background',
+        provider,
+        applyMode: true,
+        autoApplyMode: true,
+        composerMode: 'agent',
+        allowWebAccess: false,
+        workspaceRoot: null,
+        workspaceNotes: [],
+        signal: new AbortController().signal,
+        emit: () => {},
+      });
+      await spawned;
+      const write = (line: Record<string, unknown>): void => void fake.stdout.write(`${JSON.stringify(line)}\n`);
+      const tick = () => vi.advanceTimersByTimeAsync(10);
+
+      write({ type: 'system', subtype: 'background_tasks_changed', tasks: [{ task_id: 'a1', task_type: 'local_agent' }] });
+      write({ type: 'result', result: 'Started.', is_error: false });
+      await tick();
+      write({ type: 'system', subtype: 'background_tasks_changed', tasks: [] });
+      await tick();
+      // A late sub-agent frame arrives after background_tasks_changed; it must not cancel idleCloseTimer.
+      write({
+        type: 'assistant',
+        parent_tool_use_id: 'tu-agent',
+        message: { content: [{ type: 'text', text: 'Late sub-agent output.' }] },
+      });
+      await vi.advanceTimersByTimeAsync(25_500);
+      expect(fake.child.stdin!.writableEnded).toBe(true);
+      expect(kill).toHaveBeenCalled();
+      expect(await turn).toBe('completed');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('exits cleanly without plan-revising side effects if Claude exits while ExitPlanMode is pending', async () => {
+    const fake = createFakeChildProcess();
+    configureClaudeCliStatusForTests({ resolveExe: async () => '/usr/local/bin/claude' });
+    const spawned = attachFakeSpawn(fake);
+    const provider = createPinnedClaudeCliProvider();
+    provider.claudeCli = { ...DEFAULT_CLAUDE_CLI_SETTINGS, captureTurnDiffs: false, bridgeWorkspaceTools: false };
+    const emitted: ParsedAgentStreamPayload[] = [];
+
+    const turn = runClaudeCliChatTurn({
+      conversationId: 'conv-plan-child-exit',
+      message: 'Plan this',
+      provider,
+      applyMode: true,
+      autoApplyMode: false,
+      composerMode: 'plan',
+      allowWebAccess: false,
+      workspaceRoot: null,
+      workspaceNotes: [],
+      signal: new AbortController().signal,
+      emit: (p) => emitted.push(p),
+    });
+    await spawned;
+    fake.stdout.write(
+      `${JSON.stringify({
+        type: 'control_request',
+        request_id: 'req-plan-crash',
+        request: { subtype: 'can_use_tool', tool_name: 'ExitPlanMode', input: { plan: 'Step 1' } },
+      })}\n`,
+    );
+    await new Promise((r) => setTimeout(r, 15));
+    expect(emitted.some((e) => e.type === 'plan_confirm')).toBe(true);
+
+    // Child crashes while the user has not responded yet: turn must settle cleanly with no control_response.
+    fake.finish(1);
+    expect(await turn).toBe('error');
+    expect(fake.stdinLines.some((line) => line.includes('req-plan-crash'))).toBe(false);
+    const stages = emitted
+      .filter((e): e is Extract<ParsedAgentStreamPayload, { type: 'plan_progress' }> => e.type === 'plan_progress')
+      .map((e) => e.progress.stage);
+    expect(stages).not.toContain('planning');
+  });
+
   it('uses per-step message.usage instead of cumulative result.usage for context window token_usage', async () => {
     const fake = createFakeChildProcess();
     configureClaudeCliStatusForTests({ resolveExe: async () => '/usr/local/bin/claude' });

@@ -108,6 +108,8 @@ interface PendingCall {
   command: string;
   description?: string;
   background: boolean;
+  /** Recorded when Claude reports a background task id before the helper connects to `/claude-tty/run`. */
+  backgroundId?: string;
   subagentName?: string;
   predicted: boolean;
   files: CallFiles;
@@ -161,6 +163,8 @@ export function terminalEnv(env: Record<string, string>): NodeJS.ProcessEnv {
 export class ClaudeTtyManager {
   private readonly turns = new Map<string, Turn>();
   private readonly calls = new Map<string, PendingCall>();
+  /** Unclaimed call keys stopped via `TaskStop` before the helper connected (mapped to cancelledAt). */
+  private readonly cancelledCalls = new Map<string, number>();
   private readonly sessions = new Map<string, Session>();
   /** `${conversationId}\0${backgroundId}` → session id. */
   private readonly backgroundSessions = new Map<string, string>();
@@ -194,6 +198,11 @@ export class ClaudeTtyManager {
 
   hasTurn(turnKey: string): boolean {
     return this.turns.has(turnKey);
+  }
+
+  /** True while at least one prepared call from `turnKey` has not yet connected via the helper. */
+  hasPendingCalls(turnKey: string): boolean {
+    return (this.turns.get(turnKey)?.callKeys.size ?? 0) > 0;
   }
 
   /**
@@ -259,6 +268,13 @@ export class ClaudeTtyManager {
 
   /** The helper asked to run `callKey`: start the terminal and stream to `sink` until it exits. */
   run(callKey: string, request: { cwd: string; env: Record<string, string> }, sink: RunSink): { sessionId: string } | null {
+    if (this.cancelledCalls.delete(callKey)) {
+      // `TaskStop` cancelled this call before the helper connected: return an interrupted result
+      // instead of `fallback`, which would otherwise race `removeCallFiles` and run the command plain.
+      sink.send({ type: 'result', exitCode: 130 });
+      sink.end();
+      return null;
+    }
     const call = this.calls.get(callKey);
     if (!call) {
       sink.send({ type: 'fallback', reason: 'unknown call' });
@@ -316,6 +332,10 @@ export class ClaudeTtyManager {
     };
     this.sessions.set(sessionId, session);
     this.toolUseSessions.set(call.toolUseId, sessionId);
+    if (call.backgroundId) {
+      session.backgroundId = call.backgroundId;
+      this.backgroundSessions.set(`${call.conversationId}\0${call.backgroundId}`, sessionId);
+    }
 
     // Tell the dock first: the PTY's first output follows on the same channel.
     this.deps.notify({ session: { ...session.info }, ...(call.predicted ? { reveal: true } : {}) });
@@ -378,15 +398,27 @@ export class ClaudeTtyManager {
 
   /** Claude reported the background id of a command (`run_in_background`, or moved there by its timeout). */
   setBackgroundId(conversationId: string, toolUseId: string, backgroundId: string): void {
-    const sessionId = this.toolUseSessions.get(toolUseId);
-    const session = sessionId ? this.sessions.get(sessionId) : undefined;
-    if (!session || !backgroundId) {
+    if (!backgroundId || !toolUseId) {
       return;
     }
-    session.backgroundId = backgroundId;
-    this.backgroundSessions.set(`${conversationId}\0${backgroundId}`, session.info.sessionId);
-    if (this.isLive(session) && !session.info.visible) {
-      this.update(session, { visible: true });
+    const sessionId = this.toolUseSessions.get(toolUseId);
+    const session = sessionId ? this.sessions.get(sessionId) : undefined;
+    if (session) {
+      session.backgroundId = backgroundId;
+      this.backgroundSessions.set(`${conversationId}\0${backgroundId}`, session.info.sessionId);
+      if (this.isLive(session) && !session.info.visible) {
+        this.update(session, { visible: true });
+      }
+      return;
+    }
+    // `run_in_background: true` reports its task id immediately, before the helper finishes booting
+    // and connects to `/claude-tty/run`: stash it on the pending call so `run()` binds it on arrival.
+    for (const call of this.calls.values()) {
+      if (call.toolUseId === toolUseId && call.conversationId === conversationId) {
+        call.backgroundId = backgroundId;
+        call.background = true;
+        return;
+      }
     }
   }
 
@@ -394,11 +426,20 @@ export class ClaudeTtyManager {
   killBackground(conversationId: string, backgroundId: string): boolean {
     const key = `${conversationId}\0${backgroundId}`;
     const sessionId = this.backgroundSessions.get(key);
-    if (!sessionId) {
-      return false;
+    if (sessionId) {
+      this.backgroundSessions.delete(key);
+      return this.kill(sessionId);
     }
-    this.backgroundSessions.delete(key);
-    return this.kill(sessionId);
+    for (const [callKey, call] of this.calls) {
+      if (call.conversationId === conversationId && call.backgroundId === backgroundId) {
+        this.calls.delete(callKey);
+        this.turns.get(call.turnKey)?.callKeys.delete(callKey);
+        this.cancelledCalls.set(callKey, this.deps.now());
+        void removeCallFiles(call.files);
+        return true;
+      }
+    }
+    return false;
   }
 
   /** End a running command; `byUser` when the user pressed Stop on its tab (Claude is told). */
@@ -458,7 +499,10 @@ export class ClaudeTtyManager {
     }
     this.sessions.clear();
     this.calls.clear();
+    this.cancelledCalls.clear();
     this.turns.clear();
+    this.backgroundSessions.clear();
+    this.toolUseSessions.clear();
   }
 
   // ── internals ──────────────────────────────────────────────────────────────────────────────────
@@ -576,6 +620,11 @@ export class ClaudeTtyManager {
         this.calls.delete(key);
         this.turns.get(call.turnKey)?.callKeys.delete(key);
         void removeCallFiles(call.files);
+      }
+    }
+    for (const [key, cancelledAt] of this.cancelledCalls) {
+      if (cancelledAt < cutoff) {
+        this.cancelledCalls.delete(key);
       }
     }
   }
