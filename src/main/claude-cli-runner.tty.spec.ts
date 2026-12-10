@@ -14,6 +14,7 @@ const tty = vi.hoisted(() => ({
   prepareCall: vi.fn(),
   setBackgroundId: vi.fn(),
   killBackground: vi.fn(),
+  hasPendingCalls: vi.fn(() => false),
 }));
 
 vi.mock('./claude-tty', () => ({
@@ -23,6 +24,7 @@ vi.mock('./claude-tty', () => ({
     prepareCall: tty.prepareCall,
     setBackgroundId: tty.setBackgroundId,
     killBackground: tty.killBackground,
+    hasPendingCalls: tty.hasPendingCalls,
   }),
 }));
 
@@ -336,6 +338,14 @@ describe('Claude Code turns with Claude terminals', () => {
     t.write({
       type: 'assistant',
       message: { content: [{ type: 'tool_use', id: 'toolu_bg', name: 'Bash', input: { command: 'npm run dev', run_in_background: true } }] },
+    });
+    t.write({
+      type: 'system',
+      subtype: 'task_started',
+      task_id: 'bash_9',
+      tool_use_id: 'toolu_bg',
+      is_backgrounded: true,
+      task_type: 'local_bash',
     });
     t.write({
       type: 'user',

@@ -154,10 +154,11 @@ describe('ClaudeTtyManager', () => {
       expect(meta.args.at(-1)).toContain(`valkade-tty-${key}.sh`);
     });
 
-    it('writes a PowerShell script for the PowerShell tool', async () => {
+    it('writes a PowerShell script for the PowerShell tool and pipes the helper so PowerShell waits for GUI binaries', async () => {
       const { rewritten } = await startCall(t, 'Get-ChildItem', { toolName: 'PowerShell' });
       const command = String(rewritten?.['command']);
       expect(command).toContain("$env:ELECTRON_RUN_AS_NODE = '1'");
+      expect(command).toContain('| Write-Output; $__vtEc = $LASTEXITCODE');
       const key = /'([0-9a-f]{24})'/.exec(command)![1];
       expect(existsSync(path.join(t.dir, `valkade-tty-${key}.ps1`))).toBe(true);
     });
@@ -331,6 +332,28 @@ describe('ClaudeTtyManager', () => {
       expect(t.manager.killBackground('conv-1', 'other')).toBe(false);
       expect(t.manager.killBackground('conv-1', 'bash_7')).toBe(true);
       expect(t.deps.kill).toHaveBeenCalledWith(sessionId);
+    });
+
+    it('still binds and kills a background command when its background id arrives before the helper connects', async () => {
+      const { turnKey, rewritten } = await startCall(t, 'npm run dev', { background: true });
+      const key = callKeyOf(rewritten);
+      expect(t.manager.hasPendingCalls(turnKey)).toBe(true);
+      // Claude reports the background id immediately while the helper is still starting.
+      t.manager.setBackgroundId('conv-1', 'toolu_1', 'bash_early');
+      const { sessionId } = t.manager.run(key, { cwd: t.dir, env: {} }, t.sink)!;
+      expect(t.manager.hasPendingCalls(turnKey)).toBe(false);
+      expect(t.manager.killBackground('conv-1', 'bash_early')).toBe(true);
+      expect(t.deps.kill).toHaveBeenCalledWith(sessionId);
+    });
+
+    it('cancels a pending background call if TaskStop arrives before the helper connects', async () => {
+      const { turnKey, rewritten } = await startCall(t, 'npm run dev', { background: true });
+      const key = callKeyOf(rewritten);
+      t.manager.setBackgroundId('conv-1', 'toolu_1', 'bash_stop_early');
+      expect(t.manager.killBackground('conv-1', 'bash_stop_early')).toBe(true);
+      expect(t.manager.hasPendingCalls(turnKey)).toBe(false);
+      t.manager.run(key, { cwd: t.dir, env: {} }, t.sink);
+      expect(t.sinkMessages[0]?.type).toBe('fallback');
     });
 
     it('forgets finished sessions after the recent window', async () => {

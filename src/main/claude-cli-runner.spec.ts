@@ -2055,6 +2055,61 @@ function attachFakeSpawn(
     }
   });
 
+  it('ends promptly when a background shell remains at result and ignores post-result control requests without hanging', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const fake = createFakeChildProcess();
+      const kill = vi.fn(() => true);
+      Object.assign(fake.child, { pid: undefined, kill });
+      configureClaudeCliStatusForTests({ resolveExe: async () => '/usr/local/bin/claude' });
+      const spawned = attachFakeSpawn(fake);
+      const provider = createPinnedClaudeCliProvider();
+      provider.claudeCli = { ...DEFAULT_CLAUDE_CLI_SETTINGS, captureTurnDiffs: false, bridgeWorkspaceTools: false };
+      const emitted: ParsedAgentStreamPayload[] = [];
+
+      const turn = runClaudeCliChatTurn({
+        conversationId: 'conv-bg-shell-linger',
+        message: 'Start dev server',
+        provider,
+        applyMode: true,
+        autoApplyMode: false,
+        composerMode: 'agent',
+        allowWebAccess: false,
+        workspaceRoot: null,
+        workspaceNotes: [],
+        signal: new AbortController().signal,
+        emit: (p) => emitted.push(p),
+      });
+      await spawned;
+      const write = (line: Record<string, unknown>): void => void fake.stdout.write(`${JSON.stringify(line)}\n`);
+      write({
+        type: 'system',
+        subtype: 'background_tasks_changed',
+        tasks: [{ task_id: 'b_srv', task_type: 'local_bash', description: 'Dev server' }],
+      });
+      write({ type: 'assistant', message: { content: [{ type: 'text', text: 'Dev server started.' }] } });
+      write({ type: 'result', result: 'Dev server started.', is_error: false });
+      // A fast background task finishes right after result and tries to start a follow-up turn
+      // with a permission prompt while stdin is already closed: it must neither leak nor deadlock.
+      write({ type: 'assistant', message: { content: [{ type: 'text', text: 'Should be ignored.' }] } });
+      write({
+        type: 'control_request',
+        request_id: 'req-late',
+        request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'echo late' } },
+      });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(fake.child.stdin!.writableEnded).toBe(true);
+      expect(kill).toHaveBeenCalled();
+      expect(await turn).toBe('completed');
+      expect(emitted.some((e) => e.type === 'accept_command')).toBe(false);
+      expect(emitted.filter((e) => e.type === 'chunk').map((e) => (e.type === 'chunk' ? e.delta : '')).join('')).toBe(
+        'Dev server started.',
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('uses per-step message.usage instead of cumulative result.usage for context window token_usage', async () => {
     const fake = createFakeChildProcess();
     configureClaudeCliStatusForTests({ resolveExe: async () => '/usr/local/bin/claude' });
