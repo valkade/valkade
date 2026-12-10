@@ -3,7 +3,6 @@ import { resolveContextWindowTokens } from '@shared/index';
 
 const MESSAGE_OVERHEAD_TOKENS = 8;
 const STREAM_OVERHEAD_TOKENS = 4;
-const WORKSPACE_OVERHEAD_TOKENS = 16;
 const TOOL_ARTIFACT_OVERHEAD_TOKENS = 12;
 
 /** With context compaction off, a measured reading at or above this percentage blocks new chat messages. */
@@ -64,25 +63,20 @@ function estimateStreamTokens(parts: StreamPart[]): number {
   );
 }
 
-/** Heuristic transcript token estimate (messages + live stream + workspace context). */
+/** Heuristic transcript token estimate (messages + live stream). */
 export function estimateTranscriptContextTokens(args: {
   messages: ConversationMessage[];
   streamingParts: StreamPart[];
-  workspaceContextText: string;
 }): number {
   const messageTokens = args.messages.reduce((sum, message) => sum + estimateMessageTokens(message), 0);
   const streamTokens = estimateStreamTokens(args.streamingParts);
-  const workspaceTokens = args.workspaceContextText.trim()
-    ? WORKSPACE_OVERHEAD_TOKENS + estimateTextTokens(args.workspaceContextText)
-    : 0;
-  return messageTokens + streamTokens + workspaceTokens;
+  return messageTokens + streamTokens;
 }
 
 export function buildContextCapacitySnapshot(args: {
   connection: Pick<LlmConnectionConfig, 'contextWindowTokens' | 'model' | 'provider'> | null | undefined;
   messages: ConversationMessage[];
   streamingParts: StreamPart[];
-  workspaceContextText: string;
   /**
    * Latest prompt-side token count: from the chat API (full context sent to the model on the last
    * completion), or a compaction's estimate of the full prompt it left.
@@ -101,7 +95,6 @@ export function buildContextCapacitySnapshot(args: {
     estimateTranscriptContextTokens({
       messages: args.messages,
       streamingParts: args.streamingParts,
-      workspaceContextText: args.workspaceContextText,
     }),
   );
   const measured =

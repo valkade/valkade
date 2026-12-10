@@ -103,16 +103,42 @@ def worker_tools_and_map(
     them or ``propose_theme``.
     The bound set never depends on Auto Run: that toggle only skips command approval cards.
     """
+    from valkade_backend.session.state import get_main_connection
     from valkade_backend.theme.propose_theme import propose_theme_tool
-    from valkade_backend.tools.user_terminals import check_user_terminals_tool
+    from valkade_backend.tools.user_terminals import check_user_terminals_tool, has_active_user_pty_terminals
+    from valkade_backend.tools.workspace_image import READ_WORKSPACE_IMAGE_NAME, _server_reports_no_vision
+    from valkade_backend.tools.semantic import RETRIEVE_WORKSPACE_SEMANTIC_NAME
+    from valkade_backend.workspace_index.embeddings_factory import embeddings_available
 
-    is_subagent = bool(session is not None and session.subagent_parent_session_id)
-    tools: list[Any] = [
-        *TOOLS,
-        *ACTIVATE_CONTEXT_TOOLS,
-        *LSP_READ_TOOLS,
-        check_user_terminals_tool,
+    is_subagent = bool(session is not None and getattr(session, 'subagent_parent_session_id', ''))
+    workspace_path = (getattr(session, 'workspace_path', '') or '').strip() if session is not None else ''
+    has_workspace = session is None or bool(workspace_path)
+    allow_vision = not _server_reports_no_vision()
+    if session is None:
+        allow_semantic = True
+    elif not has_workspace:
+        allow_semantic = False
+    else:
+        try:
+            allow_semantic = bool(embeddings_available(get_main_connection())[0])
+        except Exception:
+            allow_semantic = False
+    allow_user_terminals = session is None or has_active_user_pty_terminals(workspace_path)
+
+    base_tools = [
+        t
+        for t in TOOLS
+        if (allow_vision or t.name != READ_WORKSPACE_IMAGE_NAME)
+        and (allow_semantic or t.name != RETRIEVE_WORKSPACE_SEMANTIC_NAME)
     ]
+    tools: list[Any] = [
+        *base_tools,
+        *ACTIVATE_CONTEXT_TOOLS,
+    ]
+    if has_workspace:
+        tools.extend(LSP_READ_TOOLS)
+    if allow_user_terminals:
+        tools.append(check_user_terminals_tool)
     if not is_subagent:
         tools.append(propose_theme_tool)
     if include_subagent_tool and not is_subagent and runtime_config.subagents.enabled:
@@ -143,7 +169,9 @@ def worker_tools_and_map(
         from valkade_backend.tools.run_command import background_command_tools
 
         tools.extend(edit_tools(strict=strict))
-        tools.extend([lsp_rename_symbol, copy_workspace_files, delete_workspace_entries, java_bootstrap_project])
+        if has_workspace:
+            tools.append(lsp_rename_symbol)
+        tools.extend([copy_workspace_files, delete_workspace_entries, java_bootstrap_project])
         tools.extend(background_command_tools())
         # MCP tools can have any side effect, and allow-all trust runs them without a card,
         # so read-only surfaces (Ask mode, plan discovery) never bind them.
@@ -152,9 +180,7 @@ def worker_tools_and_map(
     if role is not None:
         tools = [t for t in tools if subagent_tool_group(t.name) in role.tool_groups]
         return tools, {t.name: t for t in tools}
-    mapping: dict[str, Any] = dict(TOOL_MAP)
-    mapping.update({t.name: t for t in tools})
-    return tools, mapping
+    return tools, {t.name: t for t in tools}
 
 
 #: Display family (:data:`TOOL_FAMILIES`) to the role tool group that switches it.
@@ -232,6 +258,7 @@ TOOL_FAMILIES: list[tuple[str, tuple[str, ...]]] = [
         (
             'check_user_terminals',
             'run_command',
+            'background_command',
             'wait_for_command',
             'kill_background_command',
             'list_background_commands',

@@ -8,7 +8,7 @@ from valkade_backend.theme.propose_theme import PROPOSE_THEME_NAME, theme_regist
 register_pack(
     ContextPack(
         id='theme',
-        summary='App theme catalog: valid `--t-*` token names, group ids and their class names for `propose_theme`',
+        summary='App theme tokens, group ids, and `propose_theme` tool',
         body=(
             'Theme authoring catalog (only these are kept by `propose_theme`; give every color token a value for a '
             'complete theme).\n'
@@ -20,5 +20,6 @@ register_pack(
             + theme_registry_summary()
         ),
         tool_names=(PROPOSE_THEME_NAME,),
+        deferred_tool_names=(PROPOSE_THEME_NAME,),
     )
 )

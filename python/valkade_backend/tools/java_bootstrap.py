@@ -22,10 +22,11 @@ from typing import Annotated, Literal
 from xml.sax.saxutils import escape as _xml_escape
 
 from langchain_core.tools import tool
+from pydantic import Field
 
 from valkade_backend.session.state import mutation_tools_blocked_reason
 from valkade_backend.tools.edit import write_workspace_text
-from valkade_backend.tools.tool_conventions import describe
+from valkade_backend.tools.tool_conventions import describe, none_to_default
 from valkade_backend.tools.workspace import get_active_workspace_root, normalize_relative_path
 
 logger = logging.getLogger('valkade.java_bootstrap')
@@ -538,23 +539,21 @@ def _bootstrap(
 
 
 @tool(JAVA_BOOTSTRAP_PROJECT_NAME, description=describe(
-    'Write a minimal Maven (`pom.xml` + script-only wrapper) or Gradle (`*.gradle.kts`) build into a Java '
-    'folder that has none, so the Java language server can resolve third-party jars',
-    when='Java sources need libraries beyond the JDK and no build file exists up to the workspace root',
-    not_='folders that already have a build file (refused; edit that file instead)',
-    shape=(
-        '`dependencies` as `group:artifact:version` (`org.openjfx:javafx-*` adds the JavaFX plugin); empty '
-        '`source_dir` keeps the current layout'
-    ),
-    verify='`lsp_get_diagnostics` on a `.java` file',
+    'Create a minimal Maven or Gradle build in a Java folder that has none',
+    not_='folders that already have a build file (edit that file instead)',
+    shape='`dependencies` as `group:artifact:version` (`org.openjfx:javafx-*` adds JavaFX plugin)',
 ))
 def java_bootstrap_project(
-    build_tool: Annotated[str, '"gradle" or "maven"'],
-    main_class: Annotated[str, 'fully qualified entry point, e.g. journal.JournalApp'],
-    dependencies: Annotated[list[str] | None, 'group:artifact:version coordinates'] = None,
+    build_tool: Annotated[Literal['gradle', 'maven'], 'build tool'],
+    main_class: Annotated[str, 'fully qualified entry point, e.g. app.Main'],
+    dependencies: Annotated[
+        list[str],
+        none_to_default(list),
+        'group:artifact:version coordinates',
+    ] = Field(default_factory=list),
     java_release: Annotated[int, 'javac --release value'] = DEFAULT_JAVA_RELEASE,
-    source_dir: Annotated[str, 'source root relative to folder; empty = keep current layout'] = '',
-    folder: Annotated[str, 'workspace-relative project folder; empty = workspace root'] = '',
+    source_dir: Annotated[str, 'source root relative to folder; empty = keep layout'] = '',
+    folder: Annotated[str, 'workspace-relative folder; empty = root'] = '',
 ) -> str:
 
-    return _bootstrap(build_tool, main_class, dependencies, java_release, source_dir, folder)
+    return _bootstrap(build_tool, main_class, dependencies or None, java_release, source_dir, folder)

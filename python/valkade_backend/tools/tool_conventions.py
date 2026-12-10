@@ -16,11 +16,11 @@ _guard_logger = logging.getLogger("valkade.tools")
 ENCODING_NEWLINE = "`encoding` empty → Settings default; `newline` lf|crlf|preserve (match existing)"
 #: How an edit that wrote nothing answers; it is no progress, whatever tool it came from.
 NO_CHANGE_PREFIX = 'No change:'
-ONE_BASED = "lines are 1-based inclusive after `\\n` normalization"
-GUTTER = "gutter `n │ text` (U+2502); use `include_line_numbers=false` for raw lines/snippet matches"
+ONE_BASED = "1-based inclusive line"
+GUTTER = "gutter `n │ text`; `include_line_numbers=false` for raw lines"
 RELATIVE_PATH = "workspace-relative POSIX path"
-VERIFY_LSP = "`lsp_get_diagnostics` (`refresh_active_document=true` on touched paths)"
-VERIFY_READ = "`read_workspace_file`, LSP, or `search_workspace` on the hits"
+VERIFY_LSP = "`lsp_get_diagnostics` (`refresh_active_document=true`)"
+VERIFY_READ = "`read_workspace_file`, LSP, or `search_workspace`"
 
 #: Hard cap on characters any one tool result returns to the model (head + tail kept).
 TOOL_OUTPUT_MAX_CHARS = 30_000
@@ -83,16 +83,28 @@ def clamp_line_window(start: int, end: int, cap: int, *, max_value: int | None =
     return safe_start, safe_end
 
 
-_DOUBLE_STOP_RE = re.compile(r"\.(?:\s*\.)+(?!\.)")
+# Collapse accidental doubled sentence stops (`. .` or trailing `..`) without touching numeric ranges (`0..1`) or ellipses (`...`).
+_DOUBLE_STOP_RE = re.compile(r"\.\s+\.(?!\.)")
 _STOP_BEFORE_SEMI_RE = re.compile(r"\.\s*;")
 
 
 def _sentence(text: str) -> str:
-    """Trim, collapse doubled stops (``..``, ``.;``) and end with exactly one terminal mark."""
+    """Trim, collapse accidental `. .` / `.;` and end with one terminal mark (preserving `..` ranges and `...`)."""
     out = _STOP_BEFORE_SEMI_RE.sub(";", _DOUBLE_STOP_RE.sub(".", text.strip())).rstrip(";, ")
+    if out.endswith("..") and not out.endswith("..."):
+        out = out[:-1]
     if out and out[-1] not in ".!?…":
         out += "."
     return out
+
+
+def none_to_default(default: Any) -> Any:
+    """Pydantic ``BeforeValidator`` coercing explicit JSON ``null`` to ``default`` without emitting ``anyOf``."""
+    from pydantic import BeforeValidator
+
+    if callable(default):
+        return BeforeValidator(lambda v: default() if v is None else v)
+    return BeforeValidator(lambda v: default if v is None else v)
 
 
 def describe(
@@ -127,6 +139,7 @@ __all__ = [
     "clamp_line_window",
     "clip_line",
     "describe",
+    "none_to_default",
     "tool_errors_as_text",
     "tool_output_cap",
 ]

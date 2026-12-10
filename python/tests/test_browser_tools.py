@@ -321,7 +321,8 @@ async def test_click_supports_double_and_right_click_with_hitl_labels(browser_en
     out_r = await bt.browser_click_tool.ainvoke({'ref': 'e2', 'button': 'right'})
     assert 'Right-clicked e2' in out_r
     assert browser_env.requests[-1].body['button'] == 'right'
-    assert 'Tool error' in await bt.browser_click_tool.ainvoke({'ref': 'e2', 'button': 'side'})
+    with pytest.raises(ValueError):
+        await bt.browser_click_tool.ainvoke({'ref': 'e2', 'button': 'side'})
     assert 'Tool error' in await bt.browser_click_tool.ainvoke({'ref': 'e2', 'click_count': 3})
 
 
@@ -342,7 +343,8 @@ async def test_hover_scroll_press_key_history_and_wait_tools(browser_env):
     assert 'Scrolled down 600px on e2 (button "Continue")' in scroll_out
     assert browser_env.requests[-1].url == f'{_URL}/scroll'
     assert browser_env.requests[-1].body['amount'] == 600
-    assert 'Tool error' in await bt.browser_scroll_tool.ainvoke({'direction': 'diagonal'})
+    with pytest.raises(ValueError):
+        await bt.browser_scroll_tool.ainvoke({'direction': 'diagonal'})
     assert 'Tool error' in await bt.browser_scroll_tool.ainvoke({'amount': 99999})
 
     # Press key: blocked shortcuts are rejected before HITL or broker calls
@@ -661,13 +663,15 @@ async def test_video_control_validation_hitl_and_execution(browser_env):
 
     # Pre-HITL validation never stages a card or hits the broker.
     before = len(browser_env.requests)
-    assert 'Tool error' in await bt.browser_video_control_tool.ainvoke({'action': 'explode'})
+    with pytest.raises(ValueError):
+        await bt.browser_video_control_tool.ainvoke({'action': 'explode'})
     assert 'Tool error' in await bt.browser_video_control_tool.ainvoke({'action': 'seek'})
     assert 'Tool error' in await bt.browser_video_control_tool.ainvoke({'action': 'seek', 'time_seconds': 5, 'delta_seconds': 5})
     assert 'Tool error' in await bt.browser_video_control_tool.ainvoke({'action': 'set_rate', 'rate': 10.0})
     assert 'Tool error' in await bt.browser_video_control_tool.ainvoke({'action': 'set_volume', 'volume': -0.5})
     assert 'Tool error' in await bt.browser_video_control_tool.ainvoke({'action': 'step_frame', 'frames': 0})
-    assert 'Tool error' in await bt.browser_video_control_tool.ainvoke({'action': 'captions', 'captions_mode': 'loud'})
+    with pytest.raises(ValueError):
+        await bt.browser_video_control_tool.ainvoke({'action': 'captions', 'captions_mode': 'loud'})
     assert browser_env.session.pending_accept_command_request is None
     assert len(browser_env.requests) == before
 
@@ -816,7 +820,7 @@ async def test_video_overlays_read_only_fencing_ref_merge_and_click_handoff(brow
     before = len(browser_env.requests)
     assert 'Tool error' in await bt.browser_video_overlays_tool.ainvoke({'ref': 'bad'})
     assert 'Tool error' in await bt.browser_video_overlays_tool.ainvoke({'ref': 'e9', 'video_index': 0})
-    assert 'Tool error' in await bt.browser_video_overlays_tool.ainvoke({'video_index': -1})
+    assert 'Tool error' in await bt.browser_video_overlays_tool.ainvoke({'video_index': -2})
     assert len(browser_env.requests) == before
 
 

@@ -15,36 +15,23 @@ def source_code_formatting_guidance() -> str:
     nl = (runtime_config.tools.default_workspace_newline or 'lf').strip() or 'lf'
     prettier_exts = ', '.join(sorted(PRETTIER_MANAGED_SUFFIXES))
     if agent_formatters_enabled():
-        fmt = (
-            f'Black auto-formats `.py` and Prettier auto-formats {prettier_exts} on write; '
-            'for other file types, match surrounding indentation, quotes, and style.'
-        )
+        fmt = f'Black auto-formats `.py` and Prettier auto-formats {prettier_exts} on write.'
     else:
-        fmt = 'Auto-formatters are off—match surrounding indentation, quotes, and style.'
-    return (
-        f'**Formatting & I/O:** Omitted `encoding`/`newline` default to `{enc}` / `{nl}`; '
-        f"preserve an existing file's actual encoding and line endings unless asked to change them. {fmt}"
-    )
+        fmt = 'Auto-formatters are off—match surrounding style.'
+    return f'**Formatting:** files use `{enc}` / `{nl}` defaults. {fmt}'
 
 
 def edit_semantics_block() -> str:
-    """Canonical workspace edit semantics (write-through edits, per-turn review/reset, Java build rule).
+    """Canonical workspace edit semantics (write-through edits, per-turn review/reset).
 
     Injected once via ``messages._outer_agent_operational_block``. Do not re-embed this
     block in model suffixes or tool descriptions—extend this function instead.
     """
     return (
-        '**Edit semantics:** `write_workspace_file`, `replace_workspace_lines`, and `replace_workspace_snippet` '
-        'write immediately (no staging or diff card). After your reply, the user may reset any file touched this turn; '
-        'a reset notice means it reverted to pre-turn content—re-read before editing again. '
-        'Prefer `replace_workspace_lines` with numbered reads or `replace_workspace_snippet` for unique context; '
-        'use `write_workspace_file` for new files (parent directories are created automatically) or full rewrites '
-        'after reading the whole file. Re-read before editing the same file again in a later step '
-        '(parallel non-overlapping line edits from one read are shifted automatically). '
-        'Use `lsp_rename_symbol` to rename code symbols across references. '
-        '**Java:** call `java_bootstrap_project` before creating `.java` files when no parent up to the workspace '
-        'root has `pom.xml`, `build.gradle(.kts)`, or `settings.gradle(.kts)`. '
-        'Never hard-code jar paths—declare dependencies as `group:artifact:version`.'
+        '**Edit semantics:** edits write immediately (no staging; user can reset touched files after your reply—re-read if reset). '
+        'Prefer `replace_workspace_lines` (from numbered reads) or `replace_workspace_snippet` (unique raw context); '
+        'use `write_workspace_file` for new files or full rewrites after reading the whole file; use `lsp_rename_symbol` for code renames. '
+        'Re-read before editing the same file again in a later step (parallel non-overlapping line edits from one read shift automatically).'
     )
 
 
@@ -54,12 +41,8 @@ def chat_rendering_block() -> str:
     Main agent only: a sub-agent's final message is a report to the main agent, never shown in chat.
     """
     return (
-        '**Rich replies:** chat renders Markdown, plus diagrams and charts the user can expand to full size. '
-        'A ```mermaid fence renders as a diagram (flowchart, sequence, class, state, ER, gantt, timeline, mindmap, '
-        'architecture, …); quote labels with punctuation (`A["Parse (step 1)"]`). A ```chart fence holding a Chart.js '
-        'config as JSON (`{"type": "bar", "data": {"labels": [...], "datasets": [{"label": "...", "data": [...]}]}}`; '
-        'no functions, colors are themed automatically) renders as a chart. Use them when structure, flow, or numbers '
-        'read better as a picture than as prose.'
+        '**Rich replies:** Markdown plus ```mermaid diagrams (quote punctuated labels: `A["Step (1)"]`) '
+        'and ```chart Chart.js JSON (`{"type","data":{"labels","datasets"}}`, no functions). Use when visuals beat prose.'
     )
 
 

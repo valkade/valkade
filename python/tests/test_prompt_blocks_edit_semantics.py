@@ -48,7 +48,8 @@ def test_build_system_prompt_injects_edit_semantics_once(_mt: MagicMock, mock_co
         session = SessionState(workspace_path='/tmp/ws', workspace_context='.', auto_apply_mode=auto_run)
         prompt = build_system_prompt(session, apply_mode=True)
         assert prompt.count('**Edit semantics:**') == 1
-        assert prompt.count('Never put tool arguments') == 1
+        assert prompt.count('API tool-calling channel') == 1
+        assert '<tool_call>' not in prompt
         assert 'staged draft' not in prompt
         assert 'transfer_staged_file_to_workspace' not in prompt
 

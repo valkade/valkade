@@ -148,11 +148,21 @@ def _edit_target(relative_path: str, encoding: str, newline: str) -> Iterator[_E
     if is_user_owned_meta_path(rel):
         yield f'Tool error: {USER_OWNED_META_REASON}.'
         return
+    explicit_newline = bool((newline or '').strip())
     with locked_path(path) as key:
-        yield _read_target(session_id, rel, path, enc, nm, key)
+        yield _read_target(session_id, rel, path, enc, nm, key, auto_preserve_existing=not explicit_newline)
 
 
-def _read_target(session_id: str, rel: str, path: Path, enc: str, nm: NewlineMode, key: str) -> _EditTarget | str:
+def _read_target(
+    session_id: str,
+    rel: str,
+    path: Path,
+    enc: str,
+    nm: NewlineMode,
+    key: str,
+    *,
+    auto_preserve_existing: bool = False,
+) -> _EditTarget | str:
     existed = path.is_file()
     raw: bytes | None = None
     old_text = ''
@@ -163,8 +173,9 @@ def _read_target(session_id: str, rel: str, path: Path, enc: str, nm: NewlineMod
         except OSError as exc:
             return f'Tool error: could not read `{rel}` ({exc}).'
         except UnicodeDecodeError as exc:
-            return f'Tool error: `{rel}` is not valid {enc} ({exc}); pass the right `encoding`.'
-    disk_nl = resolve_newline_for_write(nm, path=path, raw_existing=raw)
+            return f'Tool error: `{rel}` is not valid {enc} ({exc}).'
+    effective_nm: NewlineMode = 'preserve' if (auto_preserve_existing and existed and raw and b'\n' in raw) else nm
+    disk_nl = resolve_newline_for_write(effective_nm, path=path, raw_existing=raw)
     return _EditTarget(get_session(session_id), session_id, rel, path, old_text, enc, disk_nl, existed, key)
 
 
@@ -339,52 +350,36 @@ def write_workspace_text(relative_path: str, content: str, *, encoding: str = ''
 @tool(
     WRITE_WORKSPACE_FILE_NAME,
     description=describe(
-        'Create a file or replace its whole content; written to disk immediately (parent folders created)',
-        when='new files or whole-file rewrites',
-        not_='small changes to an existing file (use `replace_workspace_lines` or `replace_workspace_snippet`)',
-        shape=(
-            'before rewriting an existing file, read it whole with `read_workspace_file` (no line range) so '
-            'headers and imports survive'
-        ),
-        verify=VERIFY_LSP,
+        'Create a file or replace its entire content immediately (creates parent dirs)',
+        not_='small edits to existing files (use `replace_workspace_lines` / `replace_workspace_snippet`)',
+        shape='read existing files completely before rewriting',
     ),
 )
 def write_workspace_file(
     relative_path: Annotated[str, RELATIVE_PATH],
-    content: Annotated[str, 'full new file text'],
-    encoding: Annotated[str, _ENCODING_HINT] = '',
-    newline: Annotated[str, _NEWLINE_HINT] = '',
+    content: Annotated[str, 'full file text'],
 ) -> str:
-    return write_workspace_text(relative_path, content, encoding=encoding, newline=newline)
+    return write_workspace_text(relative_path, content)
 
 
 @tool(
     REPLACE_WORKSPACE_LINES_NAME,
     description=describe(
-        'Replace an inclusive line range of an existing file with `new_content`; written to disk immediately',
-        when='localized edits when you know line numbers from a `read_workspace_file` gutter',
-        not_='new files (use `write_workspace_file`); unique text anchors (use `replace_workspace_snippet`)',
-        shape=(
-            f'{ONE_BASED}; empty `new_content` deletes the lines; `start_line=end_line=n+1` appends after the '
-            'last line. Line numbers shift after each edit, so re-read before an edit in a later response; '
-            'parallel calls in one response may all use line numbers from the same read if their ranges do not '
-            'overlap'
-        ),
-        verify=VERIFY_LSP,
+        'Replace a 1-based inclusive line range of an existing file immediately',
+        not_='new files (use `write_workspace_file`)',
+        shape='empty `new_content` deletes; `start_line=end_line=n+1` appends; re-read before editing again in a later turn',
     ),
 )
 def replace_workspace_lines(
     relative_path: Annotated[str, RELATIVE_PATH],
-    start_line: Annotated[int, ONE_BASED],
-    end_line: Annotated[int, ONE_BASED],
+    start_line: Annotated[int, '1-based start line'],
+    end_line: Annotated[int, '1-based end line (inclusive)'],
     new_content: Annotated[str, 'replacement lines; empty deletes'],
-    encoding: Annotated[str, _ENCODING_HINT] = '',
-    newline: Annotated[str, _NEWLINE_HINT] = '',
 ) -> str:
     start, end = int(start_line or 0), int(end_line or 0)
     if start < 1 or end < start:
         return 'Tool error: need 1 <= start_line <= end_line.'
-    with _edit_target(relative_path, encoding, newline) as t:
+    with _edit_target(relative_path, '', '') as t:
         if isinstance(t, str):
             return t
         moved_note = ''
@@ -421,24 +416,17 @@ def replace_workspace_lines(
 @tool(
     REPLACE_WORKSPACE_SNIPPET_NAME,
     description=describe(
-        'Replace one unique `old_snippet` in an existing file with `new_snippet`; written to disk immediately',
-        when='you have exact raw context (read with `include_line_numbers=false`)',
-        not_='pasting numbered gutters into `old_snippet`; known line numbers (use `replace_workspace_lines`)',
-        shape=(
-            'match must be unique (exact, then CRLF/trailing-space tolerant, then gated fuzzy); include enough '
-            'context; empty `new_snippet` removes the match'
-        ),
-        verify=VERIFY_LSP,
+        'Replace one unique `old_snippet` in an existing file immediately',
+        not_='numbered gutters in `old_snippet`; known line ranges (use `replace_workspace_lines`)',
+        shape='include enough context for a unique match; empty `new_snippet` deletes',
     ),
 )
 def replace_workspace_snippet(
     relative_path: Annotated[str, RELATIVE_PATH],
-    old_snippet: Annotated[str, 'unique raw anchor text; no line-number gutters'],
-    new_snippet: Annotated[str, 'replacement text; empty removes the match'],
-    encoding: Annotated[str, _ENCODING_HINT] = '',
-    newline: Annotated[str, _NEWLINE_HINT] = '',
+    old_snippet: Annotated[str, 'unique raw anchor text (no gutters)'],
+    new_snippet: Annotated[str, 'replacement text; empty deletes'],
 ) -> str:
-    with _edit_target(relative_path, encoding, newline) as t:
+    with _edit_target(relative_path, '', '') as t:
         if isinstance(t, str):
             return t
         if not t.existed:

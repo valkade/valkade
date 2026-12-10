@@ -238,11 +238,11 @@ class WorkspaceFileChangesPayload(BaseModel):
 
 
 class WorkspaceContextRequest(BaseModel):
-    """Sync workspace path and renderer-generated tree for a session."""
+    """Sync workspace path, system prompt, and file-change events for a session."""
 
     session_id: str
     workspace_path: str
-    workspace_context: str
+    workspace_context: str = ''
     workspace_id: str = Field(default='', validation_alias=AliasChoices('workspace_id', 'workspaceId'))
     workspace_file_changes: WorkspaceFileChangesPayload | None = Field(
         default=None,

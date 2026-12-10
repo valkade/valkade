@@ -199,13 +199,8 @@ def execute_pending_delete_decision(session: SessionState, *, confirm: bool, req
 @tool(
     DELETE_WORKSPACE_ENTRIES_NAME,
     description=describe(
-        'Delete one or more workspace files or directories; runs immediately',
-        when='removing files or folders that are no longer needed',
-        not_='partial file edits (use `replace_workspace_lines` / `replace_workspace_snippet`)',
-        shape=(
-            'non-empty directories need `recursive=true`; a directory too large to restore after the turn '
-            'asks the user first'
-        ),
+        'Delete workspace files or directories immediately',
+        shape='`recursive=true` for non-empty dirs',
     ),
 )
 def delete_workspace_entries(

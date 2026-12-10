@@ -667,10 +667,8 @@ def test_packs_out_of_view_reads_their_markers() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _digest(
-    messages: list[Any], changes: list[tuple[str, str]] | None = None, max_chars: int = 8000
-) -> tuple[str, list[int]]:
-    return build_digest(messages, changes or [], max_chars)
+def _digest(messages: list[Any], max_chars: int = 8000) -> tuple[str, list[int]]:
+    return build_digest(messages, max_chars)
 
 
 def test_digest_lists_requests_with_first_and_short_ones_verbatim() -> None:
@@ -989,16 +987,6 @@ def test_digest_keeps_the_last_plan_progress_and_counts_marks() -> None:
     assert 'Completed steps: step-1, step-2. Pending steps: step-3.' in digest
     assert 'Pending steps: step-2, step-3' not in digest
     assert progress[3] == 2
-
-
-def test_digest_lists_tree_changes() -> None:
-    digest, _ = _digest([user('go')], [('created', 'new.py'), ('deleted', 'old.py'), ('renamed', 'moved.py')])
-    assert '+ new.py, - old.py, + moved.py' in digest
-    many = [('created', f'f{n}.py') for n in range(30)]
-    digest, _ = _digest([user('go')], many)
-    assert 'f29.py' in digest
-    assert 'f9.py' not in digest
-    assert '10 more' in digest
 
 
 def test_digest_stays_within_its_cap_and_keeps_first_and_newest() -> None:

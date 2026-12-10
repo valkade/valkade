@@ -21,16 +21,8 @@ class SessionWorkspaceState:
     workspace_path: str = ''
     # App workspace card id (Electron ``Workspace.id``); used for internal semantic index paths.
     workspace_id: str = ''
-    # Tree snapshot string pushed from the renderer (for system prompt workspace hint).
+    # Legacy workspace context field accepted on session construction / sync (not injected into prompts).
     workspace_context: str = ''
-    # Normalized tree frozen for the system prompt of the current thread; empty until first needed.
-    prompt_tree: str = ''
-    # The thread that tree froze for: the tree and what was told about it belong to that thread's history.
-    prompt_tree_thread: str = ''
-    # Created, deleted or renamed paths since ``prompt_tree`` froze, as ``(kind, relative path)``.
-    prompt_tree_changes: list[tuple[str, str]] = field(default_factory=list)
-    # How many of ``prompt_tree_changes`` the model has already been told about.
-    prompt_tree_changes_reported: int = 0
     # Optional per-workspace system prompt text (Electron app-data managed copy).
     workspace_system_prompt: str = ''
     # Batched file watcher paths for incremental semantic index updates ``(path, kind)``.

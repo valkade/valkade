@@ -9,7 +9,7 @@ from valkade_backend.plan.plan_tools_registry import plan_execute_tools_and_map
 
 def measure_plan_mode(*, session: SessionState | None = None) -> dict:
     """Measure the bound tool schema token cost for plan execution mode (with the sub-agent tools)."""
-    sess = session or SessionState()
+    sess = session if session is not None else SessionState(workspace_path='/workspace')
     tools, _ = plan_execute_tools_and_map(True, session=sess, include_subagent_tool=True)
     return measure_tools(tools)
 

@@ -150,17 +150,7 @@ def _read_workspace_plain_text_header(
     if hints:
         hint_block = f'\n[Excerpt: {"; ".join(hints)}]'
 
-    if include_line_numbers:
-        header = (
-            f'File: {rel_display}\n'
-            f'Encoding: {encoding}\n'
-            f'{lines_meta}{hint_block}\n'
-            'Format: padded line number, then " │ ", then verbatim file text. '
-            'Everything after " │ " is from disk; leading spaces and tabs there are file indentation, not the gutter.\n\n'
-        )
-    else:
-        header = f'File: {rel_display}\nEncoding: {encoding}\n{lines_meta}{hint_block}\n\n'
-
+    header = f'File: {rel_display}\nEncoding: {encoding}\n{lines_meta}{hint_block}\n\n'
     return header, shown_start, shown_end
 
 
@@ -229,17 +219,13 @@ def write_workspace_file_utf8(relative_path: str, content: str) -> None:
 
 
 @tool(description=describe(
-        'List immediate children of one workspace directory (names only; dirs end with `/`).',
-        when='need subtree layout after the system workspace tree is stale or too coarse.',
-        not_='file contents (use `read_workspace_file`); line-level grep across the repo (use `search_workspace`).',
-        shape=(
-            f'`relative_path` {RELATIVE_PATH} (e.g. `.`, `src/app`); omits `.gitignore` subset and built-in skips '
-            '(same as `search_workspace`). For gitignored paths, read that path directly with `read_workspace_file`.'
-        ),
+        'List immediate children of one workspace directory (dirs end with `/`).',
+        not_='file contents (use `read_workspace_file`); grep (use `search_workspace`).',
+        shape='skips `.gitignore` and built-in ignores (read ignored paths directly with `read_workspace_file`).',
     ))
 @tool_errors_as_text
 def list_workspace_directory(
-    relative_path: Annotated[str, 'workspace-relative POSIX path'] = '.',
+    relative_path: Annotated[str, f'{RELATIVE_PATH} (default `.`)'] = '.',
 ) -> str:
 
     root = get_active_workspace_root()
@@ -460,21 +446,16 @@ def _search_workspace_grep(
 
 
 @tool(description=describe(
-        'Read a window of on-disk workspace text (or PDF text) by line range',
-        when='you need exact text of a known path',
-        not_='unknown locations (use `search_workspace` / `retrieve_workspace_semantic`)',
-        shape=(
-            f'{ONE_BASED}; the window is capped (header shows total lines; call again past the cap); very long '
-            f'lines are clipped. PDF: the range is 1-based pages. {GUTTER}'
-        ),
+        'Read a line window of a workspace text file (or page window of a PDF)',
+        not_='unknown paths (use `search_workspace`)',
+        shape=f'1-based inclusive; {GUTTER}; PDF ranges are 1-based pages',
     ))
 @tool_errors_as_text
 def read_workspace_file(
     relative_path: Annotated[str, RELATIVE_PATH],
-    start_line: Annotated[int, ONE_BASED] = 1,
-    end_line: Annotated[int, ONE_BASED] = 220,
-    include_line_numbers: Annotated[bool, 'false for raw lines / snippet anchors'] = True,
-    encoding: Annotated[str, 'empty = Settings default; invalid bytes → U+FFFD'] = '',
+    start_line: Annotated[int, 'start line (or PDF page)'] = 1,
+    end_line: Annotated[int, 'end line (or PDF page)'] = 220,
+    include_line_numbers: Annotated[bool, 'false for raw lines'] = True,
 ) -> str:
 
     root = get_active_workspace_root()
@@ -489,7 +470,7 @@ def read_workspace_file(
     if target.suffix.lower() == '.pdf':
         return _read_workspace_pdf(target, rel_display, start_line, end_line)
 
-    enc = (encoding or '').strip() or runtime_config.tools.default_workspace_encoding
+    enc = (runtime_config.tools.default_workspace_encoding or '').strip() or 'utf-8'
     enc = validate_workspace_encoding(enc)
 
     # Clamp line range so one call cannot read unbounded megabytes.
@@ -517,19 +498,13 @@ def read_workspace_file(
 
 
 @tool(description=describe(
-        'Grep the on-disk workspace (case-insensitive regex) and return matching lines as `[path line N] │ text`',
-        when='you can name a symbol, string, key or pattern',
-        not_='fuzzy/topic discovery (use `retrieve_workspace_semantic`)',
-        shape=(
-            '`query` is a regex: escape `( ) [ ] { } . * + ? ^ $ |`; skips gitignored and built-in ignored paths '
-            '(read those directly)'
-        ),
+        'Grep the workspace (case-insensitive regex); returns `[path line N] │ text`',
+        shape='escape regex metacharacters for literal queries; skips ignored paths',
     ))
 @tool_errors_as_text
 def search_workspace(
-    query: Annotated[str, 'regex (case-insensitive)'],
-    max_matches: Annotated[int, 'cap on matching lines'] = 20,
-    encoding: Annotated[str, 'empty = Settings default; one encoding per call'] = '',
+    query: Annotated[str, 'case-insensitive regex'],
+    max_matches: Annotated[int, 'max matching lines'] = 20,
 ) -> str:
 
     root = get_active_workspace_root()
@@ -544,7 +519,7 @@ def search_workspace(
             'metacharacters like ( ) [ ] { } . * + ? ^ $ | \\ or search a shorter, unambiguous substring instead.'
         )
 
-    enc = (encoding or '').strip() or runtime_config.tools.default_workspace_encoding
+    enc = (runtime_config.tools.default_workspace_encoding or '').strip() or 'utf-8'
     enc = validate_workspace_encoding(enc)
 
     grep_result = _search_workspace_grep(

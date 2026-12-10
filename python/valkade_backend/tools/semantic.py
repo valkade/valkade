@@ -111,14 +111,13 @@ def _retrieve_semantic_impl(query: str, top_k: int) -> str:
 @tool(
     RETRIEVE_WORKSPACE_SEMANTIC_NAME,
     description=describe(
-        'Topical semantic retrieval over the indexed workspace (chunks, not full files)',
-        when='unknown targets or repo-wide “where is X?” before precise reads',
-        not_='exact strings (use `search_workspace`); literal file text (use `read_workspace_file`)',
+        'Semantic search over the indexed workspace (chunks, not full files)',
+        not_='exact strings (use `search_workspace`)',
         verify=VERIFY_READ,
     ),
 )
 def retrieve_workspace_semantic(
-    query: Annotated[str, 'natural-language description of what to find'],
-    top_k: Annotated[int, 'chunks to return (1-25)'] = 8,
+    query: Annotated[str, 'natural-language query'],
+    top_k: Annotated[int, 'chunks to return (1..25)'] = 8,
 ) -> str:
     return _retrieve_semantic_impl(query, top_k)

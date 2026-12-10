@@ -1453,7 +1453,6 @@ describe('App', () => {
         },
       ],
       streamingParts: [],
-      workspaceContextText: '',
     });
     expect((heuristicTokens / 128_000) * 100).toBeGreaterThanOrEqual(CONTEXT_CHAT_BLOCKED_PERCENT);
     expect(app.contextCapacity().measuredFromApi).toBe(false);

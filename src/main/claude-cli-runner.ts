@@ -1016,7 +1016,7 @@ export function buildClaudeCliArgs(opts: {
     const bridgeLines: string[] = [];
     if (groupAllowed('lsp')) {
       bridgeLines.push(
-        '- Use `lsp_get_diagnostics`, `lsp_find_definition`, `lsp_find_references`, `lsp_hover`, `lsp_get_document_symbols`, `lsp_workspace_symbols`, `lsp_find_implementations`, `lsp_call_hierarchy`, `lsp_type_hierarchy`' +
+        '- Use `lsp_get_diagnostics`, `lsp_find_definition`, `lsp_find_references`, `lsp_hover`, `lsp_get_document_symbols`, `lsp_workspace_symbols`, `lsp_navigate`' +
           (!readOnly && groupAllowed('edit')
             ? planTurn
               ? ', and `lsp_rename_symbol` (once the user approves your plan)'

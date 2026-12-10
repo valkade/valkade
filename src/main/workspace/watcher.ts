@@ -3,12 +3,9 @@ const syncFs = require('fs');
 import type {
   ConversationFile,
   Workspace,
-  WorkspaceContextState,
   WorkspaceFilesChangedPayload,
 } from '../../shared';
 import {
-  WORKSPACE_CONTEXT_MAX_DEPTH,
-  WORKSPACE_CONTEXT_MAX_ENTRIES,
   WORKSPACE_CHANGE_HISTORY_LIMIT,
   WORKSPACE_CONTEXT_IGNORED_NAMES,
   WORKSPACE_CONTEXT_IGNORED_SUFFIXES,
@@ -20,7 +17,6 @@ import { loadConfig } from '../config/load-save';
 import { syncWorkspaceContextToPython } from '../python/workspace-sync';
 import { ensureWorkspaceSystemPrompt } from './system-prompt';
 import { pushWorkspaceFilesChangedToRenderer } from './emit-files-changed';
-import { buildWorkspaceTree } from './context-tree';
 import {
   isAlwaysIgnoredWorkspaceEntry,
   isAtomicWriteTempPath,
@@ -86,16 +82,10 @@ async function syncWatchedWorkspaceTree(
       watcherState.ignoreRules = await loadWorkspaceIgnoreRules(watcherState.workspacePath);
     }
 
-    const tree = await buildWatchedContextSnapshot(
-      watcherState.workspacePath,
-      watcherState.stagingPath,
-      watcherState.exposeAllWorkspaceFiles,
-    );
     if (mainState.activeWorkspaceWatcher !== watcherState || watcherState.syncVersion !== syncVersion) {
       return;
     }
 
-    watcherState.lastTree = tree;
     watcherState.lastSyncedAt = changedAt;
 
     if (changePayload && (changePayload.paths.length > 0 || changePayload.kinds.length > 0)) {
@@ -127,7 +117,7 @@ async function syncWatchedWorkspaceTree(
         await syncWorkspaceContextToPython(
           mainState.activeConversationId,
           watcherState.workspacePath,
-          tree,
+          '',
           workspaceContextSyncExtras(
             mainState.activeConversationId,
             watcherState.workspaceId,
@@ -147,7 +137,7 @@ async function syncWatchedWorkspaceTree(
     }
 
   } catch (err) {
-    console.error('Failed to rebuild watched workspace tree:', err);
+    console.error('Failed to sync watched workspace state:', err);
   }
 }
 
@@ -197,52 +187,6 @@ function resolveWatchChangeKind(
   } catch {
     return 'deleted';
   }
-}
-
-function createTreeState(
-  rootPath: string,
-  ignoreRules: string[],
-  exposeAllWorkspaceFiles: boolean,
-): WorkspaceContextState {
-  return {
-    rootPath,
-    maxDepth: WORKSPACE_CONTEXT_MAX_DEPTH,
-    maxEntries: WORKSPACE_CONTEXT_MAX_ENTRIES,
-    entriesWritten: 0,
-    truncated: false,
-    ignoreRules,
-    exposeAllWorkspaceFiles,
-  };
-}
-
-async function buildWatchedContextSnapshot(
-  workspacePath: string,
-  stagingPath: string,
-  exposeAllWorkspaceFiles: boolean,
-): Promise<string> {
-  syncFs.mkdirSync(stagingPath, { recursive: true });
-
-  const ignoreRules = exposeAllWorkspaceFiles ? [] : await loadWorkspaceIgnoreRules(workspacePath);
-  const workspaceTree = await buildWorkspaceTree(
-    workspacePath,
-    '',
-    0,
-    createTreeState(workspacePath, ignoreRules, exposeAllWorkspaceFiles),
-  );
-  const stagingTree = await buildWorkspaceTree(stagingPath, '', 0, createTreeState(stagingPath, [], false));
-
-  const trimmedWorkspaceTree = workspaceTree.trimEnd() || '[empty]';
-  const trimmedStagingTree = stagingTree.trimEnd() || '[empty]';
-
-  return [
-    `Workspace tree (${workspacePath}):`,
-    trimmedWorkspaceTree,
-    '',
-    `Nested edit staging tree (${stagingPath}):`,
-    trimmedStagingTree,
-    '',
-    'Treat the staging tree as live pending-edit context; files there may not yet exist in the workspace.',
-  ].join('\n');
 }
 
 function formatWatchedPath(source: WatchSource, relativePath: string): string {
@@ -395,7 +339,6 @@ export async function startWorkspaceWatcher(workspace: Workspace): Promise<void>
       debounceTimer: null,
       pendingChanges: new Map(),
       syncVersion: 0,
-      lastTree: '',
       lastSyncedAt: null,
       recentChanges: [],
     };
@@ -460,27 +403,6 @@ function workspaceContextSyncExtras(
   };
 }
 
-/** Drop always-ignored (denylist) lines from a workspace tree string before sidecar sync. */
-function filterDenylistedPathsFromWorkspaceTree(tree: string): string {
-  if (!tree) {
-    return tree;
-  }
-  const lines = tree.split('\n');
-  const kept = lines.filter((line) => {
-    // Tree entry lines may be indented: `|  |-- name` / `   `-- name/` (+ optional symlink marker).
-    const match = line.match(/^(?:[| ]{2})*(?:\|-- |`-- )(.+?)(\/)?(?: \[symlink\])?$/);
-    if (!match) {
-      return true;
-    }
-    const label = (match[1] ?? '').trim();
-    if (!label || label.startsWith('[')) {
-      return true;
-    }
-    return !isAlwaysIgnoredWorkspaceEntry(label, label);
-  });
-  return kept.join('\n');
-}
-
 export async function syncConversationWorkspaceContext(conv: ConversationFile): Promise<void> {
   mainState.activeConversationWorkspaceId = conv.workspaceId;
 
@@ -488,22 +410,11 @@ export async function syncConversationWorkspaceContext(conv: ConversationFile): 
     const config = await loadConfig();
     const workspace = config.workspaces.find((item) => item.id === conv.workspaceId);
     if (workspace) {
-      const aw = mainState.activeWorkspaceWatcher;
-      const stagingPath = getWorkspaceStagingDir();
-      syncFs.mkdirSync(stagingPath, { recursive: true });
-      const { exposeAllWorkspaceFiles: exposeAll } = resolveExposeAllWorkspaceFiles(config);
-      const rawTree =
-        aw?.workspaceId === workspace.id
-          ? aw.lastTree ||
-            (await buildWatchedContextSnapshot(workspace.path, stagingPath, aw.exposeAllWorkspaceFiles))
-          : await buildWatchedContextSnapshot(workspace.path, stagingPath, exposeAll);
-      // Hard guard: never push denylisted secret paths to the sidecar, even if exposeAll is on.
-      const tree = filterDenylistedPathsFromWorkspaceTree(rawTree);
       const pyId = (workspace.pythonInterpreterId ?? '').trim();
       await syncWorkspaceContextToPython(
         conv.id,
         workspace.path,
-        tree,
+        '',
         workspaceContextSyncExtras(conv.id, workspace.id, workspace.path, {
           ...(pyId ? { pythonInterpreterId: pyId } : {}),
         }),

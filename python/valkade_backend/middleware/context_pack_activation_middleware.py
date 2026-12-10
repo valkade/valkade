@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from langchain.agents.middleware import AgentMiddleware
+from langchain.agents.middleware import AgentMiddleware, ModelRequest, ModelResponse
 from langchain_core.messages import ToolMessage
 from langgraph.prebuilt.tool_node import ToolCallRequest
 from langgraph.types import Command
@@ -14,6 +14,7 @@ from valkade_backend.context_packs.activation import (
     maybe_activate_for_tool,
     relative_path_from_tool_args,
 )
+from valkade_backend.context_packs.registry import filter_deferred_tools
 from valkade_backend.session.state import current_session_id, get_session
 
 
@@ -57,8 +58,35 @@ def _augment_command(result: Command, tool_name: str, *, relative_path: str | No
     return Command(update={**upd, 'messages': out_msgs})
 
 
+def _filter_request_tools(request: ModelRequest) -> ModelRequest:
+    """Hide deferred pack tools from model calls until a pack unlocking them is active."""
+    tools = getattr(request, 'tools', None)
+    if not tools:
+        return request
+    sid = (current_session_id.get() or '').strip()
+    activated = get_session(sid).activated_context_packs if sid else frozenset()
+    visible = filter_deferred_tools(tools, activated)
+    if len(visible) == len(tools):
+        return request
+    return request.override(tools=visible)
+
+
 class ContextPackActivationMiddleware(AgentMiddleware):
-    """On first matching tool call, inject registered context-pack playbooks into the result."""
+    """Hide deferred pack tools until activated, and auto-inject pack playbooks on matching calls."""
+
+    def wrap_model_call(
+        self,
+        request: ModelRequest,
+        handler: Callable[[ModelRequest], ModelResponse],
+    ) -> ModelResponse:
+        return handler(_filter_request_tools(request))
+
+    async def awrap_model_call(
+        self,
+        request: ModelRequest,
+        handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
+    ) -> ModelResponse:
+        return await handler(_filter_request_tools(request))
 
     async def awrap_tool_call(
         self,

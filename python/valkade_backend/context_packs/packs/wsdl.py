@@ -9,9 +9,7 @@ from valkade_backend.context_packs.registry import ContextPack, register_pack
 register_pack(
     ContextPack(
         id='wsdl',
-        summary=(
-            'SOAP/WSDL search-and-zoom playbook (auto on `structured_*` for `.wsdl`, or `activate_context`)'
-        ),
+        summary='SOAP/WSDL structured search-and-zoom (`structured_*` tools)',
         body=dedent(
             """
             WSDL / SOAP contract workflow:
@@ -25,5 +23,6 @@ register_pack(
         ).strip(),
         tool_names=('structured_overview', 'search_structured', 'read_structured_section'),
         path_suffixes=('.wsdl',),
+        deferred_tool_names=('structured_overview', 'search_structured', 'read_structured_section'),
     )
 )

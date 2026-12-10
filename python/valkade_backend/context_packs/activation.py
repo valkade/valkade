@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
-from valkade_backend.context_packs.registry import ContextPack, get_pack, packs_for_tool
+from valkade_backend.context_packs.registry import ContextPack, get_pack, list_packs, packs_for_tool
 from valkade_backend.domain import SessionState
 
 
@@ -32,10 +33,76 @@ def _ensure_builtin_packs_loaded() -> None:
     import valkade_backend.context_packs.packs  # noqa: F401
 
 
-def format_pack_injection(pack: ContextPack) -> str:
+_EDITOR_ONLY_DEFERRED_TOOLS = frozenset({'browser_video_control', 'java_bootstrap_project'})
+_BROWSER_DEFERRED_TOOLS = frozenset({'browser_video_state', 'browser_video_overlays', 'browser_video_control'})
+
+
+def _callable_deferred_tools(session: SessionState, pack: ContextPack) -> tuple[str, ...]:
+    """Subset of ``pack.deferred_tool_names`` actually bound for ``session`` in the active stream mode."""
+    if not pack.deferred_tool_names:
+        return ()
+    from valkade_backend.hitl.tool_registry import subagent_tool_group
+    from valkade_backend.session.state import current_stream_apply_mode, runtime_config
+
+    is_subagent = bool(getattr(session, 'subagent_parent_session_id', ''))
+    role = getattr(session, 'subagent_role', None) if is_subagent else None
+    stream_apply = current_stream_apply_mode.get()
+    allow_browser = bool(getattr(runtime_config.tools, 'allow_browser_control', False)) and not is_subagent
+
+    out: list[str] = []
+    for name in pack.deferred_tool_names:
+        if stream_apply is False and name in _EDITOR_ONLY_DEFERRED_TOOLS:
+            continue
+        if is_subagent and name == 'propose_theme':
+            continue
+        if name in _BROWSER_DEFERRED_TOOLS and not allow_browser:
+            continue
+        if role is not None and subagent_tool_group(name) not in role.tool_groups:
+            continue
+        out.append(name)
+    return tuple(out)
+
+
+def _available_pack_ids(session: SessionState) -> list[str]:
+    """Pack ids relevant to ``session`` in the current stream mode (for unknown-pack hints)."""
+    from valkade_backend.session.state import current_stream_apply_mode, runtime_config
+
+    is_subagent = bool(getattr(session, 'subagent_parent_session_id', ''))
+    role = getattr(session, 'subagent_role', None) if is_subagent else None
+    stream_apply = current_stream_apply_mode.get()
+    allow_browser = bool(getattr(runtime_config.tools, 'allow_browser_control', False)) and not is_subagent
+    excluded: set[str] = set()
+    if is_subagent:
+        excluded.add('theme')
+    if stream_apply is False or (role is not None and 'edit' not in role.tool_groups):
+        excluded.add('java')
+    if not allow_browser:
+        excluded.add('browser_video')
+    return [p.id for p in list_packs() if p.id not in excluded]
+
+
+def _already_unlocked_tools(session: SessionState) -> set[str]:
+    unlocked: set[str] = set()
+    for active_id in session.activated_context_packs:
+        active_pack = get_pack(active_id)
+        if active_pack is not None:
+            unlocked.update(active_pack.deferred_tool_names)
+    return unlocked
+
+
+def format_pack_injection(
+    pack: ContextPack,
+    *,
+    unlocked_tool_names: Sequence[str] | None = None,
+) -> str:
     """Labeled knowledge block prepended to a tool result on first activation."""
     body = (pack.body or '').strip()
-    return f'---\nContext pack `{pack.id}` (activated):\n{body}\n---\n'
+    tool_names = pack.deferred_tool_names if unlocked_tool_names is None else tuple(unlocked_tool_names)
+    unlocked = ''
+    if tool_names:
+        names = ', '.join(f'`{name}`' for name in tool_names)
+        unlocked = f'\nUnlocked tools (now callable): {names}'
+    return f'---\nContext pack `{pack.id}` (activated):{unlocked}\n{body}\n---\n'
 
 
 def is_pack_activated(session: SessionState, pack_id: str) -> bool:
@@ -59,13 +126,13 @@ def activate_pack(session: SessionState, pack_id: str) -> str:
     key = (pack_id or '').strip()
     pack = get_pack(key)
     if pack is None:
-        from valkade_backend.context_packs.registry import list_packs
-
-        ids = ', '.join(f'`{p.id}`' for p in list_packs()) or '(none registered)'
+        ids = ', '.join(f'`{pid}`' for pid in _available_pack_ids(session)) or '(none registered)'
         return f'Tool note: unknown context pack `{key or "(empty)"}`. Available: {ids}.'
+    prior_unlocked = _already_unlocked_tools(session)
     if not mark_pack_activated(session, pack.id):
         return f'Tool note: context pack `{pack.id}` is already active for this session.'
-    return format_pack_injection(pack).rstrip()
+    newly_unlocked = tuple(t for t in _callable_deferred_tools(session, pack) if t not in prior_unlocked)
+    return format_pack_injection(pack, unlocked_tool_names=newly_unlocked).rstrip()
 
 
 def relative_path_from_tool_args(args: Any) -> str | None:
@@ -93,8 +160,10 @@ def maybe_activate_for_tool(
 
     injections: list[str] = []
     for pack in packs:
+        prior_unlocked = _already_unlocked_tools(session)
         if mark_pack_activated(session, pack.id):
-            injections.append(format_pack_injection(pack))
+            newly_unlocked = tuple(t for t in _callable_deferred_tools(session, pack) if t not in prior_unlocked)
+            injections.append(format_pack_injection(pack, unlocked_tool_names=newly_unlocked))
 
     if not injections:
         return tool_result

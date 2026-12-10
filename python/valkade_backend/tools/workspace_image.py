@@ -10,7 +10,7 @@ import logging
 import mimetypes
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 from langchain_core.tools import tool
 from PIL import Image, UnidentifiedImageError
@@ -125,9 +125,14 @@ def vision_payload_from_data_url(
     )
 
 
-def _server_reports_no_vision() -> bool:
+def _server_reports_no_vision(connection: Any = None) -> bool:
     """True only on the server's word (``/props`` ``modalities.vision``); unknown still tries the image."""
-    caps = get_active_connection().chat_template_reasoning
+    if connection is None:
+        try:
+            connection = get_active_connection()
+        except Exception:
+            return False
+    caps = getattr(connection, 'chat_template_reasoning', None)
     return isinstance(caps, dict) and caps.get('vision') is False
 
 

@@ -9,9 +9,7 @@ from valkade_backend.context_packs.registry import ContextPack, register_pack
 register_pack(
     ContextPack(
         id='json',
-        summary=(
-            'JSON/JSONC search-and-zoom playbook (auto on `structured_*` for `.json`/`.jsonc`, or `activate_context`)'
-        ),
+        summary='JSON/JSONC structured search-and-zoom (`structured_*` tools)',
         body=dedent(
             """
             JSON structured-read workflow:
@@ -24,5 +22,6 @@ register_pack(
         ).strip(),
         tool_names=('structured_overview', 'search_structured', 'read_structured_section'),
         path_suffixes=('.json', '.jsonc'),
+        deferred_tool_names=('structured_overview', 'search_structured', 'read_structured_section'),
     )
 )

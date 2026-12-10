@@ -79,7 +79,6 @@ from valkade_backend.llm.messages import (
 )
 from valkade_backend.session.state import (
     current_stream_apply_mode,
-    drop_frozen_prompt_tree,
     get_session,
     reset_for_new_thread,
 )
@@ -165,8 +164,8 @@ def build_valkade_single_outer_graph(
         core_middleware.append(gates[0] if len(gates) == 1 else FinishGatesMiddleware(gates))
     core_middleware += [
         UserEventInjectionMiddleware(),
-        AppendOnlyContextMiddleware(),
         ContextPackActivationMiddleware(),
+        AppendOnlyContextMiddleware(),
         ConnectionParallelToolCallsMiddleware(),
         ToolBatchMiddleware(),
         GemmaNativeToolMiddleware(),
@@ -605,13 +604,9 @@ async def _stream_langgraph_tool_agent(
     if rid:
         config['configurable']['checkpoint_id'] = rid
 
-    # Before the graph is built: its system prompt renders the tree this resets.
+    # Before the graph is built: a thread with no checkpoint starts with no activated context packs.
     if await get_graph_checkpointer().aget_tuple(config) is None:
         reset_for_new_thread(session)
-    elif session.prompt_tree_thread != thread_id:
-        # A kept thread, as on the next plan: what this session was told since went to another thread.
-        drop_frozen_prompt_tree(session)
-    session.prompt_tree_thread = thread_id
 
     _graph_make = outer_graph_builder or _default_outer_graph_builder
     graph = _graph_make(llm, session, apply_mode, extra_middleware)

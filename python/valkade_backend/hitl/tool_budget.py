@@ -52,7 +52,7 @@ def measure_tools(tools: list[Any]) -> dict:
 
 
 def _mode_tool_set(mode: str, *, session: SessionState | None = None) -> list[Any]:
-    sess = session or SessionState()
+    sess = session if session is not None else SessionState(workspace_path='/workspace')
     # Measured as the agent-mode chat turn binds them: with the sub-agent tools (plan discovery is a
     # subset of ``read_only``, plan execution has its own guard).
     if mode == 'read_only':
