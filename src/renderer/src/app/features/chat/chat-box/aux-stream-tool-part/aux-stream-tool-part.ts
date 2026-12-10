@@ -96,8 +96,8 @@ export class AuxStreamToolPartComponent {
   private readonly claudeTty = inject(ClaudeTtyRevealService, { optional: true });
 
   /**
-   * The ValkAde terminal a Claude Code shell call runs in, while it is worth pointing at: running,
-   * waiting for the user, detached, or shown as a tab. Quick commands that finished out of sight are not.
+   * The ValkAde terminal a Claude Code shell call runs in, while it is still live (running,
+   * waiting for input, or detached). Completed runs auto-close their terminal tab.
    */
   readonly claudeTerminal = computed((): ClaudeTtySessionInfo | null => this.claudeTty?.forToolRow(this.part()) ?? null);
 

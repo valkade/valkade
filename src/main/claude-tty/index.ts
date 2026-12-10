@@ -136,7 +136,7 @@ function sessionIdArg(value: unknown): string {
   return typeof value === 'string' && /^cpty-[0-9a-f]+$/.test(value) ? value : '';
 }
 
-/** Dock IPC: list / replay sessions, show one from the recent list, forget a closed tab, kill. */
+/** Dock IPC: list / replay live sessions, mark visible, forget, and kill. */
 export function registerClaudeTtyIpc(): void {
   ipcMain.handle('claude-tty-list', (event) => {
     assertTrustedMainRenderer(event);

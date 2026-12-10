@@ -17,7 +17,7 @@ const VALID_AUTOCOMPACT_IDS = new Set(CLAUDE_CLI_AUTOCOMPACT_OPTIONS.map((o) => 
 
 /**
  * Where Claude Code's Bash / PowerShell commands run:
- * - `all`: every command ValkAde approves runs in a real terminal (hidden until it needs you);
+ * - `all`: every command ValkAde approves runs in a real terminal tab (auto-closed once it completes);
  * - `interactive`: only commands that look like they will prompt (`npm init`, `ssh`, REPLs…);
  * - `off`: Claude Code's own shell, as before.
  */

@@ -44,7 +44,7 @@ vi.mock('@xterm/addon-fit', () => ({
   }),
 }));
 
-import { CLAUDE_RECENT_MAX, WorkspaceTerminalDockComponent } from './workspace-terminal-dock';
+import { WorkspaceTerminalDockComponent } from './workspace-terminal-dock';
 import { ElectronService } from '../../core/electron.service';
 import { ThemedConfirmDialogService } from '../../shared/themed-confirm-dialog/themed-confirm-dialog.service';
 import { Terminal } from '@xterm/xterm';
@@ -1221,7 +1221,7 @@ describe('WorkspaceTerminalDockComponent', () => {
       shellKind: 'bash',
       background: false,
       state: 'running',
-      visible: false,
+      visible: true,
       interacted: false,
       detached: false,
       createdAt: 1,
@@ -1249,12 +1249,21 @@ describe('WorkspaceTerminalDockComponent', () => {
       fixture.nativeElement.remove();
     });
 
-    it('keeps a hidden command out of the strip (it is listed as recent)', async () => {
-      await send(info());
-      expect(component.claudeSessions().length).toBe(1);
-      expect(component.claudeTabs()).toEqual([]);
-      expect(component.claudeRecentSessions().map((s) => s.sessionId)).toEqual(['cpty-1']);
-      expect(component.expanded()).toBe(false);
+    it('displays running Claude terminals directly alongside normal shell tabs without a submenu', async () => {
+      component.expanded.set(true);
+      component.addTab();
+      fixture.detectChanges();
+      await flushUi();
+
+      await send(info({ visible: false }));
+
+      expect(component.claudeTabs().map((t) => t.sessionId)).toEqual(['cpty-1']);
+      const tabs = fixture.nativeElement.querySelectorAll('.workspace-terminal-dock__tab');
+      const claudeTab = fixture.nativeElement.querySelector('.workspace-terminal-dock__tab--claude');
+      expect(claudeTab).toBeTruthy();
+      expect(claudeTab?.querySelector('app-tool-spinner')).toBeTruthy();
+      expect(tabs.length).toBeGreaterThanOrEqual(3); // Problems + normal shell + Claude tab
+      expect(fixture.nativeElement.querySelector('.workspace-terminal-dock__recent')).toBeNull();
     });
 
     it('pops the dock open on a command waiting for input, with its output so far, and focuses it', async () => {
@@ -1310,8 +1319,8 @@ describe('WorkspaceTerminalDockComponent', () => {
       expect(component.panelHeightPx()).toBe(260);
     });
 
-    it('badges a command shown while the dock is collapsed; expanding selects it', async () => {
-      await send(info({ visible: true }));
+    it('badges a command started while the dock is collapsed; expanding selects it', async () => {
+      await send(info());
       expect(component.expanded()).toBe(false);
       expect(component.unseenAgentCommandCount()).toBe(1);
       component.toggleExpanded();
@@ -1320,15 +1329,54 @@ describe('WorkspaceTerminalDockComponent', () => {
       expect(component.unseenAgentCommandCount()).toBe(0);
     });
 
-    it('drops a clean exit nobody watched from the strip, but keeps failures', async () => {
-      await send(info({ visible: true }));
-      await send(info({ visible: true, state: 'exited', exitCode: 0 }));
+    it('auto-closes completed Claude runs (clean exit, failure, killed, and watched)', async () => {
+      // Clean exit while collapsed clears the tab and badge.
+      await send(info({ sessionId: 'cpty-ok' }));
+      expect(component.claudeTabs().map((t) => t.sessionId)).toEqual(['cpty-ok']);
+      expect(component.unseenAgentCommandCount()).toBe(1);
+      await send(info({ sessionId: 'cpty-ok', state: 'exited', exitCode: 0 }));
       expect(component.claudeTabs()).toEqual([]);
-      expect(component.claudeRecentSessions()[0]?.state).toBe('exited');
+      expect(component.claudeSessions()).toEqual([]);
+      expect(component.unseenAgentCommandCount()).toBe(0);
+      expect(mockElectronService.claudeTtyForget).toHaveBeenCalledWith('cpty-ok');
 
-      await send(info({ sessionId: 'cpty-2', visible: true }));
-      await send(info({ sessionId: 'cpty-2', visible: true, state: 'exited', exitCode: 1 }));
-      expect(component.claudeTabs().map((t) => t.sessionId)).toEqual(['cpty-2']);
+      // Non-zero exit and killed runs also auto-close so dead tabs do not stack up.
+      await send(info({ sessionId: 'cpty-fail' }));
+      await send(info({ sessionId: 'cpty-fail', state: 'exited', exitCode: 1 }));
+      await send(info({ sessionId: 'cpty-killed' }));
+      await send(info({ sessionId: 'cpty-killed', state: 'killed' }));
+      expect(component.claudeTabs()).toEqual([]);
+      expect(component.claudeSessions()).toEqual([]);
+
+      // Even an actively watched / interacted tab auto-closes on completion and falls back cleanly.
+      component.expanded.set(true);
+      component.addTab();
+      const shellTabId = component.ptyTabs()[0]!.id;
+      fixture.detectChanges();
+      await flushUi();
+
+      await send(info({ sessionId: 'cpty-watched', state: 'waiting' }), true);
+      expect(component.activeTabId()).toBe('claude-tty-cpty-watched');
+      mockTerminal.focus.mockClear();
+
+      await send(info({ sessionId: 'cpty-watched', state: 'exited', exitCode: 0, interacted: true }));
+      expect(component.claudeTabs()).toEqual([]);
+      expect(component.activeTabId()).toBe(shellTabId);
+      // Auto-closing a background/finished command does not steal focus back into the shell.
+      expect(mockTerminal.focus).not.toHaveBeenCalled();
+    });
+
+    it('falls back to Problems without spawning a shell when the sole active Claude tab auto-closes', async () => {
+      await send(info({ sessionId: 'cpty-only', state: 'waiting' }), true);
+      expect(component.expanded()).toBe(true);
+      expect(component.activeTabId()).toBe('claude-tty-cpty-only');
+      expect(component.ptyTabs()).toEqual([]);
+
+      await send(info({ sessionId: 'cpty-only', state: 'exited', exitCode: 0 }));
+      expect(component.claudeTabs()).toEqual([]);
+      expect(component.activeTabId()).toBe('editor-problems-tab');
+      expect(component.ptyTabs()).toEqual([]);
+      expect(mockElectronService.workspacePtySpawn).not.toHaveBeenCalled();
     });
 
     it('closing a running command asks first, then ends it', async () => {
@@ -1344,90 +1392,24 @@ describe('WorkspaceTerminalDockComponent', () => {
       expect(component.claudeSessions()).toEqual([]);
     });
 
-    it('moves the terminal into the new pane when a tab hidden after a clean exit is shown again', async () => {
-      const element = document.createElement('div');
-      (mockTerminal as { element?: HTMLElement }).element = element;
-      try {
-        // An open dock on the user's own shell: the command's tab mounts without being selected.
-        component.toggleExpanded();
-        await flushUi();
-        fixture.detectChanges();
-        await send(info({ visible: true }));
-        component.selectTab(component.ptyTabs()[0]!.id);
-        await flushUi();
-        expect(mockTerminal.write).toHaveBeenCalledWith(expect.stringContaining('$ npm init'));
-
-        // A clean exit nobody watched: the tab and its pane go away.
-        await send(info({ visible: true, state: 'exited', exitCode: 0 }));
-        expect(component.claudeTabs()).toEqual([]);
-        expect(document.getElementById(component.hostDomId('claude-tty-cpty-1'))).toBeNull();
-
-        component.showClaudeSession('cpty-1');
-        await flushUi();
-        fixture.detectChanges();
-        await flushUi();
-        const host = document.getElementById(component.hostDomId('claude-tty-cpty-1'));
-        expect(host).toBeTruthy();
-        expect(element.parentElement).toBe(host);
-      } finally {
-        delete (mockTerminal as { element?: HTMLElement }).element;
-      }
-    });
-
-    it('keeps only the newest finished hidden commands, dropping older ones with their output', async () => {
-      for (let i = 1; i <= CLAUDE_RECENT_MAX + 3; i += 1) {
-        const sessionId = `cpty-${i}`;
-        claudeTtyStateSubject.next({ session: info({ sessionId, toolUseId: `toolu_${i}`, createdAt: i }) });
-        workspacePtyDataSubject.next({ sessionId, data: `output ${i}\r\n` });
-        claudeTtyStateSubject.next({
-          session: info({ sessionId, toolUseId: `toolu_${i}`, createdAt: i, state: 'exited', exitCode: 0 }),
-        });
-      }
-      // A failure that has a tab and a command still running are not touched.
-      await send(info({ sessionId: 'cpty-failed', visible: true, state: 'exited', exitCode: 1 }));
-      await send(info({ sessionId: 'cpty-live' }));
-
-      const ids = component.claudeSessions().map((s) => s.sessionId);
-      expect(ids).not.toContain('cpty-1');
-      expect(ids).not.toContain('cpty-3');
-      expect(ids).toContain('cpty-4');
-      expect(ids).toContain(`cpty-${CLAUDE_RECENT_MAX + 3}`);
-      expect(ids).toContain('cpty-failed');
-      expect(ids).toContain('cpty-live');
-      expect(ids.length).toBe(CLAUDE_RECENT_MAX + 2);
-
-      // A dropped command can no longer be opened; a kept one still shows its output.
-      component.showClaudeSession('cpty-1');
-      await flushUi();
-      expect(component.expanded()).toBe(false);
-      component.showClaudeSession('cpty-4');
-      await flushUi();
-      fixture.detectChanges();
-      await flushUi();
-      expect(mockTerminal.write).toHaveBeenCalledWith(expect.stringContaining('output 4'));
-      expect(mockTerminal.write).not.toHaveBeenCalledWith(expect.stringContaining('output 1\r\n'));
-    });
-
-    it('closing a finished command forgets it without asking', async () => {
-      await send(info({ visible: true, state: 'exited', exitCode: 2 }));
-      await component.closeTab('claude-tty-cpty-1');
-      expect(mockThemedConfirm.open).not.toHaveBeenCalled();
-      expect(mockElectronService.claudeTtyForget).toHaveBeenCalledWith('cpty-1');
-    });
-
     it('Stop ends the command through Claude terminals (Claude is told)', async () => {
       await send(info({ visible: true }));
       await component.stopClaudeTab('claude-tty-cpty-1');
       expect(mockElectronService.claudeTtyKill).toHaveBeenCalledWith('cpty-1');
     });
 
-    it('opens a command from the recent list', async () => {
+    it('reveals a live Claude terminal when requested from chat and ignores unknown/completed ones', async () => {
       await send(info());
       component.showClaudeSession('cpty-1');
       await flushUi();
-      expect(mockElectronService.claudeTtyMarkVisible).toHaveBeenCalledWith('cpty-1');
       expect(component.expanded()).toBe(true);
       expect(component.activeTabId()).toBe('claude-tty-cpty-1');
+
+      await send(info({ state: 'exited', exitCode: 0 }));
+      component.expanded.set(false);
+      component.showClaudeSession('cpty-1');
+      await flushUi();
+      expect(component.expanded()).toBe(false);
     });
 
     it('does not kill Claude terminals when the dock goes away', async () => {
@@ -1437,10 +1419,120 @@ describe('WorkspaceTerminalDockComponent', () => {
       fixture = TestBed.createComponent(WorkspaceTerminalDockComponent);
       component = fixture.componentInstance;
     });
+
+    it('re-expanding a collapsed dock with a seen live Claude tab selects it without spawning a shell', async () => {
+      await send(info({ sessionId: 'cpty-live' }));
+      component.toggleExpanded();
+      await flushUi();
+      expect(component.activeTabId()).toBe('claude-tty-cpty-live');
+      expect(component.unseenAgentCommandCount()).toBe(0);
+
+      // Collapse and expand again while the Claude command is still running.
+      component.toggleExpanded();
+      expect(component.expanded()).toBe(false);
+      component.toggleExpanded();
+      await flushUi();
+
+      expect(component.expanded()).toBe(true);
+      expect(component.activeTabId()).toBe('claude-tty-cpty-live');
+      expect(component.ptyTabs()).toEqual([]);
+      expect(mockElectronService.workspacePtySpawn).not.toHaveBeenCalled();
+    });
+
+    it('keeps the active Claude tab selected when closing an inactive sole PTY tab', async () => {
+      component.expanded.set(true);
+      component.addTab();
+      const shellTabId = component.ptyTabs()[0]!.id;
+      fixture.detectChanges();
+      await flushUi();
+
+      await send(info({ sessionId: 'cpty-1' }));
+      await send(info({ sessionId: 'cpty-2' }));
+      component.selectTab('claude-tty-cpty-2');
+      await flushUi();
+
+      await component.closeTab(shellTabId);
+      await flushUi();
+
+      expect(component.ptyTabs()).toEqual([]);
+      expect(component.activeTabId()).toBe('claude-tty-cpty-2');
+    });
+
+    it('focuses the next tab when closing a running Claude tab whose killed event arrives during kill', async () => {
+      component.expanded.set(true);
+      component.addTab();
+      const shellTabId = component.ptyTabs()[0]!.id;
+      fixture.detectChanges();
+      await flushUi();
+
+      await send(info({ sessionId: 'cpty-kill-race', state: 'waiting' }), true);
+      expect(component.activeTabId()).toBe('claude-tty-cpty-kill-race');
+      mockTerminal.focus.mockClear();
+
+      (mockElectronService.workspacePtyKill as Mock).mockImplementationOnce(async () => {
+        claudeTtyStateSubject.next({ session: info({ sessionId: 'cpty-kill-race', state: 'killed' }) });
+        return { success: true };
+      });
+
+      await component.closeTab('claude-tty-cpty-kill-race');
+      await flushUi();
+
+      expect(component.claudeTabs()).toEqual([]);
+      expect(component.activeTabId()).toBe(shellTabId);
+      expect(mockTerminal.focus).toHaveBeenCalled();
+    });
+
+    it('does not kill or forget a Claude tab that already auto-closed while its confirm dialog was open', async () => {
+      let resolveConfirm!: (value: 'confirm' | 'cancel') => void;
+      mockThemedConfirm.open.mockImplementationOnce(
+        () =>
+          new Promise<'confirm' | 'cancel'>((resolve) => {
+            resolveConfirm = resolve;
+          }),
+      );
+
+      await send(info({ sessionId: 'cpty-dialog-race' }));
+      const closePromise = component.closeTab('claude-tty-cpty-dialog-race');
+
+      // Command finishes before the user clicks Confirm.
+      await send(info({ sessionId: 'cpty-dialog-race', state: 'exited', exitCode: 0 }));
+      (mockElectronService.workspacePtyKill as Mock).mockClear();
+      (mockElectronService.claudeTtyForget as Mock).mockClear();
+
+      resolveConfirm('confirm');
+      await closePromise;
+
+      expect(mockElectronService.workspacePtyKill).not.toHaveBeenCalled();
+      expect(mockElectronService.claudeTtyForget).not.toHaveBeenCalled();
+    });
+
+    it('does not attach a ResizeObserver or fit when an active Claude tab auto-closes while collapsed', async () => {
+      component.expanded.set(true);
+      component.addTab();
+      const shellTabId = component.ptyTabs()[0]!.id;
+      fixture.detectChanges();
+      await flushUi();
+
+      await send(info({ sessionId: 'cpty-collapsed-close', state: 'waiting' }), true);
+      expect(component.activeTabId()).toBe('claude-tty-cpty-collapsed-close');
+
+      // Collapse the dock while the Claude tab is active.
+      component.toggleExpanded();
+      fixture.detectChanges();
+      await flushUi();
+      expect((component as any).resizeObserver).toBeNull();
+      mockFitAddon.fit.mockClear();
+
+      await send(info({ sessionId: 'cpty-collapsed-close', state: 'exited', exitCode: 0 }));
+
+      expect(component.activeTabId()).toBe(shellTabId);
+      expect((component as any).resizeObserver).toBeNull();
+      expect(mockFitAddon.fit).not.toHaveBeenCalled();
+    });
   });
 
   describe('Claude terminals after a reload', () => {
-    it('picks up running commands and their output when the dock mounts', async () => {
+    it('picks up live running commands and skips already-completed ones when the dock mounts', async () => {
       (mockElectronService.claudeTtyList as Mock).mockResolvedValue([
         {
           sessionId: 'cpty-9',
@@ -1456,6 +1548,21 @@ describe('WorkspaceTerminalDockComponent', () => {
           detached: false,
           createdAt: 1,
         },
+        {
+          sessionId: 'cpty-done',
+          conversationId: 'conv-1',
+          toolUseId: 'toolu_done',
+          command: 'echo old',
+          cwd: '/w',
+          shellKind: 'bash',
+          background: false,
+          state: 'exited',
+          exitCode: 0,
+          visible: true,
+          interacted: false,
+          detached: false,
+          createdAt: 2,
+        },
       ]);
       (mockElectronService.claudeTtyReplay as Mock).mockResolvedValue('ready on :5173\r\n');
       fixture.destroy();
@@ -1464,6 +1571,7 @@ describe('WorkspaceTerminalDockComponent', () => {
       await flushUi();
       expect(component.claudeTabs().map((t) => t.sessionId)).toEqual(['cpty-9']);
       expect((component as any).ptyBacklogByTab.get('claude-tty-cpty-9')).toContain('ready on :5173');
+      expect(mockElectronService.claudeTtyForget).toHaveBeenCalledWith('cpty-done');
     });
   });
 });

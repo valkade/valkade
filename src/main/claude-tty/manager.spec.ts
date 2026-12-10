@@ -8,8 +8,6 @@ import type { ExternalPtySessionHooks } from '../ipc/handlers/workspace-pty';
 import {
   ClaudeTtyManager,
   HIDDEN_COLS,
-  RECENT_TTL_MS,
-  SHOW_AFTER_MS,
   USER_CLOSED_NOTE,
   USER_INTERACTED_NOTE,
   USER_STOPPED_NOTE,
@@ -184,7 +182,7 @@ describe('ClaudeTtyManager', () => {
   });
 
   describe('run', () => {
-    it('runs the call in a hidden terminal and streams plain text and the exit code to the helper', async () => {
+    it('runs the call in a visible terminal, streams plain text and exit code, and disposes it on exit', async () => {
       const key = callKeyOf((await startCall(t, 'npm test')).rewritten);
       const started = t.manager.run(key, { cwd: t.dir, env: { PATH: '/bin', ELECTRON_RUN_AS_NODE: '1', VALKADE_TTY_TOKEN: 'x' } }, t.sink);
       expect(started?.sessionId).toMatch(/^cpty-/);
@@ -195,11 +193,13 @@ describe('ClaudeTtyManager', () => {
       expect(t.spawned[0]!.env['VALKADE_TTY_TOKEN']).toBeUndefined();
       expect(t.spawned[0]!.env['PAGER']).toBe('cat');
 
-      expect(t.events[0]).toMatchObject({ session: { sessionId, state: 'running', visible: false, toolUseId: 'toolu_1' } });
+      expect(t.events[0]).toMatchObject({ session: { sessionId, state: 'running', visible: true, toolUseId: 'toolu_1' } });
       expect(t.events[0]!.reveal).toBeUndefined();
 
       const hooks = t.attached.get(sessionId)!;
       hooks.onData!('\x1b[32mPASS\x1b[0m src/a.spec.ts\r\n');
+      // Replay keeps the raw output while the command is live (for a dock that mounts mid-run).
+      expect(t.manager.replay(sessionId)).toContain('\x1b[32mPASS');
       hooks.onData!('Tests: 3 passed');
       hooks.onExit!(0, null, false);
 
@@ -210,8 +210,9 @@ describe('ClaudeTtyManager', () => {
       ]);
       expect(t.isSinkEnded()).toBe(true);
       expect(t.events.at(-1)).toMatchObject({ session: { state: 'exited', exitCode: 0 } });
-      // Replay keeps the raw output for a tab that mounts later.
-      expect(t.manager.replay(sessionId)).toContain('\x1b[32mPASS');
+      // Completed runs are disposed immediately so they auto-close and never linger on reload.
+      expect(t.manager.list()).toEqual([]);
+      expect(t.manager.replay(sessionId)).toBe('');
       // The script and its metadata are gone; the cwd file stays for the replacement command.
       expect(existsSync(path.join(t.dir, `valkade-tty-${key}.sh`))).toBe(false);
       expect(existsSync(path.join(t.dir, `valkade-tty-${key}.json`))).toBe(false);
@@ -268,12 +269,11 @@ describe('ClaudeTtyManager', () => {
       expect(t.sinkMessages.at(-1)).toEqual({ type: 'result', exitCode: 0, note: USER_INTERACTED_NOTE });
     });
 
-    it('shows a long-running hidden command as a tab (without popping) after a while', async () => {
+    it('shows regular commands as visible tabs straight away without popping the dock', async () => {
       const key = callKeyOf((await startCall(t, 'npm run build')).rewritten);
       t.manager.run(key, { cwd: t.dir, env: {} }, t.sink);
-      t.advance(SHOW_AFTER_MS);
-      expect(t.events.at(-1)).toMatchObject({ session: { visible: true } });
-      expect(t.events.at(-1)!.reveal).toBeUndefined();
+      expect(t.events[0]).toMatchObject({ session: { visible: true, state: 'running' } });
+      expect(t.events[0]!.reveal).toBeUndefined();
     });
 
     it('shows background commands as tabs straight away', async () => {
@@ -360,12 +360,16 @@ describe('ClaudeTtyManager', () => {
       expect(t.attached.size).toBe(0);
     });
 
-    it('forgets finished sessions after the recent window', async () => {
-      const key = callKeyOf((await startCall(t, 'ls')).rewritten);
-      const { sessionId } = t.manager.run(key, { cwd: t.dir, env: {} }, t.sink)!;
-      t.attached.get(sessionId)!.onExit!(0, null, false);
-      expect(t.manager.list().map((s) => s.sessionId)).toEqual([sessionId]);
-      t.advance(RECENT_TTL_MS);
+    it('disposes finished sessions immediately on exit (both clean and failed)', async () => {
+      const okKey = callKeyOf((await startCall(t, 'ls')).rewritten);
+      const ok = t.manager.run(okKey, { cwd: t.dir, env: {} }, t.sink)!;
+      expect(t.manager.list().map((s) => s.sessionId)).toEqual([ok.sessionId]);
+      t.attached.get(ok.sessionId)!.onExit!(0, null, false);
+      expect(t.manager.list()).toEqual([]);
+
+      const failKey = callKeyOf((await startCall(t, 'false')).rewritten);
+      const fail = t.manager.run(failKey, { cwd: t.dir, env: {} }, { send: () => {}, end: () => {} })!;
+      t.attached.get(fail.sessionId)!.onExit!(1, null, false);
       expect(t.manager.list()).toEqual([]);
     });
 
@@ -393,6 +397,28 @@ describe('ClaudeTtyManager', () => {
       expect(t.events.at(-1)).toMatchObject({ session: { state: 'waiting', interacted: false } });
       hooks.onExit!(0, null, false);
       expect(t.sinkMessages.at(-1)).toEqual({ type: 'result', exitCode: 0 });
+    });
+
+    it('does not leak a poll interval or duplicate exit events when attach exits synchronously', async () => {
+      const setIntervalSpy = vi.fn((fn: () => void, ms: number) => ({ fn, ms, cleared: false }));
+      const syncTest = setup({
+        setInterval: setIntervalSpy,
+        attach: (_sessionId, _term, _meta, hooks) => {
+          hooks.onExit?.(0, null, false);
+          // A duplicate exit callback must be ignored.
+          hooks.onExit?.(0, null, false);
+        },
+      });
+      try {
+        const key = callKeyOf((await startCall(syncTest, 'true')).rewritten);
+        syncTest.manager.run(key, { cwd: syncTest.dir, env: {} }, syncTest.sink);
+        expect(setIntervalSpy).not.toHaveBeenCalled();
+        expect(syncTest.manager.list()).toEqual([]);
+        expect(syncTest.events.filter((e) => e.session.state === 'exited')).toHaveLength(1);
+      } finally {
+        syncTest.manager.shutdown();
+        rmSync(syncTest.dir, { recursive: true, force: true });
+      }
     });
   });
 

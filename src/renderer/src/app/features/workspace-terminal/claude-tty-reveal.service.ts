@@ -5,15 +5,14 @@ import { toolTrailStatusIdFromStreamTag } from '@shared/index';
 import { ElectronService } from '../../core/electron.service';
 
 /**
- * Whether a chat row should point at a Claude terminal: while the command runs, waits for the user or
- * was left running, or once it has a tab. Quick commands that finished out of sight are not worth it.
+ * Whether a chat row should point at a Claude terminal: only while the command is still live
+ * (running, waiting for input, or detached). Completed runs auto-close their terminal tab.
  */
 export function claudeTerminalWorthShowing(info: ClaudeTtySessionInfo | undefined): info is ClaudeTtySessionInfo {
   if (!info) {
     return false;
   }
-  const live = info.state === 'running' || info.state === 'waiting' || info.state === 'detached';
-  return live || info.visible || info.interacted;
+  return info.state === 'running' || info.state === 'waiting' || info.state === 'detached';
 }
 
 /** The chat row's words for a Claude terminal. */
@@ -46,13 +45,28 @@ export class ClaudeTtyRevealService {
   readonly byToolUseId = signal<ReadonlyMap<string, ClaudeTtySessionInfo>>(new Map());
 
   constructor() {
+    const seenFromStream = new Set<string>();
+    let initialLoadDone = false;
     // Optional: partial service stand-ins (tests, older preload builds) have no such stream.
-    this.electron.claudeTtyState$?.subscribe((ev) => this.remember([ev.session]));
-    // After a reload, terminals that are still running (or finished recently) are only known to main.
-    void this.electron.claudeTtyList?.().then((sessions) => {
-      const known = this.byToolUseId();
-      this.remember(sessions.filter((s) => !known.has(s.toolUseId)));
+    this.electron.claudeTtyState$?.subscribe((ev) => {
+      if (!initialLoadDone && ev.session.toolUseId) {
+        seenFromStream.add(ev.session.toolUseId);
+      }
+      this.remember([ev.session]);
     });
+    // After a reload, live terminals are only known to main. Ignore any session whose state already
+    // arrived on the stream while `claudeTtyList()` was in flight (including one that just exited).
+    void this.electron.claudeTtyList?.()
+      .then((sessions) => {
+        initialLoadDone = true;
+        this.remember(sessions.filter((s) => !seenFromStream.has(s.toolUseId)));
+      })
+      .catch(() => {
+        initialLoadDone = true;
+      })
+      .finally(() => {
+        seenFromStream.clear();
+      });
   }
 
   private remember(sessions: readonly ClaudeTtySessionInfo[]): void {
@@ -63,7 +77,7 @@ export class ClaudeTtyRevealService {
     this.byToolUseId.update((prev) => {
       const next = new Map(prev);
       for (const info of usable) {
-        // Most commands finish out of sight and no row points at them again: do not keep those.
+        // Completed runs auto-close their terminal tab and no row points at them: drop them.
         next.delete(info.toolUseId);
         if (claudeTerminalWorthShowing(info)) {
           next.set(info.toolUseId, info);

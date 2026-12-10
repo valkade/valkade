@@ -119,12 +119,21 @@
               [attr.title]="claudeTabTooltip(claudeTab)"
               (click)="selectTab(claudeTab.id)"
             >
-              <span
-                class="workspace-terminal-dock__claude-state"
-                [attr.data-state]="claudeTab.info.state"
-                [attr.data-ok]="claudeTab.info.exitCode === 0 ? '' : null"
-                [attr.aria-label]="claudeStateLabel(claudeTab.info)"
-              ></span>
+              @if (claudeTab.info.state === 'waiting') {
+                <span
+                  class="workspace-terminal-dock__claude-state"
+                  data-state="waiting"
+                  [attr.aria-label]="claudeStateLabel(claudeTab.info)"
+                ></span>
+              } @else {
+                <span
+                  class="workspace-terminal-dock__claude-state workspace-terminal-dock__claude-state--spinner"
+                  [attr.data-state]="claudeTab.info.state"
+                  [attr.aria-label]="claudeStateLabel(claudeTab.info)"
+                >
+                  <app-tool-spinner class="workspace-terminal-dock__claude-spinner" kind="run" />
+                </span>
+              }
               <span class="workspace-terminal-dock__tab-chip">Claude</span>
               <span class="workspace-terminal-dock__tab-title">{{ claudeTab.title }}</span>
               @if (isLiveClaude(claudeTab)) {
@@ -148,39 +157,6 @@
           }
           @if (hasWorkspace()) {
             <button type="button" class="workspace-terminal-dock__tab-add" (click)="addTab()" title="New terminal">+</button>
-          }
-          @if (claudeRecentSessions().length > 0) {
-            <div class="workspace-terminal-dock__recent">
-              <button
-                type="button"
-                class="workspace-terminal-dock__recent-toggle"
-                (click)="toggleClaudeRecent($event)"
-                [attr.aria-expanded]="claudeRecentOpen()"
-                title="Recent commands Claude ran in a terminal"
-              >⋯</button>
-              @if (claudeRecentOpen()) {
-                <div class="workspace-terminal-dock__recent-menu" role="menu">
-                  <div class="workspace-terminal-dock__recent-heading">Recent Claude commands</div>
-                  @for (info of claudeRecentSessions(); track info.sessionId) {
-                    <button
-                      type="button"
-                      class="workspace-terminal-dock__recent-item"
-                      role="menuitem"
-                      (click)="showClaudeSession(info.sessionId)"
-                      [attr.title]="info.command"
-                    >
-                      <span
-                        class="workspace-terminal-dock__claude-state"
-                        [attr.data-state]="info.state"
-                        [attr.data-ok]="info.exitCode === 0 ? '' : null"
-                      ></span>
-                      <span class="workspace-terminal-dock__recent-command">{{ info.description || info.command }}</span>
-                      <span class="workspace-terminal-dock__recent-status">{{ claudeStateLabel(info) }}</span>
-                    </button>
-                  }
-                </div>
-              }
-            </div>
           }
         </div>
       </div>

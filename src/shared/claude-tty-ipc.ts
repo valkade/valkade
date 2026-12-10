@@ -37,7 +37,7 @@ export interface ClaudeTtySessionInfo {
   background: boolean;
   state: ClaudeTtyState;
   exitCode?: number | null;
-  /** Shown in the dock's tab strip (hidden sessions appear only in the recent list). */
+  /** Shown directly in the dock's tab strip alongside normal terminals. */
   visible: boolean;
   /** The user typed into it. */
   interacted: boolean;

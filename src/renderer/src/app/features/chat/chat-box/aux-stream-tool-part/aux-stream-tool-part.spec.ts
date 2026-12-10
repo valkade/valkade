@@ -149,8 +149,8 @@ describe('AuxStreamToolPartComponent Claude terminal link', () => {
     expect(reveal).toHaveBeenCalledWith('cpty-1');
   });
 
-  it('says nothing about a quick command that finished out of sight', () => {
-    const { el } = renderWith({ state: 'exited', exitCode: 0 });
+  it('says nothing about a completed command (its terminal auto-closed)', () => {
+    const { el } = renderWith({ state: 'exited', exitCode: 0, visible: true, interacted: true });
     expect(el.querySelector('.aux-stream-tool-part__claude-terminal')).toBeNull();
   });
 
