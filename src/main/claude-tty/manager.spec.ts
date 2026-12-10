@@ -352,8 +352,12 @@ describe('ClaudeTtyManager', () => {
       t.manager.setBackgroundId('conv-1', 'toolu_1', 'bash_stop_early');
       expect(t.manager.killBackground('conv-1', 'bash_stop_early')).toBe(true);
       expect(t.manager.hasPendingCalls(turnKey)).toBe(false);
-      t.manager.run(key, { cwd: t.dir, env: {} }, t.sink);
-      expect(t.sinkMessages[0]?.type).toBe('fallback');
+      // When the helper connects late, it must receive an interrupted result (never `fallback`,
+      // which could race `removeCallFiles` and execute the stopped command with plain pipes).
+      expect(t.manager.run(key, { cwd: t.dir, env: {} }, t.sink)).toBeNull();
+      expect(t.sinkMessages).toEqual([{ type: 'result', exitCode: 130 }]);
+      expect(t.manager.list()).toEqual([]);
+      expect(t.attached.size).toBe(0);
     });
 
     it('forgets finished sessions after the recent window', async () => {

@@ -163,6 +163,8 @@ export function terminalEnv(env: Record<string, string>): NodeJS.ProcessEnv {
 export class ClaudeTtyManager {
   private readonly turns = new Map<string, Turn>();
   private readonly calls = new Map<string, PendingCall>();
+  /** Unclaimed call keys stopped via `TaskStop` before the helper connected (mapped to cancelledAt). */
+  private readonly cancelledCalls = new Map<string, number>();
   private readonly sessions = new Map<string, Session>();
   /** `${conversationId}\0${backgroundId}` → session id. */
   private readonly backgroundSessions = new Map<string, string>();
@@ -266,6 +268,13 @@ export class ClaudeTtyManager {
 
   /** The helper asked to run `callKey`: start the terminal and stream to `sink` until it exits. */
   run(callKey: string, request: { cwd: string; env: Record<string, string> }, sink: RunSink): { sessionId: string } | null {
+    if (this.cancelledCalls.delete(callKey)) {
+      // `TaskStop` cancelled this call before the helper connected: return an interrupted result
+      // instead of `fallback`, which would otherwise race `removeCallFiles` and run the command plain.
+      sink.send({ type: 'result', exitCode: 130 });
+      sink.end();
+      return null;
+    }
     const call = this.calls.get(callKey);
     if (!call) {
       sink.send({ type: 'fallback', reason: 'unknown call' });
@@ -425,6 +434,7 @@ export class ClaudeTtyManager {
       if (call.conversationId === conversationId && call.backgroundId === backgroundId) {
         this.calls.delete(callKey);
         this.turns.get(call.turnKey)?.callKeys.delete(callKey);
+        this.cancelledCalls.set(callKey, this.deps.now());
         void removeCallFiles(call.files);
         return true;
       }
@@ -489,7 +499,10 @@ export class ClaudeTtyManager {
     }
     this.sessions.clear();
     this.calls.clear();
+    this.cancelledCalls.clear();
     this.turns.clear();
+    this.backgroundSessions.clear();
+    this.toolUseSessions.clear();
   }
 
   // ── internals ──────────────────────────────────────────────────────────────────────────────────
@@ -607,6 +620,11 @@ export class ClaudeTtyManager {
         this.calls.delete(key);
         this.turns.get(call.turnKey)?.callKeys.delete(key);
         void removeCallFiles(call.files);
+      }
+    }
+    for (const [key, cancelledAt] of this.cancelledCalls) {
+      if (cancelledAt < cutoff) {
+        this.cancelledCalls.delete(key);
       }
     }
   }
