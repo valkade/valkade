@@ -213,7 +213,7 @@ export const THEME_GROUPS: readonly ThemeGroupDef[] = [
     description: "Integrated terminal tabs below the editor.",
     selector: "[data-theme-group=\"editor.terminal\"]",
     component: "app/features/workspace-terminal",
-    tokens: ["--t-bg-deep", "--t-bg-surface", "--t-border", "--t-border-subtle", "--t-code-bg", "--t-danger", "--t-error", "--t-fg", "--t-hover-bg", "--t-primary", "--t-run-command-tab", "--t-secondary", "--t-success", "--t-text-muted", "--t-warn"],
+    tokens: ["--t-bg-deep", "--t-border", "--t-border-subtle", "--t-code-bg", "--t-danger", "--t-error", "--t-fg", "--t-hover-bg", "--t-primary", "--t-run-command-tab", "--t-secondary", "--t-text-muted", "--t-warn"],
     supportsBackground: false,
   },
   {

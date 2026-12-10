@@ -23,6 +23,7 @@ import { activeTerminalClosePrompt } from '../../shared/themed-confirm-dialog/fo
 import { buildXtermThemeFromCssVars, invalidateTerminalPaletteCache } from './xterm-theme-from-css';
 import { consumeOsc7CwdChunk, ptyTabTitleFromCwd } from './terminal-tab-title';
 import { EditorProblemsComponent } from '../workspace/editor-problems/editor-problems';
+import { ToolSpinnerComponent } from '../chat/chat-box/tool-spinner/tool-spinner';
 import { ClaudeTtyRevealService } from './claude-tty-reveal.service';
 
 /** Prefix for read-only agent ``run_command`` output tabs. */
@@ -70,9 +71,6 @@ export interface ClaudeTerminalTab {
   title: string;
 }
 
-/** Finished Claude commands kept out of sight for the recent menu; older ones go, with their output. */
-export const CLAUDE_RECENT_MAX = 20;
-
 /** Live Claude terminal states (the process is still running). */
 function isLiveClaudeState(state: ClaudeTtySessionInfo['state']): boolean {
   return state === 'running' || state === 'waiting' || state === 'detached';
@@ -97,7 +95,7 @@ interface XtermInstance {
 @Component({
   selector: 'app-workspace-terminal-dock',
   standalone: true,
-  imports: [EditorProblemsComponent],
+  imports: [EditorProblemsComponent, ToolSpinnerComponent],
   templateUrl: './workspace-terminal-dock.html',
   styleUrl: './workspace-terminal-dock.css',
   encapsulation: ViewEncapsulation.None,
@@ -120,12 +118,9 @@ export class WorkspaceTerminalDockComponent implements OnDestroy {
   /** Incomplete OSC 7 prefix per PTY session (sequences can split across IPC chunks). */
   private readonly osc7RemainderBySession = new Map<string, string>();
   private readonly spawningTabs = new Set<string>();
-  /** Claude terminals the user closed: later state events for them are ignored. */
+  /** Claude terminals that closed or completed: late state events / replays for them are ignored. */
   private readonly closedClaudeSessionIds = new Set<string>();
-  /** Claude terminals hidden from the strip by the dock (a clean exit nobody watched). */
-  private readonly dockHiddenClaudeIds = new Set<string>();
-  /** Claude terminals the user selected or was shown on purpose (kept after a clean exit). */
-  private readonly watchedClaudeIds = new Set<string>();
+  private static readonly CLOSED_CLAUDE_IDS_MAX = 500;
   /** Last keystroke into an editable field outside the dock (the chat composer, the editor…). */
   private lastOutsideTypingAt = 0;
   private readonly claudeReveal = inject(ClaudeTtyRevealService);
@@ -160,12 +155,10 @@ export class WorkspaceTerminalDockComponent implements OnDestroy {
   readonly activeTabId = signal<string | null>(null);
   /** Agent command tabs opened while the dock was collapsed (or for another chat), newest last. */
   readonly unseenAgentCommandTabIds = signal<readonly string[]>([]);
-  /** Claude Code commands in terminals (every conversation), oldest first. */
+  /** Live Claude Code commands in terminals (every conversation), oldest first. */
   readonly claudeSessions = signal<ClaudeTtySessionInfo[]>([]);
-  /** Claude terminal tabs shown while the dock was collapsed, newest last. */
+  /** Claude terminal tabs opened while the dock was collapsed, newest last. */
   readonly unseenClaudeTabIds = signal<readonly string[]>([]);
-  /** The "recent Claude commands" menu is open. */
-  readonly claudeRecentOpen = signal(false);
 
   /** Exposed for template bindings. */
   readonly problemsTabId = PROBLEMS_TAB_ID;
@@ -186,19 +179,11 @@ export class WorkspaceTerminalDockComponent implements OnDestroy {
     return this.unseenAgentCommandTabIds().filter((id) => visible.has(id));
   });
 
-  /** Claude terminals shown in the tab strip (once shown they stay, whatever chat is open). */
+  /** Live Claude terminals shown directly in the tab strip alongside normal shell tabs. */
   readonly claudeTabs = computed((): ClaudeTerminalTab[] =>
     this.claudeSessions()
-      .filter((s) => s.visible)
+      .filter((s) => isLiveClaudeState(s.state))
       .map((info) => ({ id: claudeTtyTabId(info.sessionId), sessionId: info.sessionId, info, title: claudeTerminalTitle(info) })),
-  );
-
-  /** Hidden or finished Claude terminals, newest first (the "recent" menu). */
-  readonly claudeRecentSessions = computed(() =>
-    this.claudeSessions()
-      .filter((s) => !s.visible)
-      .slice(-CLAUDE_RECENT_MAX)
-      .reverse(),
   );
 
   readonly unseenAgentCommandCount = computed(
@@ -258,11 +243,15 @@ export class WorkspaceTerminalDockComponent implements OnDestroy {
 
   constructor() {
     this.electron.workspacePtyData$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe((msg) => {
-      if (this.destroyed) {
+      if (this.destroyed || this.closedClaudeSessionIds.has(msg.sessionId)) {
         return;
       }
       const osc = consumeOsc7CwdChunk(this.osc7RemainderBySession.get(msg.sessionId) ?? '', msg.data);
-      this.osc7RemainderBySession.set(msg.sessionId, osc.remainder);
+      if (osc.remainder) {
+        this.osc7RemainderBySession.set(msg.sessionId, osc.remainder);
+      } else {
+        this.osc7RemainderBySession.delete(msg.sessionId);
+      }
       if (osc.cwd) {
         this.applyPtyCwdTitle(msg.sessionId, osc.cwd);
       }
@@ -400,6 +389,7 @@ export class WorkspaceTerminalDockComponent implements OnDestroy {
       const ex = this.expanded();
       const dock = this.hasDockPanelContent();
       this.ptyTabs();
+      this.claudeTabs();
       this.activeTabId();
       if (!ex || !dock) {
         if (!ex) {
@@ -409,8 +399,8 @@ export class WorkspaceTerminalDockComponent implements OnDestroy {
       }
       untracked(() => {
         const path = this.workspacePath().trim();
-        const showingCommand = this.isClaudeTabSelected();
-        if (this.ptyTabs().length === 0 && path && !showingCommand) {
+        const showingNonPty = this.isNonPtyTabSelected();
+        if (this.ptyTabs().length === 0 && path && !showingNonPty) {
           this.addTab();
         }
         this.mountAgentCommandXtermsIfNeeded();
@@ -531,6 +521,10 @@ export class WorkspaceTerminalDockComponent implements OnDestroy {
           this.addTab();
         }
         this.selectTab(newestUnseen);
+      } else if (this.ptyTabs().length === 0 && this.claudeTabs().length > 0) {
+        const cur = this.activeTabId();
+        const existingClaude = cur && this.claudeTabs().some((t) => t.id === cur) ? cur : this.claudeTabs()[0]!.id;
+        this.selectTab(existingClaude);
       } else if (this.ptyTabs().length === 0 && this.hasWorkspace()) {
         this.addTab();
       } else if (
@@ -592,15 +586,31 @@ export class WorkspaceTerminalDockComponent implements OnDestroy {
       await this.electron.workspacePtyKill(tab.sessionId);
     }
     this.disposeXterm(tabId);
+    const wasActive = this.activeTabId() === tabId;
     const remaining = this.ptyTabs().filter((t) => t.id !== tabId);
     if (remaining.length === 0) {
       const agentTabs = this.agentCommandTabsForConversation();
+      const claudeTabs = this.claudeTabs();
+      if (!wasActive && this.activeTabId()) {
+        this.ptyTabs.set([]);
+        return;
+      }
       if (agentTabs.length > 0) {
         this.ptyTabs.set([]);
         this.activeTabId.set(agentTabs[0]!.id);
         this.queueSafe(() => {
           this.observeActiveHostResize();
           this.mountAgentCommandXtermsIfNeeded();
+          this.fitActive();
+        });
+        return;
+      }
+      if (claudeTabs.length > 0) {
+        this.ptyTabs.set([]);
+        this.activeTabId.set(claudeTabs[0]!.id);
+        this.queueSafe(() => {
+          this.observeActiveHostResize();
+          this.mountClaudeXtermsIfNeeded();
           this.fitActive();
         });
         return;
@@ -618,7 +628,7 @@ export class WorkspaceTerminalDockComponent implements OnDestroy {
       return;
     }
     this.ptyTabs.set(remaining);
-    if (this.activeTabId() === tabId) {
+    if (wasActive) {
       this.activeTabId.set(remaining[0]?.id ?? null);
     }
     this.queueSafe(() => {
@@ -630,13 +640,10 @@ export class WorkspaceTerminalDockComponent implements OnDestroy {
 
   selectTab(tabId: string): void {
     this.activeTabId.set(tabId);
-    this.claudeRecentOpen.set(false);
     if (this.isAgentCommandTabId(tabId)) {
       this.userSelectedAgentCommandTabIds.add(tabId);
     }
-    const claude = this.claudeTabs().find((t) => t.id === tabId);
-    if (claude) {
-      this.watchedClaudeIds.add(claude.sessionId);
+    if (isClaudeTtyTabId(tabId)) {
       this.unseenClaudeTabIds.update((ids) => ids.filter((id) => id !== tabId));
     }
     this.queueSafe(() => {
@@ -1208,7 +1215,7 @@ export class WorkspaceTerminalDockComponent implements OnDestroy {
     if (wasActive) {
       this.activeTabId.set(this.fallbackTabIdAfterAgentClose(remainingVisible));
     }
-    if (this.ptyTabs().length === 0 && remainingVisible.length === 0) {
+    if (this.ptyTabs().length === 0 && remainingVisible.length === 0 && this.claudeTabs().length === 0) {
       if (this.hasWorkspace() && this.showProblemsTab()) {
         this.teardownResizeTracking();
         this.activeTabId.set(PROBLEMS_TAB_ID);
@@ -1241,6 +1248,7 @@ export class WorkspaceTerminalDockComponent implements OnDestroy {
     return (
       this.ptyTabs()[0]?.id
       ?? remainingVisible[0]?.id
+      ?? this.claudeTabs()[0]?.id
       ?? (this.showProblemsTab() ? PROBLEMS_TAB_ID : null)
     );
   }
@@ -1344,20 +1352,12 @@ export class WorkspaceTerminalDockComponent implements OnDestroy {
     }
   }
 
-  toggleClaudeRecent(ev?: Event): void {
-    ev?.stopPropagation();
-    this.claudeRecentOpen.update((v) => !v);
-  }
-
-  /** Show a Claude terminal from the recent menu or the chat ("Open terminal"), without forcing focus. */
+  /** Show a live Claude terminal (e.g. from the chat "Open terminal" button), without forcing focus. */
   showClaudeSession(sessionId: string): void {
-    this.claudeRecentOpen.set(false);
-    if (!this.claudeSessions().some((s) => s.sessionId === sessionId)) {
+    const session = this.claudeSessions().find((s) => s.sessionId === sessionId);
+    if (!session || !isLiveClaudeState(session.state)) {
       return;
     }
-    this.dockHiddenClaudeIds.delete(sessionId);
-    this.patchClaudeSession(sessionId, { visible: true });
-    void this.electron.claudeTtyMarkVisible(sessionId);
     this.revealClaudeTab(sessionId, false);
   }
 
@@ -1367,7 +1367,6 @@ export class WorkspaceTerminalDockComponent implements OnDestroy {
     if (!this.claudeTabs().some((t) => t.id === tabId)) {
       return;
     }
-    this.watchedClaudeIds.add(sessionId);
     this.unseenClaudeTabIds.update((ids) => ids.filter((id) => id !== tabId));
     // A dock dragged down to a sliver would hide the prompt.
     if (this.panelHeightPx() < 160) {
@@ -1408,9 +1407,9 @@ export class WorkspaceTerminalDockComponent implements OnDestroy {
     return this.claudeSessions().some((s) => s.sessionId === sessionId);
   }
 
-  private isClaudeTabSelected(): boolean {
+  private isNonPtyTabSelected(): boolean {
     const id = this.activeTabId();
-    return Boolean(id && (isClaudeTtyTabId(id) || this.isAgentCommandTabId(id)));
+    return Boolean(id && (isClaudeTtyTabId(id) || this.isAgentCommandTabId(id) || id === PROBLEMS_TAB_ID));
   }
 
   private onWindowKeydown(e: KeyboardEvent): void {
@@ -1423,11 +1422,18 @@ export class WorkspaceTerminalDockComponent implements OnDestroy {
     }
   }
 
-  private patchClaudeSession(sessionId: string, patch: Partial<ClaudeTtySessionInfo>): void {
-    this.claudeSessions.update((list) => list.map((s) => (s.sessionId === sessionId ? { ...s, ...patch } : s)));
+  private rememberClosedClaudeSession(sessionId: string): void {
+    this.closedClaudeSessionIds.delete(sessionId);
+    this.closedClaudeSessionIds.add(sessionId);
+    if (this.closedClaudeSessionIds.size > WorkspaceTerminalDockComponent.CLOSED_CLAUDE_IDS_MAX) {
+      const oldest = this.closedClaudeSessionIds.values().next().value;
+      if (oldest !== undefined) {
+        this.closedClaudeSessionIds.delete(oldest);
+      }
+    }
   }
 
-  /** A dock that mounts after commands started (app reload, workspace reopened) picks them up again. */
+  /** A dock that mounts after commands started (app reload, workspace reopened) picks live ones up again. */
   private async loadClaudeSessions(): Promise<void> {
     if (!this.electron.isElectron || !this.electron.claudeTtyList) {
       return;
@@ -1437,17 +1443,25 @@ export class WorkspaceTerminalDockComponent implements OnDestroy {
       return;
     }
     for (const info of sessions) {
-      if (this.isClaudeSession(info.sessionId)) {
+      if (!isLiveClaudeState(info.state)) {
+        void this.electron.claudeTtyForget?.(info.sessionId);
+        continue;
+      }
+      if (this.isClaudeSession(info.sessionId) || this.closedClaudeSessionIds.has(info.sessionId)) {
         continue;
       }
       const replay = await this.electron.claudeTtyReplay(info.sessionId);
-      if (this.destroyed || this.isClaudeSession(info.sessionId)) {
+      if (this.destroyed || this.isClaudeSession(info.sessionId) || this.closedClaudeSessionIds.has(info.sessionId)) {
         continue;
       }
-      this.appendCappedBacklog(this.ptyBacklogByTab, claudeTtyTabId(info.sessionId), this.claudeHeader(info) + replay);
-      this.claudeSessions.update((list) => [...list, info]);
+      const visibleInfo: ClaudeTtySessionInfo = info.visible ? info : { ...info, visible: true };
+      this.appendCappedBacklog(
+        this.ptyBacklogByTab,
+        claudeTtyTabId(visibleInfo.sessionId),
+        this.claudeHeader(visibleInfo) + replay,
+      );
+      this.claudeSessions.update((list) => [...list, visibleInfo]);
     }
-    this.pruneHiddenClaudeSessions();
     // A command that was already waiting for the user when the dock came back still needs them.
     const waiting = this.claudeTabs().find((t) => t.info.state === 'waiting');
     if (waiting) {
@@ -1468,68 +1482,45 @@ export class WorkspaceTerminalDockComponent implements OnDestroy {
     if (this.closedClaudeSessionIds.has(sessionId)) {
       return;
     }
-    const prev = this.claudeSessions().find((s) => s.sessionId === sessionId);
     const tabId = claudeTtyTabId(sessionId);
-    let info: ClaudeTtySessionInfo = incoming;
-    if (ev.reveal) {
-      this.dockHiddenClaudeIds.delete(sessionId);
+    // Auto-close completed runs so finished Claude terminals do not pile up in the tab strip.
+    if (!isLiveClaudeState(incoming.state)) {
+      this.autoCloseClaudeSession(sessionId);
+      return;
     }
-    if (this.dockHiddenClaudeIds.has(sessionId)) {
-      info = { ...info, visible: false };
-    }
-    // A clean exit nobody watched needs no tab (it stays in the recent menu).
-    if (
-      info.state === 'exited' &&
-      info.exitCode === 0 &&
-      !info.interacted &&
-      !this.watchedClaudeIds.has(sessionId) &&
-      this.activeTabId() !== tabId
-    ) {
-      this.dockHiddenClaudeIds.add(sessionId);
-      info = { ...info, visible: false };
-      this.unseenClaudeTabIds.update((ids) => ids.filter((id) => id !== tabId));
-    }
+    const prev = this.claudeSessions().find((s) => s.sessionId === sessionId);
+    const info: ClaudeTtySessionInfo = incoming.visible ? incoming : { ...incoming, visible: true };
     if (!prev) {
       this.appendCappedBacklog(this.ptyBacklogByTab, tabId, this.claudeHeader(info));
       this.claudeSessions.update((list) => [...list, info]);
     } else {
       this.claudeSessions.update((list) => list.map((s) => (s.sessionId === sessionId ? info : s)));
     }
-    this.pruneHiddenClaudeSessions();
 
-    if (ev.reveal && info.visible) {
+    if (ev.reveal) {
       this.revealClaudeTab(sessionId);
       return;
     }
-    if (info.visible && !prev?.visible) {
+    if (!prev) {
       if (!this.expanded()) {
         this.unseenClaudeTabIds.update((ids) => [...ids.filter((id) => id !== tabId), tabId]);
       }
       this.queueSafe(() => this.mountClaudeXtermsIfNeeded());
     }
-    if (!info.visible && this.activeTabId() === tabId) {
-      this.activeTabId.set(this.fallbackTabIdAfterAgentClose(this.agentCommandTabsForConversation()));
-    }
   }
 
-  /**
-   * Every command Claude runs is a session here, most of them never shown: keep the newest finished
-   * hidden ones for the recent menu and drop the rest with their buffered output.
-   */
-  private pruneHiddenClaudeSessions(): void {
-    const hiddenDone = this.claudeSessions().filter((s) => !s.visible && !isLiveClaudeState(s.state));
-    const excess = hiddenDone.length - CLAUDE_RECENT_MAX;
-    if (excess <= 0) {
-      return;
+  private autoCloseClaudeSession(sessionId: string): void {
+    const tabId = claudeTtyTabId(sessionId);
+    const wasActive = this.activeTabId() === tabId;
+    this.rememberClosedClaudeSession(sessionId);
+    this.disposeXterm(tabId);
+    this.osc7RemainderBySession.delete(sessionId);
+    this.unseenClaudeTabIds.update((ids) => ids.filter((id) => id !== tabId));
+    this.claudeSessions.update((list) => list.filter((s) => s.sessionId !== sessionId));
+    void this.electron.claudeTtyForget?.(sessionId);
+    if (wasActive) {
+      this.settleDockAfterClaudeTabRemoved(false);
     }
-    const drop = new Set(hiddenDone.slice(0, excess).map((s) => s.sessionId));
-    for (const sessionId of drop) {
-      this.disposeXterm(claudeTtyTabId(sessionId));
-      this.osc7RemainderBySession.delete(sessionId);
-      this.dockHiddenClaudeIds.delete(sessionId);
-      this.watchedClaudeIds.delete(sessionId);
-    }
-    this.claudeSessions.update((list) => list.filter((s) => !drop.has(s.sessionId)));
   }
 
   private async closeClaudeTab(tabId: string): Promise<void> {
@@ -1539,32 +1530,58 @@ export class WorkspaceTerminalDockComponent implements OnDestroy {
     }
     if (this.isLiveClaude(tab)) {
       const choice = await this.themedConfirm.open(activeTerminalClosePrompt(tab.title));
-      if (choice !== 'confirm') {
+      if (choice !== 'confirm' || this.destroyed || !this.isClaudeSession(tab.sessionId)) {
         return;
       }
+      // Mark closed before killing so the `killed` state event emitted during kill does not race
+      // `autoCloseClaudeSession` against this explicit close (which wants focus on the next tab).
+      this.rememberClosedClaudeSession(tab.sessionId);
       // Ends the command; Claude is told the user closed its terminal.
       await this.electron.workspacePtyKill(tab.sessionId);
+      if (this.destroyed) {
+        return;
+      }
+    } else {
+      this.rememberClosedClaudeSession(tab.sessionId);
     }
     // Main drops it too (a running one once it has exited), so a dock that mounts again does not bring it back.
-    void this.electron.claudeTtyForget(tab.sessionId);
-    this.closedClaudeSessionIds.add(tab.sessionId);
+    void this.electron.claudeTtyForget?.(tab.sessionId);
     const wasActive = this.activeTabId() === tabId;
     this.disposeXterm(tabId);
-    this.watchedClaudeIds.delete(tab.sessionId);
+    this.osc7RemainderBySession.delete(tab.sessionId);
     this.unseenClaudeTabIds.update((ids) => ids.filter((id) => id !== tabId));
     this.claudeSessions.update((list) => list.filter((s) => s.sessionId !== tab.sessionId));
     if (wasActive) {
-      const next = this.ptyTabs()[0]?.id ?? this.claudeTabs()[0]?.id ?? this.agentCommandTabsForConversation()[0]?.id;
-      if (next) {
+      this.settleDockAfterClaudeTabRemoved(true);
+    }
+  }
+
+  private settleDockAfterClaudeTabRemoved(focusNext: boolean): void {
+    const next = this.ptyTabs()[0]?.id ?? this.claudeTabs()[0]?.id ?? this.agentCommandTabsForConversation()[0]?.id;
+    if (next) {
+      if (focusNext) {
         this.selectTab(next);
-      } else if (this.hasWorkspace() && this.showProblemsTab()) {
-        this.teardownResizeTracking();
-        this.activeTabId.set(PROBLEMS_TAB_ID);
-      } else {
-        this.teardownResizeTracking();
-        this.activeTabId.set(null);
-        this.expanded.set(false);
+        return;
       }
+      this.activeTabId.set(next);
+      this.queueSafe(() => {
+        if (!this.expanded()) {
+          return;
+        }
+        this.observeActiveHostResize();
+        void this.ensureActiveTabSession();
+        this.mountAgentCommandXtermsIfNeeded();
+        this.mountClaudeXtermsIfNeeded();
+        this.fitActive();
+        this.applyXtermThemes();
+      });
+    } else if (this.hasWorkspace() && this.showProblemsTab()) {
+      this.teardownResizeTracking();
+      this.activeTabId.set(PROBLEMS_TAB_ID);
+    } else {
+      this.teardownResizeTracking();
+      this.activeTabId.set(null);
+      this.expanded.set(false);
     }
   }
 
@@ -1580,8 +1597,7 @@ export class WorkspaceTerminalDockComponent implements OnDestroy {
       }
       const mounted = this.xterms.get(tab.id);
       if (mounted) {
-        // A tab hidden after a clean exit loses its pane; shown again (the recent menu, "Open terminal")
-        // it gets a new one, so move the terminal there or the pane stays empty.
+        // Re-attach the xterm element if Angular recreated its host node.
         const el = mounted.terminal.element;
         if (el && el.parentElement !== host) {
           host.appendChild(el);

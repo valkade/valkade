@@ -8,9 +8,10 @@
  * broker, which hands the call to {@link ClaudeTtyManager.run}. The original command runs in a PTY here;
  * its output (as plain text) and exit code stream back to the helper, so Claude sees an ordinary result.
  *
- * The terminal starts hidden. It is shown in the tab strip when it runs for a while or in the
- * background, and the dock pops open on it whenever it seems to wait for input. If Claude stops
- * waiting for it (Stop, a timeout, the end of the turn), the command keeps running in its tab.
+ * Each terminal appears in the dock's tab strip alongside normal shell tabs as soon as it starts,
+ * and the dock pops open on it whenever it seems to wait for input. If Claude stops waiting for it
+ * (Stop, a timeout, the end of the turn), the command keeps running in its tab. Once a command
+ * completes, it is disposed so finished runs auto-close instead of piling up.
  */
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -45,12 +46,8 @@ export const HIDDEN_COLS = 220;
 export const HIDDEN_ROWS = 40;
 /** Raw output kept per session for the dock (oldest dropped first). */
 export const REPLAY_MAX_CHARS = 512 * 1024;
-/** A hidden command still running after this long gets a tab (with an unseen badge, not popped open). */
-export const SHOW_AFTER_MS = 10_000;
 /** How often a running command is checked for "waiting for input". */
 export const WAIT_POLL_MS = 250;
-/** Finished sessions stay in the recent list (and replayable) this long. */
-export const RECENT_TTL_MS = 10 * 60 * 1000;
 /** Unclaimed calls (Claude never ran the replacement command) are dropped after this long. */
 export const UNCLAIMED_CALL_TTL_MS = 15 * 60 * 1000;
 
@@ -126,13 +123,9 @@ interface Session {
   text: PlainTextStream;
   sink: RunSink | null;
   pollTimer: unknown;
-  showTimer: unknown;
-  disposeTimer: unknown;
   backgroundId?: string;
   /** Ended from the dock's Stop button (not by closing the tab, not by Claude). */
   stoppedByUser?: boolean;
-  /** The dock closed its tab while it was running: drop it as soon as it has exited. */
-  forgetOnExit?: boolean;
 }
 
 function commandLabel(command: string): string {
@@ -302,7 +295,6 @@ export class ClaudeTtyManager {
     }
 
     const now = this.deps.now();
-    const show = call.predicted || call.background;
     const session: Session = {
       info: {
         sessionId,
@@ -315,7 +307,7 @@ export class ClaudeTtyManager {
         shellKind: call.kind,
         background: call.background,
         state: 'running',
-        visible: show,
+        visible: true,
         interacted: false,
         detached: false,
         createdAt: now,
@@ -327,8 +319,6 @@ export class ClaudeTtyManager {
       text: createPlainTextStream(),
       sink,
       pollTimer: null,
-      showTimer: null,
-      disposeTimer: null,
     };
     this.sessions.set(sessionId, session);
     this.toolUseSessions.set(call.toolUseId, sessionId);
@@ -367,14 +357,8 @@ export class ClaudeTtyManager {
       },
     );
 
-    session.pollTimer = this.deps.setInterval(() => this.pollWaiting(session), WAIT_POLL_MS);
-    if (!show) {
-      session.showTimer = this.deps.setTimeout(() => {
-        session.showTimer = null;
-        if (this.isLive(session) && !session.info.visible) {
-          this.update(session, { visible: true });
-        }
-      }, SHOW_AFTER_MS);
+    if (this.isLive(session)) {
+      session.pollTimer = this.deps.setInterval(() => this.pollWaiting(session), WAIT_POLL_MS);
     }
     return { sessionId };
   }
@@ -406,9 +390,6 @@ export class ClaudeTtyManager {
     if (session) {
       session.backgroundId = backgroundId;
       this.backgroundSessions.set(`${conversationId}\0${backgroundId}`, session.info.sessionId);
-      if (this.isLive(session) && !session.info.visible) {
-        this.update(session, { visible: true });
-      }
       return;
     }
     // `run_in_background: true` reports its task id immediately, before the helper finishes booting
@@ -459,12 +440,12 @@ export class ClaudeTtyManager {
     return this.sessions.get(sessionId)?.replay.join('') ?? '';
   }
 
-  /** Every session the dock may show: running, detached, or finished within {@link RECENT_TTL_MS}. */
+  /** Every live session the dock shows: running, waiting, or detached. */
   list(): ClaudeTtySessionInfo[] {
     return [...this.sessions.values()].map((s) => ({ ...s.info })).sort((a, b) => a.createdAt - b.createdAt);
   }
 
-  /** The user opened a hidden session from the recent list. */
+  /** Marks a live session visible (retained for IPC compatibility; sessions start visible). */
   markVisible(sessionId: string): void {
     const session = this.sessions.get(sessionId);
     if (session && !session.info.visible) {
@@ -473,16 +454,11 @@ export class ClaudeTtyManager {
   }
 
   /**
-   * The dock closed a session's tab: forget it. A running one (its close also ends it) is forgotten when
-   * it exits, so a dock that mounts again does not bring back a tab the user closed.
+   * Drops a session if it is already finished. Live sessions are disposed automatically on exit.
    */
   forget(sessionId: string): void {
     const session = this.sessions.get(sessionId);
-    if (!session) {
-      return;
-    }
-    if (this.isLive(session)) {
-      session.forgetOnExit = true;
+    if (!session || this.isLive(session)) {
       return;
     }
     this.dispose(session);
@@ -559,6 +535,9 @@ export class ClaudeTtyManager {
   }
 
   private onExit(session: Session, exitCode: number | null, removed: boolean): void {
+    if (!this.isLive(session)) {
+      return;
+    }
     this.stopTimers(session);
     const tail = session.text.end();
     const sink = session.sink;
@@ -579,11 +558,7 @@ export class ClaudeTtyManager {
     this.update(session, { state: ended ? 'killed' : 'exited', exitCode: ended ? null : exitCode });
     // The replacement command reads the cwd file after the helper exits; nobody will when it is gone.
     void removeCallFiles(session.files, { keepCwdFile: Boolean(sink) });
-    if (session.forgetOnExit) {
-      this.dispose(session);
-      return;
-    }
-    session.disposeTimer = this.deps.setTimeout(() => this.dispose(session), RECENT_TTL_MS);
+    this.dispose(session);
   }
 
   private stopTimers(session: Session): void {
@@ -591,18 +566,10 @@ export class ClaudeTtyManager {
       this.deps.clearInterval(session.pollTimer);
       session.pollTimer = null;
     }
-    if (session.showTimer !== null) {
-      this.deps.clearTimeout(session.showTimer);
-      session.showTimer = null;
-    }
   }
 
   private dispose(session: Session): void {
     this.stopTimers(session);
-    if (session.disposeTimer !== null) {
-      this.deps.clearTimeout(session.disposeTimer);
-      session.disposeTimer = null;
-    }
     const id = session.info.sessionId;
     this.sessions.delete(id);
     if (this.toolUseSessions.get(session.info.toolUseId) === id) {
