@@ -69,8 +69,8 @@ export type ParsedAgentStreamPayload =
   | { type: 'plan_confirm'; planConfirm: PlanConfirmPayload }
   | {
       /**
-       * Claude Code turns: the reply is done but the turn stays open for Claude Code's own background
-       * agents (`waiting`), or they finished (`!waiting`). A message sent meanwhile waits for the turn.
+       * Claude Code is waiting for background tasks (`waiting`) or has resumed (`!waiting`).
+       * Messages sent during the wait are queued until the turn ends.
        */
       type: 'background_wait';
       waiting: boolean;

@@ -194,6 +194,7 @@ describe('claude-cli-runner', () => {
     expect(disallowed).toContain('mcp__valkade__stop_subagent');
     const sysPrompt = args[args.indexOf('--append-system-prompt') + 1] ?? '';
     expect(sysPrompt).not.toContain('spawn_subagent');
+    expect(sysPrompt).toContain('run_in_background');
 
     // Settings → Subagents off still leaves Claude Code's own sub-agents available.
     const offArgs = buildClaudeCliArgs({
@@ -1707,7 +1708,7 @@ function attachFakeSpawn(
     });
     write({ type: 'system', subtype: 'task_notification', tool_use_id: 'tu-agent', status: 'completed' });
     write({ type: 'system', subtype: 'background_tasks_changed', tasks: [] });
-    write({ type: 'assistant', message: { content: [{ type: 'text', text: ' Found it in fruit.txt.' }] } });
+    write({ type: 'assistant', message: { content: [{ type: 'text', text: 'Found it in fruit.txt.' }] } });
     write({ type: 'result', result: 'Found it in fruit.txt.', is_error: false });
     await tick();
     expect(fake.child.stdin!.writableEnded).toBe(true);
@@ -1741,7 +1742,7 @@ function attachFakeSpawn(
     ]);
     // The sub-agent's own text and tools never land in the main reply.
     const mainText = emitted.flatMap((e) => (e.type === 'chunk' ? [e.delta] : [])).join('');
-    expect(mainText).toBe('Started a search. Found it in fruit.txt.');
+    expect(mainText).toBe('Started a search.\n\nFound it in fruit.txt.');
     expect(emitted.some((e) => e.type === 'status' && e.status.id === 'tu-grep')).toBe(false);
     const agentPill = emitted.find((e) => e.type === 'status' && e.status.id === 'tu-agent');
     expect(agentPill && agentPill.type === 'status' ? agentPill.status.subagent : undefined).toEqual({
@@ -2055,7 +2056,7 @@ function attachFakeSpawn(
     }
   });
 
-  it('ends promptly when a background shell remains at result and ignores post-result control requests without hanging', async () => {
+  it('ends promptly for ambient watchers and ignores late control requests after the final result', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       const fake = createFakeChildProcess();
@@ -2085,7 +2086,7 @@ function attachFakeSpawn(
       write({
         type: 'system',
         subtype: 'background_tasks_changed',
-        tasks: [{ task_id: 'b_srv', task_type: 'local_bash', description: 'Dev server' }],
+        tasks: [{ task_id: 'b_srv', task_type: 'local_bash', ambient: true }],
       });
       write({ type: 'assistant', message: { content: [{ type: 'text', text: 'Dev server started.' }] } });
       write({ type: 'result', result: 'Dev server started.', is_error: false });
@@ -2097,7 +2098,7 @@ function attachFakeSpawn(
         request_id: 'req-late',
         request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'echo late' } },
       });
-      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.advanceTimersByTimeAsync(5_500);
       expect(fake.child.stdin!.writableEnded).toBe(true);
       expect(kill).toHaveBeenCalled();
       expect(await turn).toBe('completed');
@@ -2105,6 +2106,189 @@ function attachFakeSpawn(
       expect(emitted.filter((e) => e.type === 'chunk').map((e) => (e.type === 'chunk' ? e.delta : '')).join('')).toBe(
         'Dev server started.',
       );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  async function startBackgroundTurn() {
+    const fake = createFakeChildProcess();
+    const kill = vi.fn(() => true);
+    Object.assign(fake.child, { pid: undefined, kill });
+    configureClaudeCliStatusForTests({ resolveExe: async () => '/usr/local/bin/claude' });
+    const spawned = attachFakeSpawn(fake);
+    const provider = createPinnedClaudeCliProvider();
+    provider.claudeCli = { ...DEFAULT_CLAUDE_CLI_SETTINGS, captureTurnDiffs: false, bridgeWorkspaceTools: false };
+    const emitted: ParsedAgentStreamPayload[] = [];
+    const relayed: ParsedAgentStreamPayload[] = [];
+    const controller = new AbortController();
+    const turn = runClaudeCliTurnWithSummary({
+      conversationId: 'conv-background',
+      message: 'Run the tests',
+      provider,
+      applyMode: true,
+      autoApplyMode: false,
+      composerMode: 'agent',
+      allowWebAccess: false,
+      workspaceRoot: null,
+      workspaceNotes: [],
+      signal: controller.signal,
+      emit: (p) => emitted.push(p),
+      relaySubagent: (p) => relayed.push(p),
+    });
+    await spawned;
+    const write = (line: Record<string, unknown>): void => void fake.stdout.write(`${JSON.stringify(line)}\n`);
+    const tasks = (...ids: string[]) => write({
+      type: 'system',
+      subtype: 'background_tasks_changed',
+      tasks: ids.map((task_id) => ({ task_id, task_type: task_id === 'mcp' ? 'mcp_task' : 'local_bash' })),
+    });
+    const result = (text: string) => write({ type: 'result', result: text, is_error: false });
+    return { fake, kill, turn, controller, emitted, relayed, write, tasks, result };
+  }
+
+  it('keeps waiting when an agent approval is identified by its tool call alone', async () => {
+    const { fake, turn, emitted, relayed, write, result } = await startBackgroundTurn();
+    write({
+      type: 'assistant',
+      message: { content: [{ type: 'tool_use', id: 'agent', name: 'Agent', input: { run_in_background: true } }] },
+    });
+    write({ type: 'system', subtype: 'background_tasks_changed', tasks: [{ task_id: 'a1', task_type: 'local_agent' }] });
+    result('Started.');
+    write({
+      type: 'assistant',
+      parent_tool_use_id: 'agent',
+      message: { content: [{ type: 'tool_use', id: 'check', name: 'Bash', input: { command: 'npm test' } }] },
+    });
+    write({
+      type: 'control_request',
+      request_id: 'req-check',
+      request: { subtype: 'can_use_tool', tool_use_id: 'check', tool_name: 'Bash', input: { command: 'npm test' } },
+    });
+    await vi.waitFor(() => expect(emitted.some((event) => event.type === 'accept_command')).toBe(true));
+    const waits = emitted.filter((event) => event.type === 'background_wait');
+    fake.finish(1);
+    expect(await turn).toMatchObject({ outcome: 'error' });
+    expect(waits).toEqual([{ type: 'background_wait', waiting: true }]);
+    expect(relayed).toContainEqual(expect.objectContaining({ type: 'subagent_finished', outcome: 'error' }));
+  });
+
+  it('lets the CLI wake repeatedly, request approval and return result-only replies without another prompt', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { fake, kill, turn, emitted, write, tasks, result } = await startBackgroundTurn();
+      tasks('shell', 'mcp');
+      result('Started.');
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(fake.child.stdin!.writableEnded).toBe(false);
+      expect(kill).not.toHaveBeenCalled();
+      write({ type: 'system', subtype: 'task_notification', task_id: 'shell', status: 'failed' });
+      tasks('mcp');
+      write({ type: 'system', subtype: 'init' });
+      result('Tests failed.');
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(fake.child.stdin!.writableEnded).toBe(false);
+      tasks();
+      write({ type: 'system', subtype: 'status', status: 'requesting' });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(fake.child.stdin!.writableEnded).toBe(false);
+      write({
+        type: 'control_request',
+        request_id: 'req-wake',
+        request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'npm test' } },
+      });
+      await vi.advanceTimersByTimeAsync(10);
+      expect(hasPendingClaudeCliApproval('conv-background', 'req-wake')).toBe(true);
+      resolveClaudeCliApproval('conv-background', 'req-wake', 'confirm', '');
+      result('Retried.');
+      await vi.advanceTimersByTimeAsync(10);
+      expect(controlDecision(fake.stdinLines, 'req-wake')['behavior']).toBe('allow');
+      expect(fake.stdinLines.map((line) => JSON.parse(line).type)).toEqual(['user', 'control_response']);
+      expect(fake.child.stdin!.writableEnded).toBe(true);
+      fake.finish();
+      expect(await turn).toMatchObject({ outcome: 'completed', finalText: 'Retried.' });
+      expect(emitted.flatMap((e) => e.type === 'background_wait' ? [e.waiting] : [])).toEqual([true, false, true, false]);
+      expect(emitted.flatMap((e) => e.type === 'chunk' ? [e.delta] : []).join('')).toBe('Started.\n\nTests failed.\n\nRetried.');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('accepts a queued follow-up when a fast shell finishes before the first result', async () => {
+    const { fake, turn, write, tasks, result } = await startBackgroundTurn();
+    tasks('fast');
+    write({ type: 'system', subtype: 'task_notification', task_id: 'fast', status: 'completed' });
+    tasks();
+    write({ type: 'assistant', message: { content: [{ type: 'text', text: 'Started.' }] } });
+    result('Started.');
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(fake.child.stdin!.writableEnded).toBe(false);
+    write({ type: 'system', subtype: 'init' });
+    result('Passed.');
+    fake.finish();
+    expect(await turn).toMatchObject({ outcome: 'completed', finalText: 'Passed.', partialText: 'Started.\n\nPassed.' });
+  });
+
+  it('honors Stop while a shell is still running after an intermediate result', async () => {
+    const { fake, kill, turn, controller, tasks, result, emitted } = await startBackgroundTurn();
+    tasks('server');
+    result('Server started.');
+    await vi.waitFor(() => expect(emitted).toContainEqual({ type: 'background_wait', waiting: true }));
+    controller.abort();
+    expect(kill).toHaveBeenCalled();
+    fake.finish();
+    expect(await turn).toMatchObject({ outcome: 'aborted', partialText: 'Server started.' });
+  });
+
+  it('keeps Stop authoritative when a late result arrives during shutdown and the pipes stay open', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { fake, turn, controller, tasks, result } = await startBackgroundTurn();
+      tasks('shell');
+      result('Started.');
+      tasks();
+      await vi.advanceTimersByTimeAsync(10);
+      controller.abort();
+      result('Late reply.');
+      await vi.advanceTimersByTimeAsync(5_500);
+      expect(await turn).toMatchObject({ outcome: 'aborted', partialText: 'Started.' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('uses the follow-up text for the summary when its result omits the answer', async () => {
+    const { fake, turn, write, tasks, result } = await startBackgroundTurn();
+    tasks('shell');
+    result('Started.');
+    tasks();
+    write({ type: 'assistant', message: { content: [{ type: 'text', text: 'Tests passed.' }] } });
+    write({ type: 'result', is_error: false });
+    fake.finish();
+    expect(await turn).toMatchObject({
+      outcome: 'completed',
+      finalText: 'Tests passed.',
+      partialText: 'Started.\n\nTests passed.',
+    });
+  });
+
+  it('cancels idle shutdown when new work starts and reports an unexpected CLI failure', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { fake, turn, tasks, result } = await startBackgroundTurn();
+      tasks('first');
+      result('Started.');
+      tasks();
+      tasks('second');
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(fake.child.stdin!.writableEnded).toBe(false);
+      fake.stderr.write('CLI failed during background work');
+      // A surviving descendant holds the pipes open, so no close event follows exit.
+      fake.child.emit('exit', 1, null);
+      await vi.advanceTimersByTimeAsync(5_500);
+      expect(await turn).toMatchObject({ outcome: 'error', errorDetail: 'CLI failed during background work' });
+      expect(fake.stdout.destroyed).toBe(true);
+      expect(fake.stderr.destroyed).toBe(true);
     } finally {
       vi.useRealTimers();
     }

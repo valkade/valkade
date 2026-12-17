@@ -14,6 +14,7 @@ import {
   endChatStream,
   forgetWaitingCard,
   getLiveTurn,
+  rememberBackgroundWait,
   rememberWaitingCard,
   wasChatStreamSuperseded,
 } from './chat-stream-state';
@@ -84,6 +85,18 @@ describe('wasChatStreamSuperseded', () => {
 
 describe('getLiveTurn', () => {
   const card = (requestId: string) => ({ channel: 'message-accept-command', payload: { requestId } });
+
+  it('restores the background wait only until Claude resumes or the turn is replaced', () => {
+    beginChatStream('conv-wait', null, 'first');
+    rememberBackgroundWait('conv-wait', true);
+    expect(getLiveTurn('conv-wait')?.backgroundWaiting).toBe(true);
+    rememberBackgroundWait('conv-wait', false);
+    expect(getLiveTurn('conv-wait')?.backgroundWaiting).toBeFalsy();
+    rememberBackgroundWait('conv-wait', true);
+    const next = beginChatStream('conv-wait', null, 'next');
+    expect(getLiveTurn('conv-wait')?.backgroundWaiting).toBeFalsy();
+    endChatStream('conv-wait', next);
+  });
 
   it('reports the turn and the cards it still waits on, so a reloaded renderer can rejoin', () => {
     const controller = beginChatStream('conv-live', null, 'user-msg-1');

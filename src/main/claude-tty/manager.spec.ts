@@ -1,4 +1,5 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import type { IPty } from 'node-pty';
@@ -132,8 +133,9 @@ describe('ClaudeTtyManager', () => {
     t = setup();
   });
 
-  afterEach(() => {
-    rmSync(t.dir, { recursive: true, force: true });
+  afterEach(async () => {
+    // The manager removes helper files asynchronously. Windows can briefly lock their parent directory.
+    await rm(t.dir, { recursive: true, force: true, maxRetries: 3 });
   });
 
   describe('prepareCall', () => {

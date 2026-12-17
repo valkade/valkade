@@ -167,8 +167,7 @@ export class MessageBox {
   protected readonly sendDisabled = computed(() => this.contextBlocked() || !this.sourceActive());
   /** Something to send: while a reply streams, Send (which interrupts it) only shows then. */
   protected readonly hasDraft = computed(() => this.composerDraft().trim().length > 0 || this.attachmentCount() > 0);
-  /** Composer field hint: why nothing can be sent right now. */
-  /** The open turn only waits on Claude Code's background agents: Send queues instead of interrupting. */
+  /** Send queues a message while Claude Code waits for background tasks. */
   protected readonly backgroundWaiting = computed(() => {
     const id = this.session.activeConversationId();
     return !!id && this.session.backgroundWaitingIds().has(id);
@@ -182,15 +181,14 @@ export class MessageBox {
     this.contextBlocked()
       ? CONTEXT_FULL_HINT
       : this.sourceBlockedReason() ||
-        (this.backgroundWaiting() ? 'Background agents are working; a message sent now goes out when they finish' : ''),
+        (this.backgroundWaiting() ? 'Claude is waiting for background tasks. Your message will queue until this turn ends.' : ''),
   );
 
   /** Take the queued message back into the draft. */
   protected cancelQueuedMessage(): void {
     const id = this.session.activeConversationId();
-    const queued = id ? this.session.takeQueuedMessage(id) : undefined;
-    if (queued) {
-      this.composerDraft.set([queued.text, this.composerDraft()].filter((t) => t.trim()).join('\n\n'));
+    if (id) {
+      this.session.editQueuedMessage(id);
       this.focusInput();
     }
   }

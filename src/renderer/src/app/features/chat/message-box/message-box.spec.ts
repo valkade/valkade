@@ -104,13 +104,11 @@ describe('MessageBox', () => {
   const pendingIds = signal<Set<string>>(new Set());
   const backgroundWaitingIds = signal<ReadonlySet<string>>(new Set());
   const queuedMessages = signal<ReadonlyMap<string, { text: string; attachments: never[] }>>(new Map());
-  const takeQueuedMessage = (id: string) => {
-    const queued = queuedMessages().get(id);
+  const editQueuedMessage = vi.fn((id: string) => {
     const next = new Map(queuedMessages());
     next.delete(id);
     queuedMessages.set(next);
-    return queued;
-  };
+  });
   const liveRates = signal<Record<string, LiveGenerationRate>>({});
   const drainingIds = signal<ReadonlySet<string>>(new Set());
 
@@ -154,7 +152,7 @@ describe('MessageBox', () => {
             pendingIds,
             backgroundWaitingIds,
             queuedMessages,
-            takeQueuedMessage,
+            editQueuedMessage,
           },
         },
         { provide: GenerationRateService, useValue: { live: liveRates } },
@@ -318,26 +316,30 @@ describe('MessageBox', () => {
     expect(send.title).toBe('Send message');
   });
 
-  it('says a message waits for background agents, shows it queued, and takes it back on Edit', async () => {
+  it('explains queuing during background tasks and takes the message back on Edit', async () => {
     const fixture = TestBed.createComponent(MessageBox);
     fixture.componentRef.setInput('appConfig', openaiConfig());
+    fixture.componentRef.setInput('loading', true);
     backgroundWaitingIds.set(new Set(['conv-1']));
     fixture.detectChanges();
     await flush();
     fixture.detectChanges();
     const root = fixture.nativeElement as HTMLElement;
     expect((root.querySelector('textarea.form-control') as HTMLTextAreaElement).placeholder).toContain(
-      'goes out when they finish',
+      'waiting for background tasks',
     );
 
     queuedMessages.set(new Map([['conv-1', { text: 'Also add tests', attachments: [] }]]));
     fixture.componentInstance.composerDraft.set('half typed');
     fixture.detectChanges();
+    const send = root.querySelector('.btn-send') as HTMLButtonElement;
+    expect(send.getAttribute('aria-label')).toBe('Queue message');
+    expect(send.title).toContain('will queue');
     expect(root.querySelector('.composer-queued__text')?.textContent?.trim()).toBe('Also add tests');
     (root.querySelector('.composer-queued__cancel') as HTMLButtonElement).click();
     fixture.detectChanges();
     expect(root.querySelector('.composer-queued')).toBeNull();
-    expect(fixture.componentInstance.composerDraft()).toBe('Also add tests\n\nhalf typed');
+    expect(editQueuedMessage).toHaveBeenCalledWith('conv-1');
     backgroundWaitingIds.set(new Set());
   });
 

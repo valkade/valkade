@@ -506,7 +506,7 @@ export class ElectronService {
   readonly planConfirm$ = this.planConfirmSubject.asObservable();
   /** Absolute Claude Code plan paths to show in a read-only preview tab ("Open full plan"). */
   readonly claudePlanFileOpen$ = this.claudePlanFileOpenSubject.asObservable();
-  /** A Claude Code turn's reply is done but it stays open for its background agents (or they finished). */
+  /** Claude Code is waiting on background tasks or has resumed work. */
   readonly backgroundWait$ = this.backgroundWaitSubject.asObservable();
   readonly agentQuestion$ = this.agentQuestionSubject.asObservable();
   /** Agent-authored theme proposals (`propose_theme` tool) for the Preview / Save card. */
@@ -964,9 +964,7 @@ export class ElectronService {
   }
 
   /** `conversationId`'s running turn in main (a reloaded renderer rejoins it), or null. */
-  async getLiveTurn(
-    conversationId: string,
-  ): Promise<{ userMessageId: string; waitingCards: { channel: string; payload: unknown }[] } | null> {
+  async getLiveTurn(conversationId: string): ReturnType<ElectronAPI['getLiveTurn']> {
     return (await this.api?.getLiveTurn?.(conversationId)) ?? null;
   }
 
