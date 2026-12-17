@@ -265,6 +265,16 @@ describe('ConversationSessionService', () => {
     details: [],
   };
 
+  it('restores message queuing after a reload until Claude resumes from a background wait', async () => {
+    const { service, backgroundWaitSubject } = setup({
+      getLiveTurn: async () => ({ userMessageId: 'turn-1', waitingCards: [], backgroundWaiting: true }),
+    });
+    await service.loadConversation('test-conv', 'ws-1');
+    expect(service.backgroundWaitingIds().has('test-conv')).toBe(true);
+    backgroundWaitSubject.next({ conversationId: 'test-conv', waiting: false });
+    expect(service.backgroundWaitingIds().has('test-conv')).toBe(false);
+  });
+
   it('rejoins a turn still running in main after a reload: keeps its cards and settles on its done', async () => {
     const loadConversation = vi.fn(async () => ({
       id: 'test-conv',

@@ -482,7 +482,25 @@ describe('App', () => {
     });
   });
 
-  describe('sending while Claude Code background agents hold the turn open', () => {
+  describe('sending while Claude Code waits for background tasks', () => {
+    it('restores queued attachments and preserves the current draft when editing a queued message', async () => {
+      const fixture = TestBed.createComponent(App);
+      await fixture.whenStable();
+      const app = fixture.componentInstance as unknown as {
+        composerDraft: { (): string; set(value: string): void };
+        composerContextFiles: () => unknown[];
+      };
+      const session = TestBed.inject(ConversationSessionService);
+      session.activeConversationId.set('bg-conv');
+      const file = { absolutePath: '/ws/log.txt', relativePath: 'log.txt', name: 'log.txt', kind: 'file' as const };
+      session.queueMessage('bg-conv', 'Check the log', [file]);
+      app.composerDraft.set('half typed');
+      session.editQueuedMessage('bg-conv');
+      expect(app.composerDraft()).toBe('Check the log\n\nhalf typed');
+      expect(app.composerContextFiles()).toEqual([file]);
+      expect(session.queuedMessages().has('bg-conv')).toBe(false);
+    });
+
     it('queues the message instead of interrupting, and sends it when the turn ends', async () => {
       const fixture = TestBed.createComponent(App);
       await fixture.whenStable();

@@ -11,7 +11,7 @@
   <div class="composer-queued" role="status">
     <span class="composer-queued__label">Queued</span>
     <span class="composer-queued__text" [title]="queued.text">{{ queued.text || 'Attachments' }}</span>
-    <span class="composer-queued__note">sends when the background agents finish</span>
+    <span class="composer-queued__note">sends when Claude finishes this turn</span>
     <button type="button" class="composer-queued__cancel" (click)="cancelQueuedMessage()">Edit</button>
   </div>
 }
@@ -53,13 +53,13 @@
           type="button"
           (click)="send()"
           [disabled]="sendDisabled() || draining()"
-          [title]="sendDisabled() ? sendTitle() : 'Send now — interrupts the current reply'"
-          aria-label="Send now"
+          [title]="sendDisabled() || backgroundWaiting() ? sendTitle() : 'Send now — interrupts the current reply'"
+          [attr.aria-label]="backgroundWaiting() ? 'Queue message' : 'Send now'"
         >
           <lucide-icon name="arrow-up" [size]="16" class="send-icon" aria-hidden="true"></lucide-icon>
         </button>
       }
-      <button class="btn btn-abort" type="button" (click)="abort()" title="Stop generation">
+      <button class="btn btn-abort" type="button" (click)="abort()" [title]="backgroundWaiting() ? 'Stop waiting for background tasks' : 'Stop generation'">
         <lucide-icon name="square" [size]="16" class="stop-icon"></lucide-icon>
       </button>
     } @else {

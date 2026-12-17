@@ -34,6 +34,7 @@ import {
   forgetWaitingCard,
   getLiveTurn,
   getPendingStreamIdsForWorkspace,
+  rememberBackgroundWait,
   rememberWaitingCard,
   wasChatStreamSuperseded,
   type WaitingCard,
@@ -253,6 +254,10 @@ export function registerChatIpc(): void {
       }
 
       const forwardParsed = (parsed: ParsedAgentStreamPayload): void => {
+        if (parsed.type === 'background_wait') {
+          if (abortController.signal.aborted) return;
+          rememberBackgroundWait(conversationId, parsed.waiting);
+        }
         const card = waitingCardOf(parsed);
         if (card) {
           rememberWaitingCard(conversationId, card);

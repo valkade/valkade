@@ -171,6 +171,7 @@ export interface ConversationSessionHooks {
   onPlannerComplete?: (conversationId: string) => void;
   /** A conversation's turn ended (`message-done`): a message queued behind it can go out now. */
   onTurnSettled?: (conversationId: string, outcome: string) => void;
+  onEditQueuedMessage?: (queued: QueuedMessage) => void;
   /** `contextTokens`: the meter's last reading, when Python kept the conversation's checkpoint. */
   onConversationLoaded?: (conversationId: string, contextTokens?: number) => void;
 }
@@ -186,11 +187,11 @@ export class ConversationSessionService {
   readonly messages = signal<ChatMessage[]>([]);
   readonly pendingIds = signal<Set<string>>(new Set());
   /**
-   * Conversations whose Claude Code turn has replied but stays open for its background agents.
-   * Sending then queues the message (see {@link queuedMessages}) instead of interrupting the agents.
+   * Conversations where Claude Code is waiting for background tasks after an intermediate reply.
+   * Sending then queues the message (see {@link queuedMessages}) to keep the tasks running.
    */
   readonly backgroundWaitingIds = signal<ReadonlySet<string>>(new Set());
-  /** Messages sent while their conversation's turn waited on background agents, sent when it ends. */
+  /** Messages queued during a background wait, sent when the turn ends. */
   readonly queuedMessages = signal<ReadonlyMap<string, QueuedMessage>>(new Map());
   readonly loading = computed(() => {
     const id = this.activeConversationId();
@@ -619,14 +620,19 @@ export class ConversationSessionService {
     return queued;
   }
 
+  /** Restore both the text and the attachments to the active composer. */
+  editQueuedMessage(conversationId: string): void {
+    if (conversationId !== this.activeConversationId() || !this.hooks.onEditQueuedMessage) return;
+    const queued = this.takeQueuedMessage(conversationId);
+    if (queued) this.hooks.onEditQueuedMessage(queued);
+  }
+
   /**
    * A turn of `conversationId` can still run in main while this renderer does not know it (the
    * renderer reloaded mid-turn). Mark it live again so its stream, its done and its approval
    * cards land in this renderer, and return it. Text streamed before the reload is not replayed.
    */
-  private async rejoinLiveTurn(
-    conversationId: string,
-  ): Promise<{ userMessageId: string; waitingCards: { channel: string; payload: unknown }[] } | null> {
+  private async rejoinLiveTurn(conversationId: string): ReturnType<ElectronService['getLiveTurn']> {
     if (this.pendingIds().has(conversationId)) {
       return null;
     }
@@ -635,6 +641,7 @@ export class ConversationSessionService {
       return null;
     }
     this.addPending(conversationId);
+    this.setBackgroundWaiting(conversationId, live.backgroundWaiting === true);
     this.generationRate.startTurn(conversationId);
     this.beginLiveTurn(conversationId, live.userMessageId || undefined);
     return live;

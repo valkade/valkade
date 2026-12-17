@@ -1095,6 +1095,14 @@ export class App implements OnInit, OnDestroy {
       }),
       onPlannerComplete: (conversationId) => this.setBuildPlanTabInactive(conversationId),
       onTurnSettled: (conversationId, outcome) => this.sendQueuedMessage(conversationId, outcome),
+      onEditQueuedMessage: (queued) => {
+        this.composerDraft.set([queued.text, this.composerDraft()].filter((t) => t.trim()).join('\n\n'));
+        this.chatContextFiles.update((files) => {
+          const merged = new Map(files.map((file) => [chatContextFileKey(file), file]));
+          for (const file of queued.attachments) merged.set(chatContextFileKey(file), file);
+          return [...merged.values()];
+        });
+      },
       onConversationLoaded: (conversationId, contextTokens) => {
         // A reopened conversation whose checkpoint Python kept: resume its last measured reading
         // (this window has none yet) rather than the transcript estimate.
@@ -1823,8 +1831,7 @@ export class App implements OnInit, OnDestroy {
       return;
     }
     if (interrupting && this.conversationSession.backgroundWaitingIds().has(convId)) {
-      // Claude Code's background agents keep this turn open: interrupting would kill them, so the
-      // message waits and goes out when the turn ends.
+      // Keep Claude Code alive to receive task notifications. Send the message when the turn ends.
       this.conversationSession.queueMessage(convId, normalized, attachments);
       if (!opts?.attachments) {
         this.clearChatContextFiles();
@@ -1906,16 +1913,12 @@ export class App implements OnInit, OnDestroy {
     if (conversationId !== this.activeConversationId()) {
       return;
     }
-    const queued = this.conversationSession.takeQueuedMessage(conversationId);
-    if (!queued) {
-      return;
-    }
     if (outcome === 'aborted') {
-      this.composerDraft.set([queued.text, this.composerDraft()].filter((t) => t.trim()).join('\n\n'));
-      this.chatContextFiles.update((files) => [...files, ...queued.attachments]);
+      this.conversationSession.editQueuedMessage(conversationId);
       return;
     }
-    void this.onMessageSent(queued.text, { attachments: queued.attachments });
+    const queued = this.conversationSession.takeQueuedMessage(conversationId);
+    if (queued) void this.onMessageSent(queued.text, { attachments: queued.attachments });
   }
 
   /**

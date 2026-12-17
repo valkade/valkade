@@ -16,10 +16,11 @@ export interface WaitingCard {
 export interface LiveTurn {
   userMessageId: string;
   waitingCards: WaitingCard[];
+  backgroundWaiting?: boolean;
 }
 
-/** Live turn of each active stream: its user message id and the cards it waits on, by request id. */
-const liveTurns = new Map<string, { userMessageId: string; cards: Map<string, WaitingCard> }>
+/** Keep the state needed to restore a live turn when its renderer reloads. */
+const liveTurns = new Map<string, { userMessageId: string; cards: Map<string, WaitingCard>; backgroundWaiting: boolean }>();
 
 function conversationWorkspaceMatches(
   conversationWorkspaceId: string | null | undefined,
@@ -54,8 +55,14 @@ export function beginChatStream(
   const abortController = new AbortController();
   streamAbortControllers.set(conversationId, abortController);
   streamWorkspaceByConversationId.set(conversationId, workspaceId);
-  liveTurns.set(conversationId, { userMessageId, cards: new Map() });
+  liveTurns.set(conversationId, { userMessageId, cards: new Map(), backgroundWaiting: false });
   return abortController;
+}
+
+/** A reloaded composer must still queue messages while Claude waits for tasks. */
+export function rememberBackgroundWait(conversationId: string, waiting: boolean): void {
+  const turn = liveTurns.get(conversationId);
+  if (turn) turn.backgroundWaiting = waiting;
 }
 
 /** Keep a card the live turn now waits on, so a renderer that reloads can show it again. */
@@ -80,7 +87,11 @@ export function getLiveTurn(conversationId: string): LiveTurn | null {
   if (!turn || !streamAbortControllers.has(conversationId)) {
     return null;
   }
-  return { userMessageId: turn.userMessageId, waitingCards: [...turn.cards.values()] };
+  return {
+    userMessageId: turn.userMessageId,
+    waitingCards: [...turn.cards.values()],
+    ...(turn.backgroundWaiting ? { backgroundWaiting: true } : {}),
+  };
 }
 
 /** True while a `/chat/stream` for this conversation is open. */
