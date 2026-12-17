@@ -1056,6 +1056,12 @@ export function buildClaudeCliArgs(opts: {
       );
     }
   }
+  if (groupAllowed('commands') && (!readOnly || researchShell)) {
+    promptSections.push(
+      'You can use run_in_background for long commands. When only background work remains, end your reply. ' +
+        'Claude Code will notify you when a task finishes so you can continue without polling.',
+    );
+  }
   if (opts.interactiveTerminal) {
     promptSections.push(
       'Shell commands that need approval (or all of them under Auto Run) run in a real terminal that ValkAde shows the user, who can watch and type into it. ' +
@@ -1883,21 +1889,13 @@ function writeControlResponse(child: ChildProcess, requestId: string, decision?:
 }
 
 const SUBAGENT_MAX_SNAPSHOT_BYTES = 5 * 1024 * 1024;
-/** After Claude Code's background agents finish, how long to wait for its follow-up reply before closing input. */
+/** Fallback if the last task ends without Claude Code starting a follow-up (e.g. a stopped task). */
 const BACKGROUND_REPLY_GRACE_MS = 20_000;
 /**
- * After the final reply, how long Claude Code may take to exit once its input is closed. Past this the
- * turn ends anyway: a lingering process, or a child of it (a background shell, an MCP server) holding the
- * output pipes open, would otherwise keep the turn active, and Stop would mark a finished reply interrupted.
+ * Bound shutdown after the last reply, Stop or process exit. A descendant may hold the output pipes
+ * open even after Claude Code exits, preventing the child's close event.
  */
-const POST_RESULT_EXIT_GRACE_MS = 5_000;
-/**
- * When the final reply arrives while a background shell command (`local_bash`) is still running and no
- * background agents remain, Claude Code `-p` will not exit on stdin EOF until that command finishes (which
- * may be never for a dev server). Give it a brief flush window and end the turn cleanly so the command keeps
- * running detached in its terminal tab instead of hanging the chat or waking into a closed-stdin error turn.
- */
-const POST_RESULT_BG_SHELL_EXIT_GRACE_MS = 500;
+const EXIT_GRACE_MS = 5_000;
 const LSP_READ_BRIDGE_TOOL_SET = new Set<string>(CLAUDE_CLI_BRIDGE_LSP_READ_TOOLS);
 
 /** Defense-in-depth check for `can_use_tool` control requests on sub-agent turns. */
@@ -2213,12 +2211,6 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
   const nativeAgents = new Map<string, { childId: string; name: string; background: boolean; finished: boolean }>();
   /** Tool calls those sub-agents made, mapped to the `Agent` call that started them (approval cards name it). */
   const nativeAgentByToolUse = new Map<string, string>();
-  /** Claude Code's own background agents still running (input must stay open for their approvals). */
-  let runningBackgroundAgents = 0;
-  /** Claude Code's own background shell commands still running (e.g. `local_bash`). */
-  let runningBackgroundShells = 0;
-  /** A turn ended while background agents ran: close input once they finish and Claude replies. */
-  let closeInputWhenIdle = false;
   let idleCloseTimer: ReturnType<typeof setTimeout> | null = null;
   /** Drives the plan dock: stages, steps, and progress in Plan mode; Claude Code's task checklist otherwise. */
   const progressTracker = isSubagent
@@ -2378,9 +2370,14 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
 
     let stderrBuf = '';
     let stdoutBuf = '';
-    let streamedAnyText = false;
+    let replyStart = 0;
     let streamedTextInCurrentMessage = false;
-    let sawResult = false;
+    const emitReplyText = (text: string): void => {
+      // Several CLI replies share one ValkAde assistant message.
+      const delta = replyStart > 0 && accumulatedText.length === replyStart ? '\n\n' + text : text;
+      accumulatedText += delta;
+      opts.emit({ type: 'chunk', delta });
+    };
     let turnFailed = false;
     let batchSeq = 0;
     let currentBatchId = '';
@@ -2418,13 +2415,26 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
     let settleExit: (code: number | null) => void = () => {};
     let exitedCode: number | null | undefined;
     let childSettled = false;
+    const armExitWatchdog = (): void => {
+      if (exitWatchdog || childSettled) return;
+      exitWatchdog = setTimeout(() => {
+        exitWatchdog = null;
+        if (exitedCode === undefined) {
+          console.warn('[claude-cli] Claude Code did not exit during shutdown. Ending the turn.');
+          killProcessTree(spawnedChild);
+        }
+        // Release our pipe handles so a surviving descendant cannot keep this turn's listeners alive.
+        spawnedChild.stdin?.destroy();
+        spawnedChild.stdout?.destroy();
+        spawnedChild.stderr?.destroy();
+        settleExit(exitedCode ?? null);
+      }, EXIT_GRACE_MS);
+    };
     const exitCodePromise = new Promise<number | null>((resolve) => {
-      let resolved = false;
       settleExit = (code: number | null): void => {
-        if (resolved) {
+        if (childSettled) {
           return;
         }
-        resolved = true;
         childSettled = true;
         if (exitWatchdog) {
           clearTimeout(exitWatchdog);
@@ -2440,49 +2450,54 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
       // `exit` can precede `close` by a long way when a descendant inherited stdout/stderr.
       spawnedChild.once('exit', (code) => {
         exitedCode = code;
+        armExitWatchdog();
       });
       spawnedChild.once('close', (code) => {
         settleExit(code);
       });
     });
 
-    onAbort = (): void => {
-      cancelConversationPendingCards(opts.conversationId);
-      killProcessTree(spawnedChild);
-    };
-    opts.signal.addEventListener('abort', onAbort, { once: true });
-
-    const postResultExitGraceMs = (): number => {
-      // When only background shell commands (`local_bash`) remain, Claude Code will not exit on stdin EOF
-      // until they finish (never for a dev server). Once every wrapped helper has connected to its PTY,
-      // use a short flush grace so the turn completes promptly while the terminal keeps running detached.
-      const helperStillStarting = Boolean(ttyTurn && claudeTtyManager().hasPendingCalls?.(ttyTurn.turnKey));
-      return runningBackgroundShells > 0 && !helperStillStarting
-        ? POST_RESULT_BG_SHELL_EXIT_GRACE_MS
-        : POST_RESULT_EXIT_GRACE_MS;
-    };
-
-    const closeInput = (graceMs: number = postResultExitGraceMs()): void => {
+    const cancelIdleClose = (): void => {
       if (idleCloseTimer) {
         clearTimeout(idleCloseTimer);
         idleCloseTimer = null;
       }
+    };
+    onAbort = (): void => {
+      cancelIdleClose();
+      cancelConversationPendingCards(opts.conversationId);
+      if (exitedCode === undefined && !childSettled) killProcessTree(spawnedChild);
+      armExitWatchdog();
+    };
+    opts.signal.addEventListener('abort', onAbort, { once: true });
+
+    const closeInput = (): void => {
+      cancelIdleClose();
+      if (replyDone || opts.signal.aborted) return;
+      replyDone = true;
       if (spawnedChild.stdin && !spawnedChild.stdin.destroyed) {
         spawnedChild.stdin.end();
       }
-      if (sawResult && !replyDone) {
-        replyDone = true;
-        if (!childSettled) {
-          exitWatchdog = setTimeout(() => {
-            exitWatchdog = null;
-            if (runningBackgroundShells === 0) {
-              console.warn('[claude-cli] Claude Code did not exit after its final reply; ending the turn.');
-            }
-            killProcessTree(spawnedChild);
-            settleExit(exitedCode ?? 0);
-          }, graceMs);
-        }
-      }
+      armExitWatchdog();
+    };
+
+    // A result ends one CLI reply. Keep the same process and its permission channel alive while
+    // Claude Code owns background work. It delivers notifications and starts the next reply itself.
+    const backgroundTaskIds = new Set<string>();
+    let waitingForTasks = false;
+    let notificationDuringReply = false;
+    const setWaitingForTasks = (waiting: boolean): void => {
+      if (waitingForTasks === waiting) return;
+      waitingForTasks = waiting;
+      if (!isSubagent) opts.emit({ type: 'background_wait', waiting });
+    };
+    const beginFollowUp = (): void => {
+      cancelIdleClose();
+      setWaitingForTasks(false);
+    };
+    const waitForFollowUp = (): void => {
+      setWaitingForTasks(false);
+      if (!idleCloseTimer) idleCloseTimer = setTimeout(closeInput, BACKGROUND_REPLY_GRACE_MS);
     };
 
     /** Show one of Claude Code's own sub-agents as a ValkAde sub-agent conversation (main turns with a relay). */
@@ -2542,9 +2557,6 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
       for (const id of nativeAgents.keys()) {
         finishNativeAgent(id, outcome);
       }
-      if (idleCloseTimer) {
-        clearTimeout(idleCloseTimer);
-      }
     };
 
     const handleControlRequest = async (msg: Record<string, unknown>): Promise<void> => {
@@ -2564,6 +2576,12 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
       if (subtype !== 'can_use_tool') {
         writeControlResponse(spawnedChild, requestId);
         return;
+      }
+
+      // Agent approvals may only identify their owner through the preceding tool_use block.
+      const agentTool = typeof req['tool_use_id'] === 'string' && nativeAgentByToolUse.has(req['tool_use_id']);
+      if (!msg['parent_tool_use_id'] && !req['agent_id'] && !agentTool) {
+        beginFollowUp();
       }
 
       const toolName = typeof req['tool_name'] === 'string' ? req['tool_name'] : 'Tool';
@@ -2875,7 +2893,7 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
     };
 
     const handleLine = async (rawLine: string): Promise<void> => {
-      if (replyDone) {
+      if (replyDone || opts.signal.aborted) {
         return;
       }
       const trimmed = rawLine.trim();
@@ -2896,6 +2914,7 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
       const type = typeof msg['type'] === 'string' ? msg['type'] : '';
 
       if (type === 'system' && msg['subtype'] === 'init') {
+        beginFollowUp();
         const sid = typeof msg['session_id'] === 'string' ? msg['session_id'].trim() : '';
         if (sid && !isSubagent) {
           setClaudeCliSessionId(opts.conversationId, sid);
@@ -2917,26 +2936,33 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
           if (ttyTurn && toolUseId && taskId) {
             claudeTtyManager().setBackgroundId(opts.conversationId, toolUseId, taskId);
           }
-        } else if (subtype === 'task_notification' && !isSubagent && toolUseId) {
-          const status = typeof msg['status'] === 'string' ? msg['status'] : '';
-          finishNativeAgent(toolUseId, status === 'completed' ? 'completed' : status === 'failed' ? 'error' : 'aborted');
-        } else if (subtype === 'background_tasks_changed' && Array.isArray(msg['tasks'])) {
-          const tasks = msg['tasks'] as unknown[];
-          const bgAgents = tasks.filter((t) => {
-            const taskType = t && typeof t === 'object' ? (t as Record<string, unknown>)['task_type'] : '';
-            return typeof taskType === 'string' && taskType.includes('agent');
-          }).length;
-          runningBackgroundAgents = isSubagent ? 0 : bgAgents;
-          runningBackgroundShells = tasks.length - bgAgents;
-          if (!isSubagent && runningBackgroundAgents === 0 && closeInputWhenIdle) {
-            closeInputWhenIdle = false;
-            opts.emit({ type: 'background_wait', waiting: false });
-            // Claude answers the finished agents with a new reply; close input after it, or soon if none comes.
-            if (idleCloseTimer) {
-              clearTimeout(idleCloseTimer);
-            }
-            idleCloseTimer = setTimeout(() => closeInput(), BACKGROUND_REPLY_GRACE_MS);
+        } else if (subtype === 'task_notification') {
+          // A fast command can finish during the API call that produces the first result. Its
+          // notification is then queued for a new reply even though the live set is already empty.
+          const taskId = msg['task_id'];
+          if (typeof taskId === 'string' && backgroundTaskIds.has(taskId) && !waitingForTasks && !idleCloseTimer) {
+            notificationDuringReply = true;
           }
+          if (!isSubagent && toolUseId) {
+            const status = msg['status'];
+            finishNativeAgent(toolUseId, status === 'completed' ? 'completed' : status === 'failed' ? 'error' : 'aborted');
+          }
+        } else if (subtype === 'background_tasks_changed' && Array.isArray(msg['tasks'])) {
+          // Full snapshot, including shells, agents and MCP tasks. Ambient watchers may never exit.
+          backgroundTaskIds.clear();
+          for (const task of msg['tasks']) {
+            if (typeof task?.task_id === 'string' && task.task_id && task.ambient !== true) {
+              backgroundTaskIds.add(task.task_id);
+            }
+          }
+          if (backgroundTaskIds.size && idleCloseTimer) {
+            cancelIdleClose();
+            setWaitingForTasks(true);
+          } else if (!backgroundTaskIds.size && waitingForTasks) {
+            waitForFollowUp();
+          }
+        } else if (subtype === 'status' && msg['status'] === 'requesting' && !msg['parent_tool_use_id']) {
+          beginFollowUp();
         }
         return;
       }
@@ -2945,14 +2971,10 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
       const parentToolUseId =
         typeof msg['parent_tool_use_id'] === 'string' && !isSubagent ? msg['parent_tool_use_id'] : '';
 
-      // Claude started answering the finished background agents: that reply's `result` closes input, not the
-      // grace timer, which a reply can outlast (e.g. while a question or plan card waits on the user).
-      if (
-        idleCloseTimer &&
-        (type === 'control_request' || (!parentToolUseId && (type === 'stream_event' || type === 'assistant')))
-      ) {
-        clearTimeout(idleCloseTimer);
-        idleCloseTimer = null;
+      // A follow-up can start while other tasks still run and outlast the grace period, especially
+      // at a permission card. Activity within a background agent does not start a main reply.
+      if ((waitingForTasks || idleCloseTimer) && !parentToolUseId && (type === 'stream_event' || type === 'assistant')) {
+        beginFollowUp();
       }
 
       if (type === 'control_request') {
@@ -2997,10 +3019,8 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
             return;
           }
           if (delta['type'] === 'text_delta' && typeof delta['text'] === 'string' && delta['text']) {
-            streamedAnyText = true;
             streamedTextInCurrentMessage = true;
-            accumulatedText += delta['text'];
-            opts.emit({ type: 'chunk', delta: delta['text'] });
+            emitReplyText(delta['text']);
           } else if (delta['type'] === 'thinking_delta' && typeof delta['thinking'] === 'string' && delta['thinking']) {
             opts.emit({ type: 'chunk', delta: delta['thinking'], streamTag: 'thinking' });
           }
@@ -3146,9 +3166,7 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
             b['text'] &&
             !streamedTextInCurrentMessage
           ) {
-            streamedAnyText = true;
-            accumulatedText += b['text'];
-            opts.emit({ type: 'chunk', delta: b['text'] });
+            emitReplyText(b['text']);
           }
         }
         streamedTextInCurrentMessage = false;
@@ -3273,7 +3291,6 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
       }
 
       if (type === 'result') {
-        sawResult = true;
         const sid = typeof msg['session_id'] === 'string' ? msg['session_id'].trim() : '';
         if (sid && !isSubagent) {
           setClaudeCliSessionId(opts.conversationId, sid);
@@ -3308,6 +3325,8 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
             : { clearRateLimit: !isError }),
         });
 
+        if (opts.signal.aborted) return;
+        const streamedReplyText = accumulatedText.slice(replyStart).trim();
         if (isError) {
           turnFailed = true;
           const detail = resultText || 'Claude Code returned an error.';
@@ -3322,30 +3341,28 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
               source: 'agent',
             },
           });
-          if (!streamedAnyText) {
-            opts.emit({ type: 'chunk', delta: detail });
+          if (!streamedReplyText) {
+            emitReplyText(detail);
           }
-        } else if (resultText) {
-          lastResultText = resultText;
-          if (!streamedAnyText) {
-            streamedAnyText = true;
-            accumulatedText += resultText;
-            opts.emit({ type: 'chunk', delta: resultText });
+        } else if (resultText || streamedReplyText) {
+          lastResultText = resultText || streamedReplyText;
+          if (!streamedReplyText) {
+            emitReplyText(resultText);
           }
         }
 
-        // Close stdin so the persistent stream-json process terminates cleanly after this turn, unless
-        // Claude Code's background agents still run: their approvals need input, and Claude replies again
-        // once they finish (a later `result`).
-        if (runningBackgroundAgents > 0) {
-          if (!closeInputWhenIdle) {
-            // The reply is done; the turn stays open for the agents (a message sent now waits for it).
-            opts.emit({ type: 'background_wait', waiting: true });
-          }
-          closeInputWhenIdle = true;
+        if (!isError && backgroundTaskIds.size) {
+          cancelIdleClose();
+          setWaitingForTasks(true);
+        } else if (!isError && notificationDuringReply) {
+          waitForFollowUp();
         } else {
+          setWaitingForTasks(false);
           closeInput();
         }
+        notificationDuringReply = false;
+        replyStart = accumulatedText.length;
+        streamedTextInCurrentMessage = false;
       }
     };
 
@@ -3421,8 +3438,8 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
       };
     }
 
-    if (turnFailed || (!sawResult && exitCode !== 0)) {
-      if (!sawResult) {
+    if (turnFailed || (!replyDone && exitCode !== 0)) {
+      if (!turnFailed) {
         const msg = stderrBuf.trim() || `Claude Code exited with code ${exitCode ?? 'unknown'}.`;
         errorDetail = msg;
         const rl = parseClaudeRateLimitReset(msg);
@@ -3439,8 +3456,8 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
             source: 'agent',
           },
         });
-        if (!streamedAnyText) {
-          opts.emit({ type: 'chunk', delta: `Error: ${msg}` });
+        if (accumulatedText.length === replyStart) {
+          opts.emit({ type: 'chunk', delta: `${replyStart ? '\n\n' : ''}Error: ${msg}` });
         }
       }
       progressTracker?.finish('error');
@@ -3463,6 +3480,9 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
       touchedPaths,
     };
   } finally {
+    if (idleCloseTimer) {
+      clearTimeout(idleCloseTimer);
+    }
     if (exitWatchdog) {
       clearTimeout(exitWatchdog);
     }
@@ -3475,7 +3495,7 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
     if (isSubagent) {
       sessionAllowedTools.delete(opts.conversationId);
     }
-    finishNativeAgents(opts.signal.aborted && !replyDone ? 'aborted' : 'completed');
+    finishNativeAgents(opts.signal.aborted && !replyDone ? 'aborted' : errorDetail ? 'error' : 'completed');
     cancelConversationPendingCards(opts.conversationId);
     // Commands still running in terminals keep going; calls Claude never ran are dropped.
     endClaudeTtyTurn(ttyTurn?.turnKey);

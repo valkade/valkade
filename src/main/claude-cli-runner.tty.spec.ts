@@ -14,7 +14,6 @@ const tty = vi.hoisted(() => ({
   prepareCall: vi.fn(),
   setBackgroundId: vi.fn(),
   killBackground: vi.fn(),
-  hasPendingCalls: vi.fn(() => false),
 }));
 
 vi.mock('./claude-tty', () => ({
@@ -24,7 +23,6 @@ vi.mock('./claude-tty', () => ({
     prepareCall: tty.prepareCall,
     setBackgroundId: tty.setBackgroundId,
     killBackground: tty.killBackground,
-    hasPendingCalls: tty.hasPendingCalls,
   }),
 }));
 
@@ -365,10 +363,9 @@ describe('Claude Code turns with Claude terminals', () => {
     await t.finish();
   });
 
-  it('keeps the full post-result exit grace while a wrapped helper call is still pending', async () => {
+  it('keeps the terminal turn available until a background command finishes and Claude replies', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
-      tty.hasPendingCalls.mockReturnValue(true);
       const fake = createFakeChild();
       const kill = vi.fn(() => true);
       Object.assign(fake.child, { pid: undefined, kill });
@@ -406,13 +403,18 @@ describe('Claude Code turns with Claude terminals', () => {
         tasks: [{ task_id: 'b_srv', task_type: 'local_bash', description: 'Dev server' }],
       });
       write({ type: 'result', result: 'Started.', is_error: false });
-      await vi.advanceTimersByTimeAsync(1_000);
-      expect(fake.child.stdin!.writableEnded).toBe(true);
-      // Still within the 5s grace because a prepared helper call has not connected yet.
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(fake.child.stdin!.writableEnded).toBe(false);
       expect(kill).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(4_500);
-      expect(kill).toHaveBeenCalled();
+      expect(tty.end).not.toHaveBeenCalled();
+      write({ type: 'system', subtype: 'task_notification', task_id: 'b_srv', status: 'completed' });
+      write({ type: 'system', subtype: 'background_tasks_changed', tasks: [] });
+      write({ type: 'result', result: 'Stopped.', is_error: false });
+      await vi.advanceTimersByTimeAsync(10);
+      expect(fake.child.stdin!.writableEnded).toBe(true);
+      fake.finish();
       expect(await turn).toBe('completed');
+      expect(tty.end).toHaveBeenCalledWith('turn-key');
     } finally {
       vi.useRealTimers();
     }
