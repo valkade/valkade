@@ -39,6 +39,7 @@ import type {
   ClaudeCliMutationResult,
   ClaudeCliSettings,
   ClaudeCliStatusResult,
+  ClaudeCliUpdateState,
   ChatTemplateReasoningCaps,
   LlmStatus,
   MenuFileCommand,
@@ -512,6 +513,9 @@ declare global {
     claudeCliSetEffort: (payload: { effort: string }) => Promise<ClaudeCliMutationResult>;
     claudeCliUpdateSettings: (payload: { settings: Partial<ClaudeCliSettings> }) => Promise<ClaudeCliMutationResult>;
     claudeCliLogin: () => Promise<ClaudeCliMutationResult>;
+    claudeCliCheckUpdate: (payload?: { refresh?: boolean }) => Promise<ClaudeCliUpdateState>;
+    claudeCliRunUpdate: () => Promise<ClaudeCliUpdateState>;
+    onClaudeCliUpdateState: (callback: (event: unknown, state: ClaudeCliUpdateState) => void) => void;
     openAiCompatListModels: (payload: { endpoint: OpenAiCompatEndpoint }) => Promise<OpenAiCompatListResult>;
     openAiCompatTest: (payload: { endpoint: OpenAiCompatEndpoint; model: string }) => Promise<OpenAiCompatTestResult>;
     lmStudioListModels: (payload: { baseUrl: string; apiKey?: string }) => Promise<LmStudioListModelsResult>;

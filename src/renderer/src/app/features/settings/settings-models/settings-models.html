@@ -607,6 +607,19 @@
                         <lucide-icon name='refresh-cw' [size]='13' />
                         {{ claudeCli.loading() ? 'Checking…' : 'Re-check' }}
                       </button>
+                      @if (claudeCli.update(); as up) {
+                        @if (up.updateAvailable || claudeCli.updating()) {
+                          <button
+                            type='button'
+                            class='action-button action-button--primary action-button--compact'
+                            [disabled]='claudeCli.updating()'
+                            [title]='"Runs: " + up.updateCommand'
+                            (click)='claudeCli.runUpdate()'
+                          >
+                            {{ claudeCli.updating() ? 'Updating…' : 'Update to v' + up.latestVersion }}
+                          </button>
+                        }
+                      }
                       @if (claudeCli.installed() && !claudeCli.loggedIn()) {
                         <button
                           type='button'
@@ -618,6 +631,13 @@
                       }
                     </div>
                   </div>
+
+                  @if (claudeCli.update()?.error; as updateError) {
+                    <div class='claude-cli-callout claude-cli-callout--err' role='alert'>
+                      <strong>Claude Code update did not finish</strong>
+                      <p>{{ updateError }}</p>
+                    </div>
+                  }
 
                   @if (claudeCli.status(); as st) {
                     @if (!st.installed) {
@@ -648,6 +668,9 @@
                         <dd class='claude-key-row'>
                           @if (st.installed) {
                             <span class='claude-pill claude-pill--ok'>v{{ st.cliVersion || 'installed' }}</span>
+                            @if (claudeCli.updateAvailable()) {
+                              <span class='claude-pill claude-pill--warn'>Update available</span>
+                            }
                             <code>{{ st.cliPath }}</code>
                           } @else {
                             <span class='claude-pill claude-pill--warn'>

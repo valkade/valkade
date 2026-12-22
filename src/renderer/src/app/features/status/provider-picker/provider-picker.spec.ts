@@ -1,11 +1,13 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import {
   PINNED_ANTHROPIC_PROVIDER_ID,
+  PINNED_CLAUDE_CLI_PROVIDER_ID,
   PINNED_LLAMA_SERVER_URL_PROVIDER_ID,
   PINNED_LM_STUDIO_PROVIDER_ID,
   PINNED_OPENROUTER_PROVIDER_ID,
   SecretValue,
   type AppConfig,
+  type ClaudeCliUpdateState,
   type LlamaServerLifecycleEvent,
   type LlamaServerProcessExitEvent,
   type LlamaServerStartResult,
@@ -616,5 +618,71 @@ describe('ProviderPickerComponent', () => {
     vi.advanceTimersByTime(MODEL_GLOW_MS);
     fixture.detectChanges();
     expect(glowing()).toBe(false);
+  });
+
+  it('flags a Claude Code update on the rail and installs it from the pane', async () => {
+    const config = makeConfig();
+    config.llmProviders.push({
+      ...makeLocalProvider(PINNED_CLAUDE_CLI_PROVIDER_ID, 'm-cc', 'Claude Code'),
+      provider: 'claude-cli',
+    });
+    const { fixture, electron } = setup(config);
+    const available: ClaudeCliUpdateState = {
+      phase: 'idle',
+      installKind: 'winget',
+      currentVersion: '2.1.333',
+      latestVersion: '2.1.354',
+      updateAvailable: true,
+      updateCommand: 'winget upgrade Anthropic.ClaudeCode',
+      error: '',
+    };
+    let push!: (state: ClaudeCliUpdateState) => void;
+    const claudeCliRunUpdate = vi.fn(async () => available);
+    Object.assign(electron, {
+      claudeCliStatus: vi.fn(async () => ({ ok: true, status: { installed: true, loggedIn: true, models: [] } })),
+      claudeCliCheckUpdate: vi.fn(async () => available),
+      claudeCliRunUpdate,
+      onClaudeCliUpdateState: (cb: typeof push) => (push = cb),
+    });
+    // The service subscribes when it is created, so build the picker again with the CLI mocks in place.
+    fixture.destroy();
+    TestBed.resetTestingModule();
+    TestBed.configureTestingModule({
+      imports: [ProviderPickerComponent],
+      providers: [{ provide: ElectronService, useValue: electron }, AnthropicService],
+    });
+    const picker = TestBed.createComponent(ProviderPickerComponent);
+    picker.componentRef.setInput('appConfig', config);
+    picker.componentRef.setInput('layout', 'status-bar');
+
+    const el = await flush(picker);
+    (el.querySelector('.provider-picker__trigger') as HTMLButtonElement).click();
+    await flush(picker);
+    const badge = el.querySelector('.provider-picker__rail-badge--update');
+    expect(badge?.getAttribute('aria-label')).toBe('Update available');
+    (badge?.closest('.provider-picker__rail-btn') as HTMLButtonElement).click();
+    await flush(picker);
+
+    const strip = () => el.querySelector('.provider-picker__update-strip') as HTMLElement;
+    const button = () => strip().querySelector('button') as HTMLButtonElement;
+    expect(strip().textContent).toContain('Claude Code v2.1.354 is available (you have v2.1.333)');
+    expect(button().title).toBe('Runs: winget upgrade Anthropic.ClaudeCode');
+    button().click();
+    expect(claudeCliRunUpdate).toHaveBeenCalledTimes(1);
+
+    push({ ...available, phase: 'updating' });
+    await flush(picker);
+    expect(button().disabled).toBe(true);
+    expect(strip().textContent).toContain('Updating Claude Code to v2.1.354…');
+
+    push({ ...available, error: 'Claude Code was not updated (still v2.1.333).' });
+    await flush(picker);
+    expect(strip().textContent).toContain('still v2.1.333');
+    expect(button().textContent).toBe('Retry');
+
+    push({ ...available, currentVersion: '2.1.354', updateAvailable: false });
+    await flush(picker);
+    expect(strip()).toBeNull();
+    expect(el.querySelector('.provider-picker__rail-badge--update')).toBeNull();
   });
 });

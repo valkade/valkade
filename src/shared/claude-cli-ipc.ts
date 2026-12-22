@@ -327,6 +327,24 @@ export type ClaudeCliStatusResult =
 
 export type ClaudeCliMutationResult = { ok: true; status?: ClaudeCliStatus } | { ok: false; error: string };
 
+/** How the local `claude` was installed. `managed` = a package manager ValkAde doesn't update (apt, mise…). */
+export type ClaudeCliInstallKind = 'native' | 'npm' | 'winget' | 'homebrew' | 'managed';
+
+/** Installed vs. newest available Claude Code, and a running update if there is one. */
+export interface ClaudeCliUpdateState {
+  phase: 'idle' | 'updating';
+  installKind: ClaudeCliInstallKind;
+  /** Installed version, or '' when unknown. */
+  currentVersion: string;
+  /** Newest version this install's own release source offers, or '' when unknown. */
+  latestVersion: string;
+  updateAvailable: boolean;
+  /** The command the update button runs, as a user would type it. */
+  updateCommand: string;
+  /** Why the last update attempt did not go through, or ''. */
+  error: string;
+}
+
 export function claudeCliReasoningCaps(
   modelId?: string,
   catalog: readonly ClaudeCliModelOption[] = CLAUDE_CLI_MODELS,

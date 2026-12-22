@@ -69,6 +69,14 @@
                 @if (railBadge(item); as badge) {
                   <span class="provider-picker__rail-badge">{{ badge }}</span>
                 }
+                @if (item.kind === 'claude-cli' && claudeCli.updateAvailable()) {
+                  <span
+                    class="provider-picker__rail-badge provider-picker__rail-badge--update"
+                    role="img"
+                    aria-label="Update available"
+                    title="Update available"
+                  >↑</span>
+                }
               </button>
             }
           </nav>
@@ -421,6 +429,30 @@
 
               <!-- Claude Code (Subscription) pane -->
               @else if (item.kind === 'claude-cli') {
+                @if (claudeCli.update(); as up) {
+                  @if (up.updateAvailable || up.error || claudeCli.updating()) {
+                    <div class="provider-picker__update-strip" role="status">
+                      <span class="provider-picker__update-text" [class.is-error]="!!up.error">
+                        @if (up.error) {
+                          {{ up.error }}
+                        } @else if (claudeCli.updating()) {
+                          Updating Claude Code to v{{ up.latestVersion }}…
+                        } @else {
+                          Claude Code v{{ up.latestVersion }} is available (you have v{{ up.currentVersion }})
+                        }
+                      </span>
+                      @if (up.updateAvailable) {
+                        <button
+                          type="button"
+                          class="provider-picker__btn provider-picker__btn--primary"
+                          [disabled]="claudeCli.updating()"
+                          [title]="'Runs: ' + up.updateCommand"
+                          (click)="claudeCli.runUpdate()"
+                        >{{ claudeCli.updating() ? 'Updating…' : up.error ? 'Retry' : 'Update' }}</button>
+                      }
+                    </div>
+                  }
+                }
                 @if (!claudeCli.ready()) {
                   <div class="provider-picker__empty">
                     <p>

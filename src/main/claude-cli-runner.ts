@@ -581,6 +581,11 @@ export function clearClaudeCliConversationState(conversationId: string): void {
   cancelConversationPendingCards(id);
 }
 
+/** Whether any chat or sub-agent turn currently has a Claude CLI process running. */
+export function hasActiveClaudeCliTurns(): boolean {
+  return activeChildren.size > 0;
+}
+
 /** Kill every active Claude CLI subprocess (called on app quit). */
 export function killAllClaudeCliProcesses(): void {
   for (const child of activeChildren.values()) {
