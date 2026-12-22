@@ -1845,8 +1845,9 @@ export class ElectronService {
     return this.api?.llamaServerFlagCatalog() ?? Promise.resolve({ ok: false, error: 'API not available' });
   }
 
-  llamaServerVramUsage(): Promise<GpuVramCardUsage[]> {
-    return this.api?.llamaServerVramUsage?.() ?? Promise.resolve([]);
+  /** Per-card VRAM, leaving out what ``modelId``'s own chat server holds: its next start replaces it. */
+  llamaServerVramUsage(payload: { modelId?: string } = {}): Promise<GpuVramCardUsage[]> {
+    return this.api?.llamaServerVramUsage?.(payload) ?? Promise.resolve([]);
   }
 
   llamaServerGgufSize(payload: { path: string }): Promise<number | null> {

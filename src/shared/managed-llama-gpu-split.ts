@@ -389,11 +389,18 @@ function stripFlag(cmd: string, names: readonly string[]): string {
   return spliceOutLlamaSpans(cmd, findLlamaFlag(cmd, names));
 }
 
-/** VRAM allocated on one card right now, counting every process. */
+/** VRAM on one card right now, counting every process. */
 export interface GpuVramCardUsage {
   cudaIndex: number;
+  /**
+   * What the card holds, and once it's full, what Windows has moved out of it to system RAM: past
+   * the card's size it has been asked for more than it has.
+   */
   dedicatedMb: number;
-  /** Everything except `llama-server`: the desktop and other apps. */
+  /**
+   * In use by everything except the `llama-server` the command replaces: the desktop, other apps and
+   * any other model's server.
+   */
   otherMb: number;
 }
 
@@ -539,7 +546,7 @@ export function planManagedLlamaTuning(
   return null;
 }
 
-/** Cards with more allocated right now than they physically have. */
+/** Cards asked to hold more right now than they physically have. */
 export function overcommittedCards(
   gpus: readonly CudaGpuDevice[],
   usage: readonly GpuVramCardUsage[],

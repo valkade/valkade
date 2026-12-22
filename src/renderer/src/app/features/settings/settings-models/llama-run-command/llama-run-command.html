@@ -299,7 +299,7 @@
       @for (card of vramOvercommitted(); track card.gpu.cudaIndex) {
         <p class='run-command__notice run-command__notice--error' role='alert'>
           <lucide-icon name='triangle-alert' [size]='12' />
-          <span>Right now the {{ shortGpuName(card.gpu) }} has {{ gb(card.dedicatedMb) }} GB allocated, more than its {{ gb(card.gpu.memoryTotalMb) }} GB. Task Manager and nvidia-smi can under-report this.</span>
+          <span>Right now apps have asked the {{ shortGpuName(card.gpu) }} for {{ gb(card.dedicatedMb) }} GB, more than its {{ gb(card.gpu.memoryTotalMb) }} GB, so Windows is keeping some of it in system RAM.</span>
         </p>
       }
       <p class='run-placement__flags'>

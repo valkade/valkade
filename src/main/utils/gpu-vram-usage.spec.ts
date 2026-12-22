@@ -9,8 +9,8 @@ import {
 const GB = 1024 * 1024 * 1024;
 
 /** The numbers from a desktop that lagged with nvidia-smi reporting spare memory. */
+const LLAMA_PID = 467708;
 const SAMPLE = JSON.stringify({
-  llama: [467708],
   samples: [
     { i: 'pid_467708_luid_0x00000000_0x0000ee44_phys_0', v: 24.97 * GB },
     { i: 'pid_467708_luid_0x00000000_0x0001052a_phys_0', v: 10.88 * GB },
@@ -22,19 +22,11 @@ const SAMPLE = JSON.stringify({
 });
 
 describe('parseGpuVramSample', () => {
-  it('sums every process per adapter and separates llama-server', () => {
-    const adapters = parseGpuVramSample(SAMPLE);
+  it('reads the adapter total and separates llama-server', () => {
+    const adapters = parseGpuVramSample(SAMPLE, [LLAMA_PID]);
     const main = adapters.find((a) => a.key.endsWith('ee44'));
-    expect(main?.dedicatedMb).toBeCloseTo(35.76 * 1024, 0);
     expect(main?.llamaMb).toBeCloseTo(24.97 * 1024, 0);
     expect(main?.adapterMb).toBeCloseTo(27.95 * 1024, 0);
-  });
-
-  it('accepts a lone llama pid, which ConvertTo-Json can emit as a scalar', () => {
-    const adapters = parseGpuVramSample(
-      JSON.stringify({ llama: 7, samples: [{ i: 'pid_7_luid_0x0_0x1_phys_0', v: GB }] }),
-    );
-    expect(adapters[0]?.llamaMb).toBe(1024);
   });
 
   it('returns nothing for output it cannot read', () => {
@@ -42,18 +34,30 @@ describe('parseGpuVramSample', () => {
     expect(parseGpuVramSample('{}')).toEqual([]);
   });
 
-  it('merges extra known llama-server PIDs so an exiting server is not counted as other apps', () => {
+  it('leaves out only the servers it is given, so another model on the card still counts', () => {
     const json = JSON.stringify({
-      llama: [],
       samples: [
         { i: 'pid_4242_luid_0x00000000_0x0000ee44_phys_0', v: 20 * GB },
-        { i: 'pid_100_luid_0x00000000_0x0000ee44_phys_0', v: 2 * GB },
-        { i: 'luid_0x00000000_0x0000ee44_phys_0', v: 22 * GB },
+        // Another preset's llama-server, still running beside this one.
+        { i: 'pid_5151_luid_0x00000000_0x0000ee44_phys_0', v: 6 * GB },
+        { i: 'luid_0x00000000_0x0000ee44_phys_0', v: 28 * GB },
       ],
     });
-    const adapters = parseGpuVramSample(json, [4242]);
-    expect(adapters[0]?.dedicatedMb).toBe(22 * 1024);
-    expect(adapters[0]?.llamaMb).toBe(20 * 1024);
+    const [adapter] = parseGpuVramSample(json, [4242]);
+    expect(adapter?.llamaMb).toBe(20 * 1024);
+    const [usage] = assignAdaptersToCudaCards(parseGpuVramSample(json, [4242]), [{ cudaIndex: 0, usedMb: 28 * 1024 }]);
+    expect(usage?.otherMb).toBe(8 * 1024);
+  });
+
+  it('ignores counters it does not know rather than counting them as used memory', () => {
+    const [adapter] = aggregateGpuVramSamples(
+      [
+        { i: 'luid_0x0_0x1_phys_0', v: 2 * GB },
+        { i: 'luid_0x0_0x1_phys_0', v: 9 * GB, c: 'Dedizierte Nutzung' },
+      ],
+      [],
+    );
+    expect(adapter?.adapterMb).toBe(2 * 1024);
   });
 
   it('keeps idle 0-byte adapters from raw counter aggregation', () => {
@@ -61,7 +65,21 @@ describe('parseGpuVramSample', () => {
       [{ i: 'luid_0x00000000_0x0000fcee_phys_0', v: 0 }],
       [],
     );
-    expect(adapters).toEqual([{ key: '0x00000000_0x0000fcee', adapterMb: 0, dedicatedMb: 0, llamaMb: 0 }]);
+    expect(adapters).toEqual([
+      { key: '0x00000000_0x0000fcee', adapterMb: 0, committedMb: 0, sharedMb: 0, llamaMb: 0 },
+    ]);
+  });
+
+  it('keeps the committed and shared adapter counters apart from used memory', () => {
+    const [adapter] = aggregateGpuVramSamples(
+      [
+        { i: 'luid_0x0_0x1_phys_0', v: 15 * GB, c: 'Dedicated Usage' },
+        { i: 'luid_0x0_0x1_phys_0', v: GB, c: 'shared usage' },
+        { i: 'luid_0x0_0x1_phys_0', v: 20 * GB, c: 'total committed' },
+      ],
+      [],
+    );
+    expect(adapter).toMatchObject({ adapterMb: 15 * 1024, sharedMb: 1024, committedMb: 20 * 1024 });
   });
 });
 
@@ -81,21 +99,39 @@ describe('parseNvidiaSmiMemoryUsed', () => {
 });
 
 describe('assignAdaptersToCudaCards', () => {
-  it('matches adapters to cards by used memory, reporting the real allocation', () => {
-    const usage = assignAdaptersToCudaCards(parseGpuVramSample(SAMPLE), [
+  it('matches adapters to cards by used memory, reporting what each card really holds', () => {
+    const usage = assignAdaptersToCudaCards(parseGpuVramSample(SAMPLE, [LLAMA_PID]), [
       { cudaIndex: 0, usedMb: 28637 },
       { cudaIndex: 1, usedMb: 11142 },
     ]);
     expect(usage.map((u) => u.cudaIndex)).toEqual([0, 1]);
-    expect(usage[0]?.dedicatedMb).toBe(Math.round(35.76 * 1024));
-    expect(usage[0]?.otherMb).toBe(Math.round(10.79 * 1024));
-    expect(usage[1]?.otherMb).toBe(0);
+    // The processes add up to 35.76 GB, more than a 32 GB card holds; the adapter says 27.95.
+    expect(usage[0]?.dedicatedMb).toBe(Math.round(27.95 * 1024));
+    expect(usage[0]?.otherMb).toBe(Math.round(2.98 * 1024));
+    expect(usage[1]?.otherMb).toBe(Math.round(0.01 * 1024));
+  });
+
+  // Two llama-servers stacked on a 16 GB RTX 5070 Ti, whose DXGI size is 15995 MB.
+  it('reports committed memory past the used total on a full card, so an overcommitted card shows', () => {
+    const adapters = [{ key: 'a', adapterMb: 15_855, committedMb: 19_570, sharedMb: 183, llamaMb: 15_611 }];
+    const sizes = new Map([['A', 15_995]]);
+    const usage = assignAdaptersToCudaCards(adapters, [{ cudaIndex: 1, usedMb: 15_848 }], new Map(), sizes);
+    expect(usage).toEqual([{ cudaIndex: 1, dedicatedMb: 19_387, otherMb: 244 }]);
+  });
+
+  // An idle RTX 5090 driving the desktop: Windows has trimmed background apps while the card has room.
+  it('reports what a card with room holds, not what Windows trimmed from background apps', () => {
+    const adapters = [{ key: 'a', adapterMb: 8_966, committedMb: 10_463, sharedMb: 232, llamaMb: 0 }];
+    const cards = [{ cudaIndex: 0, usedMb: 8_942 }];
+    expect(assignAdaptersToCudaCards(adapters, cards, new Map(), new Map([['a', 32_187]]))[0]?.dedicatedMb).toBe(8_966);
+    // A card it can't size is never called full.
+    expect(assignAdaptersToCudaCards(adapters, cards)[0]?.dedicatedMb).toBe(8_966);
   });
 
   it('pairs by model when it can, even when the used memory points at the other card', () => {
     const adapters = [
-      { key: 'big', adapterMb: 1000, dedicatedMb: 7000, llamaMb: 0 },
-      { key: 'small', adapterMb: 1040, dedicatedMb: 300, llamaMb: 0 },
+      { key: 'big', adapterMb: 1000, committedMb: 0, sharedMb: 0, llamaMb: 0 },
+      { key: 'small', adapterMb: 1040, committedMb: 0, sharedMb: 0, llamaMb: 0 },
     ];
     const names = new Map([
       ['big', 'RTX 5090'],
@@ -109,22 +145,22 @@ describe('assignAdaptersToCudaCards', () => {
       ],
       names,
     );
-    expect(usage.map((u) => u.dedicatedMb)).toEqual([7000, 300]);
+    expect(usage.map((u) => u.dedicatedMb)).toEqual([1000, 1040]);
   });
 
   it('falls back to used memory when no adapter has the card model', () => {
-    const adapters = [{ key: 'a', adapterMb: 100, dedicatedMb: 100, llamaMb: 0 }];
+    const adapters = [{ key: 'a', adapterMb: 100, committedMb: 0, sharedMb: 0, llamaMb: 0 }];
     const usage = assignAdaptersToCudaCards(adapters, [{ cudaIndex: 0, usedMb: 100, name: 'RTX 5090' }], new Map());
     expect(usage).toHaveLength(1);
   });
 
   it('leaves out a card with no adapter close to it', () => {
-    const adapters = [{ key: 'a', adapterMb: 1000, dedicatedMb: 1000, llamaMb: 0 }];
+    const adapters = [{ key: 'a', adapterMb: 1000, committedMb: 0, sharedMb: 0, llamaMb: 0 }];
     expect(assignAdaptersToCudaCards(adapters, [{ cudaIndex: 0, usedMb: 28000 }])).toEqual([]);
   });
 
   it('uses each adapter once', () => {
-    const adapters = [{ key: 'a', adapterMb: 100, dedicatedMb: 100, llamaMb: 0 }];
+    const adapters = [{ key: 'a', adapterMb: 100, committedMb: 0, sharedMb: 0, llamaMb: 0 }];
     const usage = assignAdaptersToCudaCards(adapters, [
       { cudaIndex: 0, usedMb: 100 },
       { cudaIndex: 1, usedMb: 100 },
@@ -134,8 +170,8 @@ describe('assignAdaptersToCudaCards', () => {
 
   it('keeps a unique DXGI model match even when WDDM and NVML diverge during load or overcommit', () => {
     const adapters = [
-      { key: '0x0_0x1', adapterMb: 28000, dedicatedMb: 34000, llamaMb: 24000 },
-      { key: '0x0_0x2', adapterMb: 0, dedicatedMb: 0, llamaMb: 0 },
+      { key: '0x0_0x1', adapterMb: 28000, committedMb: 0, sharedMb: 0, llamaMb: 24000 },
+      { key: '0x0_0x2', adapterMb: 0, committedMb: 0, sharedMb: 0, llamaMb: 0 },
     ];
     const names = new Map([
       ['0x0_0x1', 'NVIDIA GeForce RTX 5090'],
@@ -150,15 +186,15 @@ describe('assignAdaptersToCudaCards', () => {
       names,
     );
     expect(usage).toEqual([
-      { cudaIndex: 0, dedicatedMb: 34000, otherMb: 10000 },
+      { cudaIndex: 0, dedicatedMb: 28000, otherMb: 4000 },
       { cudaIndex: 1, dedicatedMb: 0, otherMb: 0 },
     ]);
   });
 
   it('never pairs an NVIDIA card with an adapter known to belong to another GPU (e.g. iGPU)', () => {
     const adapters = [
-      { key: '0x0_0xigpu', adapterMb: 400, dedicatedMb: 400, llamaMb: 0 },
-      { key: '0x0_0x5090', adapterMb: 4800, dedicatedMb: 6000, llamaMb: 0 },
+      { key: '0x0_0xigpu', adapterMb: 400, committedMb: 0, sharedMb: 0, llamaMb: 0 },
+      { key: '0x0_0x5090', adapterMb: 4800, committedMb: 0, sharedMb: 0, llamaMb: 0 },
     ];
     const names = new Map([
       ['0x0_0xigpu', 'AMD Radeon(TM) Graphics'],
@@ -172,6 +208,6 @@ describe('assignAdaptersToCudaCards', () => {
       ],
       names,
     );
-    expect(usage).toEqual([{ cudaIndex: 0, dedicatedMb: 6000, otherMb: 6000 }]);
+    expect(usage).toEqual([{ cudaIndex: 0, dedicatedMb: 4800, otherMb: 4800 }]);
   });
 });

@@ -432,6 +432,7 @@ describe('live VRAM refresh', () => {
       store.selectedModel.set({ id: 'm2' });
       fixture.detectChanges();
       await vi.waitFor(() => expect(store.managedVramUsage()[0]?.otherMb).toBe(1200));
+      expect(electron.llamaServerVramUsage).toHaveBeenLastCalledWith({ modelId: 'm2' });
 
       // Even with no server running (idle), periodic polling still refreshes.
       electron.llamaServerVramUsage.mockResolvedValue([{ cudaIndex: 0, dedicatedMb: 800, otherMb: 800 }]);
