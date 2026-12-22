@@ -246,6 +246,11 @@
   background: color-mix(in srgb, var(--t-primary, #a8b89a) 18%, var(--t-bg, #1b1b1b));
 }
 
+.provider-picker__rail-badge--update {
+  color: var(--t-warn, #e8c34a);
+  background: color-mix(in srgb, var(--t-warn, #e8c34a) 18%, var(--t-bg, #1b1b1b));
+}
+
 /* ---- Right Model Pane ---- */
 
 .provider-picker__pane {
@@ -512,6 +517,26 @@
 }
 
 /* ---- Concise Error Strip (with Open Health link) ---- */
+
+.provider-picker__update-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--t-border-subtle, var(--t-border, #383838));
+  font-size: 11.5px;
+  flex-shrink: 0;
+}
+
+.provider-picker__update-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.provider-picker__update-text.is-error {
+  color: var(--t-danger, #ff9c9c);
+}
 
 .provider-picker__error-strip {
   display: flex;

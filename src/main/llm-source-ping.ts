@@ -14,6 +14,7 @@ import { unwrapSecret } from '../shared/types/app-config';
 import { getAnthropicApiKey } from './anthropic-key-store';
 import { pingAnthropicApi } from './anthropic-models';
 import { pingClaudeCli } from './claude-cli-status';
+import { isClaudeCliUpdating } from './claude-cli-update';
 import { envProxyFetch } from './env-proxy-fetch';
 import { ensureOpenAiV1Base, normalizeBindAllHostToLocalhost } from './python/workspace-sync';
 
@@ -167,6 +168,9 @@ export async function pingLlmSource(modelId: string, config: AppConfig): Promise
     return { ok: false, error: `Choose a ${provider.name} model in Settings to send` };
   }
   if (provider.provider === 'claude-cli') {
+    if (isClaudeCliUpdating()) {
+      return { ok: false, error: 'Claude Code is updating. Try again when it finishes.' };
+    }
     return pingClaudeCli(provider);
   }
   return provider.provider === 'anthropic' ? pingAnthropic(provider.name) : pingOpenAiCompatible(provider);

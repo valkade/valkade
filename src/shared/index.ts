@@ -402,11 +402,13 @@ export {
 export type {
   ClaudeCliModelOption,
   ClaudeCliMutationResult,
+  ClaudeCliInstallKind,
   ClaudeCliInteractiveTerminalMode,
   ClaudeCliRateLimitWindow,
   ClaudeCliSettings,
   ClaudeCliStatus,
   ClaudeCliStatusResult,
+  ClaudeCliUpdateState,
   ClaudeCliUsageSummary,
 } from './claude-cli-ipc';
 export {
