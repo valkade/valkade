@@ -2605,12 +2605,14 @@ export class SettingsStore {
   }
 
   /**
-   * Sample live per-card VRAM usage and store it when this reply is still the latest.
-   * Keeps an earlier reading if a transient failure comes back empty while CUDA GPUs are present.
+   * Sample live per-card VRAM usage and store it when this reply is still the latest. Only the selected
+   * model's own chat server is left out of the other apps; any other running server holds memory it
+   * has to share. Keeps an earlier reading if a transient failure comes back empty while CUDA GPUs are
+   * present.
    */
   async refreshManagedVramUsage(): Promise<readonly GpuVramCardUsage[]> {
     const gen = ++this.vramUsageGen;
-    const usage = await this.electron.llamaServerVramUsage();
+    const usage = await this.electron.llamaServerVramUsage({ modelId: this.selectedModel()?.id });
     if (gen === this.vramUsageGen && (usage.length > 0 || !this.cudaGpus().length)) {
       this.managedVramUsage.set(usage);
     }

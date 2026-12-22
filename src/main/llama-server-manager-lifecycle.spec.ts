@@ -106,6 +106,7 @@ vi.mock('net', () => {
 
 import {
   getManagedLlamaConsoles,
+  getManagedLlamaPidsReplacedBy,
   startManagedLlamaServers,
   stopManagedLlamaServers,
   stopAllManagedLlamaServers,
@@ -345,6 +346,29 @@ describe('managed llama-server lifecycle', () => {
     expect((await otherP).ok).toBe(true);
     expect(procs).toHaveLength(2);
     await stopManagedLlamaServers('m2');
+  });
+
+  it("leaves only a preset's own chat server and draining servers out of the VRAM other apps hold", async () => {
+    setLlamaServerStopGraceMs(150);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({ ok: true })),
+    );
+    const cfg = makeConfig({ embed: true, secondModel: true });
+    expect((await startManagedLlamaServers('m1', cfg)).ok).toBe(true);
+    expect((await startManagedLlamaServers('m2', cfg)).ok).toBe(true);
+    // Chat then embedding for each preset.
+    const [m1Chat, , m2Chat, m2Embed] = procs.map((p) => p.pid);
+    const byPid = (pids: number[]) => [...pids].sort((a, b) => a - b);
+
+    // m1's embedding server comes back with it, and m2 keeps running beside it.
+    expect(getManagedLlamaPidsReplacedBy('m1')).toEqual([m1Chat]);
+    expect(getManagedLlamaPidsReplacedBy(undefined)).toEqual([]);
+
+    const stopP = stopManagedLlamaServers('m2');
+    expect(byPid(getManagedLlamaPidsReplacedBy('m1'))).toEqual(byPid([m1Chat!, m2Chat!, m2Embed!]));
+    await stopP;
+    expect(getManagedLlamaPidsReplacedBy('m1')).toEqual([m1Chat]);
   });
 
   it('fails fast when spawn emits error', async () => {

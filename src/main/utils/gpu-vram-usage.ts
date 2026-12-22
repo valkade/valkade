@@ -10,34 +10,47 @@ const SAMPLE_CACHE_MS = 500;
 const MIB = 1024 * 1024;
 
 /**
- * Fallback PowerShell script when in-process PDH counters cannot be opened.
- * Captures llama-server PIDs both before and after sampling so a server exiting mid-sample
- * is not misattributed to desktop/other apps, and keeps 0-byte adapter rows so idle cards stay visible.
+ * Within this much of its size, a card is full: under pressure Windows fills it to about 150 MB
+ * short of what DXGI reports before it moves anything out.
+ */
+const FULL_CARD_MARGIN_MB = 1024;
+
+/**
+ * Fallback PowerShell script when in-process PDH counters cannot be opened. Keeps 0-byte adapter rows
+ * so idle cards stay visible.
  */
 const SAMPLE_SCRIPT = [
-  '$llamaBefore = @(Get-Process -Name llama-server -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })',
-  "$s = (Get-Counter '\\GPU Process Memory(*)\\Dedicated Usage','\\GPU Adapter Memory(*)\\Dedicated Usage' -ErrorAction SilentlyContinue).CounterSamples",
-  '$llamaAfter = @(Get-Process -Name llama-server -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })',
-  '@{ samples = @($s | Where-Object { $_.CookedValue -gt 0 -or $_.InstanceName -notmatch "^pid_" } | ForEach-Object { @{ i = $_.InstanceName; v = $_.CookedValue } }); llama = @($llamaBefore + $llamaAfter | Select-Object -Unique) } | ConvertTo-Json -Compress -Depth 4',
+  "$s = (Get-Counter '\\GPU Process Memory(*)\\Dedicated Usage','\\GPU Adapter Memory(*)\\Dedicated Usage','\\GPU Adapter Memory(*)\\Shared Usage','\\GPU Adapter Memory(*)\\Total Committed' -ErrorAction SilentlyContinue).CounterSamples",
+  '@{ samples = @($s | Where-Object { $_.CookedValue -gt 0 -or $_.InstanceName -notmatch "^pid_" } | ForEach-Object { @{ i = $_.InstanceName; v = $_.CookedValue; c = $_.Path.Split([char]92)[-1] } }) } | ConvertTo-Json -Compress -Depth 4',
 ].join('; ');
 
 export interface AdapterUsage {
   key: string;
-  /** Adapter counter: lines up with ``nvidia-smi``, which is how adapters are matched to cards. */
+  /** VRAM in use on the adapter: lines up with ``nvidia-smi``, and never passes the card's size. */
   adapterMb: number;
-  dedicatedMb: number;
+  /** Everything promised to the adapter, including what Windows has moved to system RAM. */
+  committedMb: number;
+  /** System RAM the GPU reads directly, which ``committedMb`` includes. */
+  sharedMb: number;
+  /** Held by the ``llama-server`` processes being left out of the other apps. */
   llamaMb: number;
 }
 
 export interface RawGpuCounterSample {
   i?: unknown;
   v?: unknown;
+  /** Counter name, any case. Missing means ``Dedicated Usage``. */
+  c?: unknown;
 }
 
 const ADAPTER_KEY_RE = /luid_(0x[0-9a-f]+_0x[0-9a-f]+)_phys_\d+/i;
 const PROCESS_PID_RE = /^pid_(\d+)_/i;
 
-/** Aggregate raw Windows GPU memory counter samples into per-adapter totals. */
+/**
+ * Aggregate raw Windows GPU memory counter samples into per-adapter totals. Per-process figures are
+ * only read for ``llamaPids``: graphics processes count surfaces they share and can report gigabytes
+ * they don't hold, so adding every process up overshoots the card several times over.
+ */
 export function aggregateGpuVramSamples(
   samples: readonly RawGpuCounterSample[],
   llamaPids: Iterable<number>,
@@ -51,38 +64,36 @@ export function aggregateGpuVramSamples(
     if (!key || !Number.isFinite(mb) || mb < 0) {
       continue;
     }
-    const adapter = adapters.get(key) ?? { key, adapterMb: 0, dedicatedMb: 0, llamaMb: 0 };
+    const adapter = adapters.get(key) ?? { key, adapterMb: 0, committedMb: 0, sharedMb: 0, llamaMb: 0 };
     adapters.set(key, adapter);
     const pid = PROCESS_PID_RE.exec(instance)?.[1];
-    if (!pid) {
-      adapter.adapterMb += mb;
+    if (pid) {
+      if (llama.has(Number(pid))) {
+        adapter.llamaMb += mb;
+      }
       continue;
     }
-    adapter.dedicatedMb += mb;
-    if (llama.has(Number(pid))) {
-      adapter.llamaMb += mb;
+    const counter = String(sample.c ?? 'dedicated usage').toLowerCase();
+    if (counter === 'dedicated usage') {
+      adapter.adapterMb += mb;
+    } else if (counter === 'total committed') {
+      adapter.committedMb += mb;
+    } else if (counter === 'shared usage') {
+      adapter.sharedMb += mb;
     }
   }
   return [...adapters.values()];
 }
 
 /** Parse the fallback PowerShell counter sample JSON into per-adapter totals. */
-export function parseGpuVramSample(json: string, extraLlamaPids: readonly number[] = []): AdapterUsage[] {
-  let parsed: { samples?: unknown; llama?: unknown };
+export function parseGpuVramSample(json: string, llamaPids: readonly number[] = []): AdapterUsage[] {
+  let parsed: { samples?: unknown };
   try {
-    parsed = JSON.parse(json) as { samples?: unknown; llama?: unknown };
+    parsed = JSON.parse(json) as { samples?: unknown };
   } catch {
     return [];
   }
-  const samples = Array.isArray(parsed.samples) ? (parsed.samples as RawGpuCounterSample[]) : [];
-  const rawLlama = Array.isArray(parsed.llama) ? parsed.llama : parsed.llama != null ? [parsed.llama] : [];
-  const llamaPids: number[] = [];
-  for (const pid of [...rawLlama, ...extraLlamaPids]) {
-    const n = Number(pid);
-    if (Number.isFinite(n)) {
-      llamaPids.push(n);
-    }
-  }
+  const samples = Array.isArray(parsed?.samples) ? (parsed.samples as RawGpuCounterSample[]) : [];
   return aggregateGpuVramSamples(samples, llamaPids);
 }
 
@@ -120,11 +131,16 @@ function normalizeCardModel(model: string | undefined): string {
  *    AMD/Intel iGPU or Microsoft Basic Render Driver).
  * 3. For identical twin cards or unnamed adapters, pair busiest cards with their closest adapter
  *    within tolerance.
+ *
+ * ``adapterSizesMb`` is each adapter's DXGI dedicated memory. Committed memory past the used total
+ * only counts on a card that is full: Windows also trims background apps while a card has room, which
+ * leaves an idle desktop with about 1.5 GB committed that it doesn't hold.
  */
 export function assignAdaptersToCudaCards(
   adapters: readonly AdapterUsage[],
   cards: readonly CardMemoryUsed[],
   adapterNames: ReadonlyMap<string, string> = new Map(),
+  adapterSizesMb: ReadonlyMap<string, number> = new Map(),
 ): GpuVramCardUsage[] {
   const normalizedNames = new Map<string, string>();
   for (const [luid, name] of adapterNames) {
@@ -133,14 +149,18 @@ export function assignAdaptersToCudaCards(
       normalizedNames.set(luid.toLowerCase(), norm);
     }
   }
+  const sizes = new Map([...adapterSizesMb].map(([luid, mb]) => [luid.toLowerCase(), mb] as const));
 
   const free = [...adapters];
   const out: GpuVramCardUsage[] = [];
   const pushMatch = (card: CardMemoryUsed, adapter: AdapterUsage): void => {
+    const sizeMb = sizes.get(adapter.key);
+    const full = sizeMb !== undefined && adapter.adapterMb >= sizeMb - FULL_CARD_MARGIN_MB;
+    const askedMb = full ? Math.max(adapter.adapterMb, adapter.committedMb - adapter.sharedMb) : adapter.adapterMb;
     out.push({
       cudaIndex: card.cudaIndex,
-      dedicatedMb: Math.round(adapter.dedicatedMb),
-      otherMb: Math.max(0, Math.round(adapter.dedicatedMb - adapter.llamaMb)),
+      dedicatedMb: Math.round(askedMb),
+      otherMb: Math.max(0, Math.round(adapter.adapterMb - adapter.llamaMb)),
     });
   };
 
@@ -209,7 +229,7 @@ export function assignAdaptersToCudaCards(
   return out.sort((a, b) => a.cudaIndex - b.cudaIndex);
 }
 
-// --- Native Windows in-process PDH + Toolhelp32 sampling (~6ms, locale-independent) ---
+// --- Native Windows in-process PDH sampling (~6ms, locale-independent) ---
 
 const PDH_FMT_LARGE = 0x00000400;
 const PDH_MORE_DATA = 0x800007d2;
@@ -218,12 +238,12 @@ const PDH_CSTATUS_NEW_DATA = 1;
 // PDH_FMT_COUNTERVALUE_ITEM_W on 64-bit Windows: szName (ptr 8), CStatus (u32 4), pad (4), largeValue (i64 8).
 const PDH_ITEM_SIZE_64 = 24;
 
-const TH32CS_SNAPPROCESS = 0x00000002;
-// PROCESSENTRY32W on 64-bit Windows: dwSize (568), th32ProcessID at offset 8, szExeFile (WCHAR[260]) at 44..564.
-const PROCESSENTRY32W_SIZE_64 = 568;
-const PROCESSENTRY32W_PID_OFFSET = 8;
-const PROCESSENTRY32W_EXE_OFFSET = 44;
-const PROCESSENTRY32W_EXE_END = 564;
+const PDH_COUNTERS = [
+  ['GPU Process Memory', 'Dedicated Usage'],
+  ['GPU Adapter Memory', 'Dedicated Usage'],
+  ['GPU Adapter Memory', 'Shared Usage'],
+  ['GPU Adapter Memory', 'Total Committed'],
+] as const;
 
 type NativeState = 'uninitialized' | 'ready' | 'unavailable';
 let nativeState: NativeState = 'uninitialized';
@@ -239,11 +259,6 @@ let PdhGetFormattedCounterArrayW: (
   buf: Buffer | null,
 ) => number;
 let PdhCloseQuery: (hQuery: unknown) => number;
-
-let CreateToolhelp32Snapshot: (flags: number, pid: number) => unknown;
-let Process32FirstW: (hSnapshot: unknown, lppe: Buffer) => number;
-let Process32NextW: (hSnapshot: unknown, lppe: Buffer) => number;
-let CloseHandle: (hObject: unknown) => number;
 
 function initNativeWin32(): boolean {
   if (nativeState !== 'uninitialized') {
@@ -265,12 +280,6 @@ function initNativeWin32(): boolean {
     );
     PdhCloseQuery = pdh.func('uint32 PdhCloseQuery(void *hQuery)');
 
-    const k32 = koffi.load('kernel32.dll');
-    CreateToolhelp32Snapshot = k32.func('void *CreateToolhelp32Snapshot(uint32 dwFlags, uint32 th32ProcessID)');
-    Process32FirstW = k32.func('int32 Process32FirstW(void *hSnapshot, void *lppe)');
-    Process32NextW = k32.func('int32 Process32NextW(void *hSnapshot, void *lppe)');
-    CloseHandle = k32.func('int32 CloseHandle(void *hObject)');
-
     nativeState = 'ready';
     return true;
   } catch {
@@ -279,46 +288,13 @@ function initNativeWin32(): boolean {
   }
 }
 
-const ZERO_HANDLE = BigInt(0);
-const NEG_ONE_HANDLE = BigInt(-1);
-const INVALID_HANDLE_64 = BigInt('0xffffffffffffffff');
-
-function isInvalidWinHandle(handle: unknown): boolean {
-  return !handle || handle === ZERO_HANDLE || handle === NEG_ONE_HANDLE || handle === INVALID_HANDLE_64;
+interface PdhSample {
+  i: string;
+  v: number;
+  c: string;
 }
 
-function listLlamaServerPidsNative(): number[] | null {
-  if (!initNativeWin32()) {
-    return null;
-  }
-  const snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-  if (isInvalidWinHandle(snapshot)) {
-    return null;
-  }
-  const entry = Buffer.alloc(PROCESSENTRY32W_SIZE_64);
-  entry.writeUInt32LE(PROCESSENTRY32W_SIZE_64, 0);
-  const pids: number[] = [];
-  try {
-    if (Process32FirstW(snapshot, entry)) {
-      do {
-        const pid = entry.readUInt32LE(PROCESSENTRY32W_PID_OFFSET);
-        const raw = entry.toString('utf16le', PROCESSENTRY32W_EXE_OFFSET, PROCESSENTRY32W_EXE_END);
-        const nul = raw.indexOf('\0');
-        const name = (nul >= 0 ? raw.slice(0, nul) : raw).toLowerCase();
-        if (name === 'llama-server.exe' || name === 'llama-server') {
-          pids.push(pid);
-        }
-      } while (Process32NextW(snapshot, entry));
-    }
-    return pids;
-  } catch {
-    return null;
-  } finally {
-    CloseHandle(snapshot);
-  }
-}
-
-function readPdhCounterArray(hCounter: unknown): { i: string; v: number }[] {
+function readPdhCounterArray(hCounter: unknown, counter: string): PdhSample[] {
   const size = [0];
   const count = [0];
   let status = PdhGetFormattedCounterArrayW(hCounter, PDH_FMT_LARGE, size, count, null);
@@ -326,7 +302,7 @@ function readPdhCounterArray(hCounter: unknown): { i: string; v: number }[] {
     const buf = Buffer.alloc(size[0]!);
     status = PdhGetFormattedCounterArrayW(hCounter, PDH_FMT_LARGE, size, count, buf);
     if (status === 0) {
-      const items: { i: string; v: number }[] = [];
+      const items: PdhSample[] = [];
       for (let i = 0; i < count[0]!; i += 1) {
         const off = i * PDH_ITEM_SIZE_64;
         const cstatus = buf.readUInt32LE(off + 8);
@@ -339,7 +315,7 @@ function readPdhCounterArray(hCounter: unknown): { i: string; v: number }[] {
         }
         const name = koffi.decode(buf, off, 'str16') as string;
         if (name) {
-          items.push({ i: name, v: val });
+          items.push({ i: name, v: val, c: counter });
         }
       }
       return items;
@@ -349,10 +325,11 @@ function readPdhCounterArray(hCounter: unknown): { i: string; v: number }[] {
 }
 
 /**
- * Read per-process and per-adapter dedicated GPU memory via Windows PDH English counters.
- * Works on any Windows display language and runs in ~6ms with no subprocess spawns.
+ * Read GPU memory through Windows PDH English counters: what each process holds, and each adapter's
+ * used, shared and committed totals. Works on any Windows display language and runs in ~6ms with no
+ * subprocess spawns.
  */
-function readPdhGpuSamples(): { i: string; v: number }[] | null {
+function readPdhGpuSamples(): PdhSample[] | null {
   if (!initNativeWin32()) {
     return null;
   }
@@ -362,17 +339,18 @@ function readPdhGpuSamples(): { i: string; v: number }[] | null {
   }
   const hQuery = qSlot[0];
   try {
-    const cProc: unknown[] = [null];
-    const cAdap: unknown[] = [null];
-    const procOk = PdhAddEnglishCounterW(hQuery, '\\GPU Process Memory(*)\\Dedicated Usage', 0, cProc) === 0;
-    const adapOk = PdhAddEnglishCounterW(hQuery, '\\GPU Adapter Memory(*)\\Dedicated Usage', 0, cAdap) === 0;
-    if (!procOk || !adapOk) {
-      return null;
+    const counters: { name: string; slot: unknown[] }[] = [];
+    for (const [object, name] of PDH_COUNTERS) {
+      const slot: unknown[] = [null];
+      if (PdhAddEnglishCounterW(hQuery, `\\${object}(*)\\${name}`, 0, slot) !== 0) {
+        return null;
+      }
+      counters.push({ name, slot });
     }
     if (PdhCollectQueryData(hQuery) !== 0) {
       return null;
     }
-    return [...readPdhCounterArray(cProc[0]), ...readPdhCounterArray(cAdap[0])];
+    return counters.flatMap(({ name, slot }) => readPdhCounterArray(slot[0], name));
   } catch {
     return null;
   } finally {
@@ -405,21 +383,20 @@ async function readCudaCardsMemoryUsed(): Promise<CardMemoryUsed[]> {
   }
 }
 
-async function readUsage(extraLlamaPids: readonly number[] = []): Promise<GpuVramCardUsage[]> {
+async function readUsage(llamaPids: readonly number[]): Promise<GpuVramCardUsage[]> {
   try {
-    const names = new Map(enumerateGpus().flatMap((gpu) => (gpu.model ? [[gpu.luid, gpu.model] as const] : [])));
+    const gpus = enumerateGpus();
+    const names = new Map(gpus.flatMap((gpu) => (gpu.model ? [[gpu.luid, gpu.model] as const] : [])));
+    const sizes = new Map(gpus.flatMap((gpu) => (gpu.memoryTotalMb ? [[gpu.luid, gpu.memoryTotalMb] as const] : [])));
 
-    // Fast in-process path: PDH English counters + Toolhelp32 + NVML (~6ms, virtually atomic).
-    const pidsBefore = listLlamaServerPidsNative();
-    const pdhSamples = pidsBefore !== null ? readPdhGpuSamples() : null;
-    const pidsAfter = pdhSamples !== null ? listLlamaServerPidsNative() : null;
-    if (pdhSamples !== null && pidsBefore !== null && pidsAfter !== null) {
+    // Fast in-process path: PDH English counters + NVML (~6ms, virtually atomic).
+    const pdhSamples = readPdhGpuSamples();
+    if (pdhSamples !== null) {
       const cards = await readCudaCardsMemoryUsed();
       if (!cards.length) {
         return [];
       }
-      const llamaPids = new Set<number>([...pidsBefore, ...pidsAfter, ...extraLlamaPids]);
-      return assignAdaptersToCudaCards(aggregateGpuVramSamples(pdhSamples, llamaPids), cards, names);
+      return assignAdaptersToCudaCards(aggregateGpuVramSamples(pdhSamples, llamaPids), cards, names, sizes);
     }
 
     // Fallback when PDH counters are unavailable: run PowerShell first, then read card usage
@@ -429,42 +406,49 @@ async function readUsage(extraLlamaPids: readonly number[] = []): Promise<GpuVra
     if (!cards.length) {
       return [];
     }
-    return assignAdaptersToCudaCards(parseGpuVramSample(sample, extraLlamaPids), cards, names);
+    return assignAdaptersToCudaCards(parseGpuVramSample(sample, llamaPids), cards, names, sizes);
   } catch {
     return [];
   }
 }
 
 export interface SampleGpuVramOptions {
-  /** Additional PIDs known to be llama-server (e.g. managed or stopping processes). */
-  extraLlamaPids?: readonly number[];
+  /**
+   * ``llama-server`` processes whose VRAM doesn't count as other apps: the server a command would
+   * replace, and servers on their way out. Every other process, another ``llama-server`` included,
+   * holds memory the command has to share.
+   */
+  llamaPids?: readonly number[];
   /** Bypass the short deduplication cache. */
   fresh?: boolean;
 }
 
-let cached: { at: number; usage: Promise<GpuVramCardUsage[]> } | null = null;
+let cached: { at: number; key: string; usage: Promise<GpuVramCardUsage[]> } | null = null;
 
 /** Drop any cached VRAM sample so the next call takes a fresh reading immediately. */
 export function invalidateGpuVramUsageCache(): void {
   cached = null;
 }
 
-/** VRAM allocated on each NVIDIA card, by every process. Windows only; elsewhere it's empty. */
+/** VRAM in use on each NVIDIA card, by every process. Windows only; elsewhere it's empty. */
 export function sampleGpuVramUsage(opts?: SampleGpuVramOptions): Promise<GpuVramCardUsage[]> {
   if (process.platform !== 'win32') {
     return Promise.resolve([]);
   }
+  const llamaPids = [...new Set(opts?.llamaPids ?? [])].sort((a, b) => a - b);
+  // Another caller's sample left out different servers.
+  const key = llamaPids.join(',');
   const now = Date.now();
-  if (!opts?.fresh && cached && now - cached.at < SAMPLE_CACHE_MS) {
+  if (!opts?.fresh && cached && cached.key === key && now - cached.at < SAMPLE_CACHE_MS) {
     return cached.usage;
   }
-  const usage = readUsage(opts?.extraLlamaPids).then((result) => {
+  const usage = readUsage(llamaPids).then((result) => {
     // Do not poison the cache with an empty transient failure.
     if (result.length === 0 && cached?.usage === usage) {
       cached = null;
     }
     return result;
   });
-  cached = { at: now, usage };
+  cached = { at: now, key, usage };
   return usage;
 }

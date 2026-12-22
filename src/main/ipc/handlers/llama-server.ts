@@ -11,7 +11,7 @@ import {
   getManagedChatOpenAiBaseUrl,
   getManagedLlamaConsoles,
   getManagedLlamaLaunchedCommand,
-  getManagedLlamaPids,
+  getManagedLlamaPidsReplacedBy,
   getManagedLlamaStatus,
   startManagedLlamaServers,
   stopManagedLlamaServers,
@@ -170,13 +170,14 @@ export function registerLlamaServerIpc(): void {
     return getLlamaServerFlagCatalog();
   });
 
-  ipcMain.handle('llama-server:vram-usage', async (event) => {
+  ipcMain.handle('llama-server:vram-usage', async (event, payload?: { modelId?: unknown }) => {
     try {
       assertTrustedAppRenderer(event);
     } catch {
       return [];
     }
-    return sampleGpuVramUsage({ extraLlamaPids: getManagedLlamaPids() });
+    const modelId = typeof payload?.modelId === 'string' ? payload.modelId : undefined;
+    return sampleGpuVramUsage({ llamaPids: getManagedLlamaPidsReplacedBy(modelId) });
   });
 
   ipcMain.handle('llama-server:gguf-size', async (event, payload: { path?: unknown }) => {

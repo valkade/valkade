@@ -482,7 +482,7 @@ declare global {
       | { ok: false; error: string }
     >;
     llamaServerFlagCatalog: () => Promise<{ ok: true; catalog: LlamaFlagCatalog } | { ok: false; error: string }>;
-    llamaServerVramUsage: () => Promise<GpuVramCardUsage[]>;
+    llamaServerVramUsage: (payload?: { modelId?: string }) => Promise<GpuVramCardUsage[]>;
     llamaServerGgufSize: (payload: { path: string }) => Promise<number | null>;
     llamaServerGgufProfile: (payload: { path: string }) => Promise<GgufProfile | null>;
     llamaServerTotalRam: () => Promise<number | null>;

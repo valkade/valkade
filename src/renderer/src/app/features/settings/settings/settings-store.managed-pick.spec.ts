@@ -340,6 +340,8 @@ describe('a fresh pick', () => {
     expect(store.selectedModel()?.contextWindowTokens).toBe(131072);
     expect(store.settingsDirty()).toBe(true);
     expect(store.managedVramUsage()).toEqual([{ cudaIndex: 0, dedicatedMb: 0, otherMb: 0 }]);
+    // Only this model's own server is left out of what other apps hold.
+    expect(electron.llamaServerVramUsage).toHaveBeenCalledWith({ modelId: 'm1' });
   });
 
   it('gets no MTP flags on its own, whatever head the model has', async () => {

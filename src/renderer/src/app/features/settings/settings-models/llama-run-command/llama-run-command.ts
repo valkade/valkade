@@ -521,7 +521,7 @@ export class LlamaRunCommandComponent {
       return;
     }
     const gen = ++this.fallbackVramGen;
-    const usage = await this.electron.llamaServerVramUsage();
+    const usage = await this.electron.llamaServerVramUsage({ modelId: this.s.selectedModel()?.id });
     if (gen === this.fallbackVramGen && (usage.length > 0 || !this.s.cudaGpus().length)) {
       this.s.managedVramUsage.set(usage);
     }

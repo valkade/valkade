@@ -91,7 +91,7 @@ export const createAppServicesApi = (ipcRenderer: PreloadIpc) => ({
   llamaServerChatTemplateReasoning: (payload: { modelId: string }) =>
     ipcRenderer.invoke('llama-server:chat-template-reasoning', payload),
   llamaServerFlagCatalog: () => ipcRenderer.invoke('llama-server:flag-catalog'),
-  llamaServerVramUsage: () => ipcRenderer.invoke('llama-server:vram-usage'),
+  llamaServerVramUsage: (payload?: { modelId?: string }) => ipcRenderer.invoke('llama-server:vram-usage', payload),
   llamaServerGgufSize: (payload: { path: string }) => ipcRenderer.invoke('llama-server:gguf-size', payload),
   llamaServerGgufProfile: (payload: { path: string }) => ipcRenderer.invoke('llama-server:gguf-profile', payload),
   llamaServerTotalRam: () => ipcRenderer.invoke('llama-server:total-ram'),

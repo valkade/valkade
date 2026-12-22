@@ -237,16 +237,16 @@ function sendToRenderer(channel: string, payload: unknown): void {
   after?.();
 }
 
-/** Active and stopping managed ``llama-server`` PIDs, so VRAM sampling never counts them as other apps. */
-export function getManagedLlamaPids(): number[] {
+/**
+ * The ``llama-server`` PIDs whose VRAM a fresh start of ``modelId``'s chat command frees: its own chat
+ * server and every server still stopping. Its embedding server comes back with it, and other presets'
+ * servers keep running, so their memory stays taken.
+ */
+export function getManagedLlamaPidsReplacedBy(modelId: string | undefined): number[] {
   const pids = new Set<number>(stoppingPids);
-  for (const st of running.values()) {
-    if (st.chatProc?.pid) {
-      pids.add(st.chatProc.pid);
-    }
-    if (st.embedProc?.pid) {
-      pids.add(st.embedProc.pid);
-    }
+  const chatPid = modelId ? running.get(modelId)?.chatProc?.pid : undefined;
+  if (chatPid) {
+    pids.add(chatPid);
   }
   return [...pids];
 }
