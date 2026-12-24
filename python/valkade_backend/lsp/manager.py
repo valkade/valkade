@@ -2130,9 +2130,13 @@ def lsp_owner_session_id(session_id: str) -> str:
     """Session whose language servers serve ``session_id``: a sub-agent uses its parent's.
 
     A sub-agent shares the parent's workspace and ``lsp`` state, so keying its managers by the parent
-    means no second set of language-server processes starts per sub-agent.
+    means no second set of language-server processes starts per sub-agent. An agent of the assistant works in
+    a project of its own choice, so it names the session that holds that project's.
     """
     sess = sessions.get(session_id)
+    owner = (getattr(sess, 'subagent_lsp_owner', '') or '').strip() if sess is not None else ''
+    if owner:
+        return owner
     parent = (getattr(sess, 'subagent_parent_session_id', '') or '').strip() if sess is not None else ''
     return parent or session_id
 

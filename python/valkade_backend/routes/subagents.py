@@ -19,6 +19,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import AliasChoices, BaseModel, Field
 from starlette.types import Receive, Scope, Send
 
+from valkade_backend.lang_agent.assistant_agents import return_undelivered
 from valkade_backend.lang_agent.subagent_bus import SUBAGENT_BUS
 from valkade_backend.lang_agent.subagents import complete_claude_cli_subagent
 
@@ -37,6 +38,14 @@ class ClaudeCliSubagentCompleteRequest(BaseModel):
         default_factory=list,
         validation_alias=AliasChoices('touched_paths', 'touchedPaths'),
     )
+
+
+class ClaudeCliUndeliveredRequest(BaseModel):
+    """Electron could not write a ``subagent_claude_cli_message`` to the agent's process."""
+
+    conversation_id: str = Field(validation_alias=AliasChoices('conversation_id', 'conversationId'))
+    message_id: str = Field(validation_alias=AliasChoices('message_id', 'messageId'))
+
 
 #: Seconds between keepalive comments while no event arrives.
 KEEPALIVE_SEC = 15.0
@@ -110,4 +119,10 @@ async def claude_cli_subagent_complete(request: ClaudeCliSubagentCompleteRequest
     return {'ok': ok}
 
 
-__all__ = ['ClaudeCliSubagentCompleteRequest', 'KEEPALIVE_SEC', 'router']
+@router.post('/subagents/claude-cli/undelivered')
+async def claude_cli_subagent_undelivered(request: ClaudeCliUndeliveredRequest) -> dict[str, bool]:
+    """Keep a message its agent's process did not take: it goes on with it, or gets it when it runs again."""
+    return {'ok': return_undelivered(request.conversation_id, request.message_id)}
+
+
+__all__ = ['ClaudeCliSubagentCompleteRequest', 'ClaudeCliUndeliveredRequest', 'KEEPALIVE_SEC', 'router']

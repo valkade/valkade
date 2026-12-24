@@ -21,6 +21,8 @@ const mocks = vi.hoisted(() => ({
   pythonControlFetch: vi.fn(),
   finalizeTurnEdits: vi.fn(async (): Promise<unknown[]> => []),
   syncSessionWorkspace: vi.fn(async () => undefined),
+  workspaceSyncBody: vi.fn(),
+  unaskedAgent: false,
   updateConfig: vi.fn(),
 }));
 
@@ -44,12 +46,19 @@ vi.mock('../python/workspace-sync', () => ({ syncRuntimeConfigToPython: vi.fn(as
 vi.mock('../llama-server-manager', () => ({ getLlamaManagedRuntimeOverrides: vi.fn(() => ({})) }));
 vi.mock('../windows/settings-window', () => ({}));
 vi.mock('../lm-studio-runtime', () => ({ ensureActiveLmStudioModelLoaded: vi.fn(async () => undefined) }));
-vi.mock('../workspace/watcher', () => ({ syncSessionWorkspace: mocks.syncSessionWorkspace }));
+vi.mock('../workspace/watcher', () => ({
+  syncSessionWorkspace: mocks.syncSessionWorkspace,
+  workspaceSyncBody: mocks.workspaceSyncBody,
+}));
+vi.mock('../claude-cli-subagent', async (original) => ({
+  ...(await original<typeof import('../claude-cli-subagent')>()),
+  hasUnaskedClaudeCliAgent: () => mocks.unaskedAgent,
+}));
 vi.mock('../ipc/handlers/conversation-timeline', () => ({ workspacePathForWorkspaceId: () => '/ws' }));
 vi.mock('../turn-edits', () => ({ finalizeTurnEdits: mocks.finalizeTurnEdits, getTurnFileDiff: vi.fn() }));
 
 import { ASSISTANT_CONVERSATION_ID } from '../../shared';
-import { setClaudeCliSpawnForTests } from '../claude-cli-runner';
+import { setClaudeCliBridgeForTests, setClaudeCliSpawnForTests } from '../claude-cli-runner';
 import { configureClaudeCliStatusForTests } from '../claude-cli-status';
 import { createPinnedClaudeCliProvider } from '../config/defaults';
 import {
@@ -60,6 +69,7 @@ import {
   openConversationsDbForTests,
   setAssistantSetting,
   upsertConversation,
+  upsertConversationTurnFiles,
 } from '../conversations-db';
 import { forgetEngineState } from '../engine-handoff';
 import { runChatTurn } from '../ipc/handlers/chat';
@@ -145,6 +155,8 @@ beforeEach(() => {
   };
   mocks.syncSessionWorkspace.mockReset().mockResolvedValue(undefined);
   mocks.finalizeTurnEdits.mockReset().mockResolvedValue([]);
+  mocks.workspaceSyncBody.mockReset().mockImplementation(async (w: { path: string }) => ({ workspace_path: w.path }));
+  mocks.unaskedAgent = false;
   mocks.pythonControlFetch.mockReset().mockImplementation(async (route: string, init?: { body?: string }) => {
     calls.push({ route, body: init?.body ? (JSON.parse(init.body) as Record<string, unknown>) : {} });
     return { ok: true, json: async () => ({ ok: true, kept_checkpoint: keepsCheckpoint }) };
@@ -303,6 +315,142 @@ describe('AssistantHost turns', () => {
   });
 });
 
+describe('AssistantHost with agents', () => {
+  const AGENT = 'agent-0001';
+  const toWindow = (channel: string, ...args: unknown[]) => conversationRenderer(ASSISTANT_CONVERSATION_ID)(channel, ...args);
+  const startAgent = (id = AGENT, name = 'Scout') =>
+    toWindow('subagent-started', {
+      meta: { id, title: name, parentTurnId: 't1', createdAt: '2026-01-01T00:00:00.000Z' },
+      task: 'look',
+      userMessageId: `${id}-run`,
+      agentKind: 'solo',
+      workspaceId: 'b',
+    });
+  const report = (id = AGENT) =>
+    toWindow('agent-message', { parentConversationId: ASSISTANT_CONVERSATION_ID, messageId: `${id}-report`, from: id, to: 'assistant', kind: 'report', text: 'Done' });
+  const ready = (...names: string[]) =>
+    toWindow('subagent-results-ready', { parentConversationId: ASSISTANT_CONVERSATION_ID, names });
+
+  /** The agent ends, having changed `src/a.ts`. */
+  async function finishAgent(id = AGENT): Promise<void> {
+    const file = { relativePath: 'src/a.ts', op: 'modify' as const, additions: 1, deletions: 0, status: 'kept' as const };
+    mocks.finalizeTurnEdits.mockImplementationOnce(async () => {
+      upsertConversationTurnFiles([
+        { ...file, conversationId: id, userMessageId: `${id}-run`, beforeContent: 'a', beforeExisted: true, afterContent: 'a\nb', afterExists: true },
+      ]);
+      return [file];
+    });
+    toWindow('message-done', id, 'completed', [], `${id}-run`);
+    await vi.waitFor(async () => expect((await host.agent(id))?.files).toHaveLength(1));
+  }
+
+  const edits = () => host.currentSnapshot().shown.filter((s) => s.kind === 'edits').map((s) => s.files.map((f) => f.relativePath));
+
+  it('is a front agent that can hand work to any project, unless sub-agents are off', async () => {
+    mocks.workspaceSyncBody.mockImplementation(async (w: { id: string; path: string }) => {
+      if (w.id === 'b') {
+        throw new Error('The drive is gone');
+      }
+      return { workspace_path: w.path };
+    });
+    const front = await say('Hello');
+    expect(front.body).toMatchObject({
+      front_agent: true,
+      projects: [{ id: 'a', name: 'Alpha', context: { workspace_path: '/a' } }],
+    });
+    await reply(front, 'Hi');
+    mocks.config['subagents'] = { enabled: false };
+    const alone = await say('Hello again');
+    expect(alone.body).not.toHaveProperty('front_agent');
+    expect(alone.body).not.toHaveProperty('projects');
+  });
+
+  it('shows its agents, and goes on talking while one of them asks something', async () => {
+    startAgent();
+    const stream = await say('How is it going?');
+    const card = { version: 1, requestId: 'ask', kind: 'deferred_tool', title: 'Run it', commandText: 'npm test' };
+    toWindow('message-accept-command', ASSISTANT_CONVERSATION_ID, { ...card, subagent: { conversationId: AGENT, name: 'Scout' } });
+    stream.event({ type: 'chunk', delta: 'Well' });
+    await vi.waitFor(() => expect(host.currentSnapshot().phase).toBe('replying'));
+    expect(host.currentSnapshot()).toMatchObject({
+      agents: [{ id: AGENT, state: 'waiting', project: { name: 'Beta' } }],
+      exchanges: [{ from: 'assistant', to: AGENT, kind: 'task' }],
+      approval: { requestId: 'ask', fromTitle: 'Scout', fromProject: 'Beta' },
+      otherAgents: 0,
+    });
+    stream.done();
+    await vi.waitFor(() => expect(host.currentSnapshot().phase).toBe('waiting'));
+    await host.answer({ conversationId: ASSISTANT_CONVERSATION_ID, requestId: 'ask', kind: 'command', action: 'confirm' });
+    expect(host.currentSnapshot()).toMatchObject({ phase: 'idle', agents: [{ state: 'working' }] });
+  });
+
+  it('tells of several agents in one turn, which offers their changes once', async () => {
+    const stream = await say('Do both');
+    startAgent();
+    startAgent('agent-0002', 'Builder');
+    await finishAgent();
+    await finishAgent('agent-0002');
+    report();
+    report('agent-0002');
+    ready('Scout');
+    ready('Scout', 'Builder');
+    stream.event({ type: 'chunk', delta: 'On it.' });
+    stream.done();
+    const results = await nextStream(2);
+    // That reply was written before the model heard of the reports.
+    expect(log().at(-1)).toMatchObject({ text: 'On it.' });
+    expect(edits()).toEqual([]);
+    expect(results.body).toMatchObject({
+      continue_with_subagent_results: true,
+      message: 'Reports and messages from agents: Scout, Builder',
+    });
+    await reply(results, 'Both are done.');
+    expect(edits()).toEqual([['Beta/src/a.ts']]);
+    expect(streams).toHaveLength(2);
+    expect(log().at(-1)).toMatchObject({ who: 'assistant', shown: [{ kind: 'edits' }] });
+    await reply(await say('Thanks'), 'Welcome.');
+    expect(edits()).toEqual([]);
+  });
+
+  it('offers them in the turn that heard of them half way, or in the next if it was cut off before a word', async () => {
+    startAgent();
+    await finishAgent();
+    report();
+    const cut = await say('And?');
+    const next = await say('Never mind');
+    expect(cut).not.toBe(next);
+    expect(edits()).toEqual([]);
+    await reply(next, 'It is done.');
+    expect(edits()).toEqual([['Beta/src/a.ts']]);
+
+    startAgent('agent-0002', 'Builder');
+    const live = await say('Go on');
+    await finishAgent('agent-0002');
+    live.event({ type: 'status', status: { id: 't', label: 'list_agents', detail: '', state: 'running', source: 'tool' } });
+    await vi.waitFor(() => expect(host.currentSnapshot().activity).toBe('Checking on the agents'));
+    report('agent-0002');
+    live.event({ type: 'status', status: { id: 't', label: 'list_agents', detail: 'x', state: 'complete', source: 'tool' } });
+    await reply(live, 'Builder is done too.');
+    expect(edits()).toEqual([['Beta/src/a.ts']]);
+  });
+
+  it('logs those the app takes with it when it closes', () => {
+    startAgent();
+    host.saveBeforeQuit();
+    expect(log().map((e) => [e.text, e.projectName])).toEqual([
+      ['Handed "Scout" a task in Beta.', undefined],
+      ['"Scout" was stopped when ValkAde closed.', 'Beta'],
+    ]);
+  });
+
+  it('says so when a running agent goes on without asking', async () => {
+    mocks.unaskedAgent = true;
+    expect(await host.setAutoRun(true)).toEqual({ ok: true });
+    expect(await host.setAutoRun(false)).toMatchObject({ ok: false, error: expect.stringContaining('until it is done') });
+    expect(host.currentSnapshot().autoRun).toBe(false);
+  });
+});
+
 describe('AssistantHost across restarts', () => {
   function restart(): void {
     mocks.mainState.pythonProcess = { pid: Math.random() };
@@ -374,6 +522,7 @@ describe('AssistantHost across restarts', () => {
 describe('AssistantHost across model providers', () => {
   /** What the fake Claude Code read as the user's message, per run. */
   let read: string[] = [];
+  let args: string[] = [];
 
   beforeEach(() => {
     read = [];
@@ -382,7 +531,8 @@ describe('AssistantHost across model providers', () => {
     claude.claudeCli = { ...claude.claudeCli!, captureTurnDiffs: false, bridgeWorkspaceTools: false, interactiveTerminal: 'off' };
     mocks.config['llmProviders'] = [claude, { id: 'o', provider: 'openai', models: [{ id: 'gpt', model: 'gpt' }] }];
     configureClaudeCliStatusForTests({ resolveExe: async () => '/bin/claude' });
-    setClaudeCliSpawnForTests((() => {
+    setClaudeCliSpawnForTests(((_exe: string, argv: string[]) => {
+      args = argv;
       const child = Object.assign(new EventEmitter(), {
         stdin: new PassThrough(),
         stdout: new PassThrough(),
@@ -432,6 +582,37 @@ describe('AssistantHost across model providers', () => {
     await askClaude('Four');
     expect(read[1]).toMatch(/Three[\s\S]*C[\s\S]*Four$/);
     expect(read[1]).not.toContain('One');
+  });
+
+  it('has Claude Code front the agents when the backend agrees, else work as before', async () => {
+    const claude = (mocks.config['llmProviders'] as { claudeCli: Record<string, unknown> }[])[0]!;
+    const list = (flag: string) => args[args.indexOf(flag) + 1]!.split(',');
+    await askClaude('No bridge');
+    expect(callsTo('/claude-bridge/turn/begin').at(-1)).not.toHaveProperty('front_agent');
+
+    claude.claudeCli['bridgeWorkspaceTools'] = true;
+    setClaudeCliBridgeForTests({ sidecarToken: 'token', drainEvents: async () => [] });
+    try {
+      await askClaude('The backend has no front mode');
+      expect(callsTo('/claude-bridge/turn/begin').at(-1)).toMatchObject({
+        front_agent: true,
+        user_text: 'The backend has no front mode',
+        projects: [{ id: 'a' }, { id: 'b' }],
+      });
+      expect(list('--disallowedTools')).not.toContain('Bash');
+
+      const answer = mocks.pythonControlFetch.getMockImplementation()!;
+      mocks.pythonControlFetch.mockImplementation(async (route: string, init?: { body?: string }) =>
+        route === '/claude-bridge/turn/begin'
+          ? { ok: true, json: async () => ({ ok: true, front_agent: true, agent_prompt: 'You hand work on.' }) }
+          : answer(route, init),
+      );
+      await askClaude('Now it does');
+      expect(list('--disallowedTools')).toContain('Bash');
+      expect(args[args.indexOf('--append-system-prompt') + 1]).toContain('You hand work on.');
+    } finally {
+      setClaudeCliBridgeForTests(null);
+    }
   });
 
   it('says that a running Claude Code turn keeps asking, or not, as it started', async () => {

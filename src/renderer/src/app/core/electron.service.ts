@@ -2909,6 +2909,21 @@ export class ElectronService {
     return this.api?.assistantEditDiff?.(turnId, relativePath) ?? Promise.resolve('');
   }
 
+  /** One of the assistant's agents with every word sent to and by it; null when it is not known. */
+  assistantAgent(agentId: string): Promise<import('@shared/types/assistant').AssistantAgentDetail | null> {
+    return this.api?.assistantAgent?.(agentId) ?? Promise.resolve(null);
+  }
+
+  /** Stops an agent; a lead's whole team with it. */
+  assistantAgentStop(agentId: string): Promise<import('@shared/types/assistant').AssistantResult> {
+    return this.api?.assistantAgentStop?.(agentId) ?? Promise.resolve({ ok: false, error: 'No Electron API' });
+  }
+
+  /** Unified diff of one file an agent changed; empty when it is no longer available. */
+  assistantAgentDiff(agentId: string, relativePath: string): Promise<string> {
+    return this.api?.assistantAgentDiff?.(agentId, relativePath) ?? Promise.resolve('');
+  }
+
   /** What the assistant remembers, and whether memory is on. */
   assistantMemories(): Promise<import('@shared/types/assistant').AssistantMemories> {
     return this.api?.assistantMemories?.() ?? Promise.resolve({ ok: false, error: 'No Electron API' });

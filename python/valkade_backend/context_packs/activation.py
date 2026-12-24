@@ -53,7 +53,7 @@ def _callable_deferred_tools(session: SessionState, pack: ContextPack) -> tuple[
     for name in pack.deferred_tool_names:
         if stream_apply is False and name in _EDITOR_ONLY_DEFERRED_TOOLS:
             continue
-        if is_subagent and name == 'propose_theme':
+        if name == 'propose_theme' and (is_subagent or getattr(session, 'front_agent', False)):
             continue
         if name in _BROWSER_DEFERRED_TOOLS and not allow_browser:
             continue
@@ -72,7 +72,7 @@ def _available_pack_ids(session: SessionState) -> list[str]:
     stream_apply = current_stream_apply_mode.get()
     allow_browser = bool(getattr(runtime_config.tools, 'allow_browser_control', False)) and not is_subagent
     excluded: set[str] = set()
-    if is_subagent:
+    if is_subagent or getattr(session, 'front_agent', False):
         excluded.add('theme')
     if stream_apply is False or (role is not None and 'edit' not in role.tool_groups):
         excluded.add('java')

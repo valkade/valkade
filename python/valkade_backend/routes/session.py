@@ -28,6 +28,7 @@ from valkade_backend.runtime.python_interpreter_select import (
 )
 from valkade_backend.session.chat_input import effective_user_message_content
 from valkade_backend.session.checkpointing import SUBAGENT_RESULTS_KEY, delete_outer_threads_for_session
+from valkade_backend.lang_agent.assistant_agents import dismiss_agent
 from valkade_backend.lang_agent.subagents import (
     is_subagent_session_id,
     live_subagent_runs,
@@ -111,6 +112,8 @@ async def _stop_session_activity(sid: str, *, discard_child_report: bool = False
     child = subagent_session(sid)
     if child is not None:
         await stop_subagent(sid, discard_report=discard_child_report)
+        if discard_child_report and child.assistant_agent is not None:
+            await dismiss_agent(child.assistant_agent)
         return
     await stop_session_turn(sid)
     await stop_subagents(state.sessions.get(sid), discard_reports=True)
@@ -295,6 +298,10 @@ async def set_workspace_context(request: WorkspaceContextRequest) -> dict[str, b
         enqueue_semantic_index_changes(sess, ch.paths, ch.kinds)
         if not workspace_path_changed:
             _forward_disk_changes_to_lsp(request.session_id, list(ch.paths), list(ch.kinds))
+        for sid, host in list(state.sessions.items()):
+            # The assistant's agents in this project have language servers of their own.
+            if host.agent_workspace_of == request.session_id and host.workspace_id == sess.workspace_id:
+                _forward_disk_changes_to_lsp(sid, list(ch.paths), list(ch.kinds))
 
     if new_path:
         ensure_corpus = workspace_first_attach or workspace_path_changed
@@ -397,6 +404,8 @@ async def session_auto_apply(request: SessionAutoApplyRequest) -> dict[str, bool
         child = subagent_session(child_id)
         if child is not None:
             child.auto_apply_mode = request.auto_apply_mode
+    for agent in sess.assistant_agents.values():
+        agent.child.auto_apply_mode = request.auto_apply_mode
     return {'ok': True}
 
 

@@ -206,6 +206,11 @@ button:focus-visible {
   padding: 10px 14px 0 28px;
 }
 
+.stage__header--back {
+  gap: 0.6rem;
+  padding-left: 14px;
+}
+
 .stage__header h1 {
   flex: 1;
   min-width: 0;
@@ -228,7 +233,12 @@ button:focus-visible {
   padding: 10px 28px 12px;
 }
 
+.content:focus {
+  outline: none;
+}
+
 .content--edits,
+.content--agents,
 .content--memory,
 .content--projects {
   padding-inline: 18px;
@@ -488,6 +498,11 @@ button:focus-visible {
   white-space: nowrap;
 }
 
+.round--agents.round--named {
+  padding-inline: 0.7rem;
+  font-variant-numeric: tabular-nums;
+}
+
 .stop ::ng-deep svg {
   fill: currentColor;
 }
@@ -507,6 +522,12 @@ button:focus-visible {
   .pill {
     flex: 1 0 100%;
     order: 1;
+  }
+
+  /* With Auto Run spelled out and agents there, the controls would leave the line a few letters. */
+  .speech:has(.round--agents):has(.round--named:not(.round--agents)) .controls {
+    flex: 1 0 100%;
+    justify-content: flex-end;
   }
 }
 

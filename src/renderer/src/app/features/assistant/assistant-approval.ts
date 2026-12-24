@@ -51,7 +51,9 @@ function deleteQuestion(payload: DeleteConfirmPayload): string {
 export function approvalText(approval: AssistantApproval): ApprovalText {
   const subagent =
     approval.kind === 'command' || approval.kind === 'delete' ? approval.payload.subagent?.name.trim() : '';
-  const from = [subagent, approval.fromTitle?.trim()].filter(Boolean).join(', in ');
+  // One of the assistant's agents comes under its own name twice.
+  const names = [subagent, approval.fromTitle?.trim(), approval.fromProject?.trim()].filter(Boolean);
+  const from = [...new Set(names)].join(', in ');
   const base = { from, confirmSession: '', danger: false };
   switch (approval.kind) {
     case 'command': {

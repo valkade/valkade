@@ -22,6 +22,7 @@ from valkade_backend.llm.gemma_output import (
     split_gemma_channels,
     strip_gemma_channel_markup,
 )
+from valkade_backend.lang_agent.assistant_agents import front_agents_line, front_prompt
 from valkade_backend.lang_agent.subagents import running_subagents_line
 from valkade_backend.llm.model_tuning import combined_model_prompt_suffix, gemma_output_parsing_active
 from valkade_backend.llm.prompt_blocks import (
@@ -104,15 +105,23 @@ def history_to_messages(history: list[dict[str, Any]]) -> list[BaseMessage]:
     return result
 
 
+def _is_lead(session: SessionState) -> bool:
+    return session.assistant_agent is not None and session.assistant_agent.kind == 'lead'
+
+
 def outer_turn_authority_preamble(session: SessionState, apply_mode: bool) -> str:
     """Compact live-settings line prepended to each outer ValkAde turn (overrides stale history)."""
     editor_s = 'on' if apply_mode else 'off'
     auto_s = 'on' if session.auto_apply_mode else 'off'
     admin_s = 'on' if session.admin_elevation_granted else 'off'
     overlap_line = '\n- Concurrent Editor stream active (another turn may be writing).' if session.active_editor_langgraph_streams > 0 else ''
-    subagents_line = running_subagents_line(session)
+    front = session.front_agent
+    subagents_line = front_agents_line(session) if front else running_subagents_line(session)
     if subagents_line:
         subagents_line = f'\n{subagents_line}'
+    if front or _is_lead(session):
+        # Their agents edit, they do not: "editor=off" would read as something the user could turn on.
+        return f'{_SESSION_TRUTH_PREFIX}:** auto_run=**{auto_s}**{overlap_line}{subagents_line}\n'
     return (
         f'{_SESSION_TRUTH_PREFIX}:** editor=**{editor_s}**, auto_run=**{auto_s}**, admin=**{admin_s}**'
         f'{overlap_line}{subagents_line}\n'
@@ -572,7 +581,7 @@ def _context_packs_catalog_block(session: SessionState, apply_mode: bool) -> str
     role = session.subagent_role if is_subagent else None
     if role is not None and 'read' not in role.tool_groups:
         return ''
-    if is_subagent:
+    if is_subagent or session.front_agent:
         exclude.add('theme')
     if not apply_mode or not (session.workspace_path or '').strip() or (role is not None and 'edit' not in role.tool_groups):
         exclude.add('java')
@@ -587,7 +596,10 @@ def _outer_agent_operational_block(session: SessionState, apply_mode: bool) -> s
     from valkade_backend.workspace_index.embeddings_factory import embeddings_available
 
     # Guidance no longer varies per session (Auto Run only gates approval cards); sub-agents get no browser.
-    browser_bullet = '' if session.subagent_parent_session_id else _browser_control_operational_bullet(apply_mode)
+    front = session.front_agent
+    browser_bullet = (
+        '' if session.subagent_parent_session_id else _browser_control_operational_bullet(apply_mode or front)
+    )
     web_bullet = _web_access_operational_bullet() + browser_bullet
     has_workspace = bool((session.workspace_path or '').strip())
     semantic_ok = False
@@ -612,6 +624,8 @@ def _outer_agent_operational_block(session: SessionState, apply_mode: bool) -> s
         + _context_packs_catalog_block(session, apply_mode)
         + web_bullet
     )
+    if front or _is_lead(session):
+        return base + '- Your tools here only read. Agents make the changes and run the commands.\n'
     if not apply_mode:
         return (
             base
@@ -664,6 +678,10 @@ def build_system_prompt(
         sections.append(workspace_system)
     if session.last_stream_speech_enabled and session.last_stream_tts_provider == 'openai-compatible':
         sections.append(speech_tts_mood_block())
-    if session.subagent_parent_session_id:
+    if session.assistant_agent is not None:
+        sections.append(session.assistant_agent.prompt)
+    elif session.front_agent:
+        sections.append(front_prompt(session))
+    elif session.subagent_parent_session_id:
         sections.append(subagent_role_block(session.subagent_name, session.subagent_role))
     return '\n\n'.join(sections)

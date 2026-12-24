@@ -24,7 +24,10 @@ vi.mock('../python/sidecar-status', () => ({
   getSidecarStartupState: () => 'ready',
   onSidecarStartupStateChange: () => () => undefined,
 }));
-vi.mock('../workspace/watcher', () => ({ syncSessionWorkspace: vi.fn(async () => undefined) }));
+vi.mock('../workspace/watcher', () => ({
+  syncSessionWorkspace: vi.fn(async () => undefined),
+  workspaceSyncBody: vi.fn(async () => ({})),
+}));
 vi.mock('../turn-edits', () => ({ getTurnFileDiff: vi.fn() }));
 vi.mock('./approvals', () => ({ answerApproval: vi.fn(), waitingApprovals: () => [] }));
 

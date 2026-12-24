@@ -1034,6 +1034,9 @@ declare global {
       answer: import('@shared/types/assistant').AssistantApprovalAnswer,
     ) => Promise<import('@shared/types/assistant').AssistantResult>;
     assistantEditDiff: (turnId: string, relativePath: string) => Promise<string>;
+    assistantAgent: (agentId: string) => Promise<import('@shared/types/assistant').AssistantAgentDetail | null>;
+    assistantAgentStop: (agentId: string) => Promise<import('@shared/types/assistant').AssistantResult>;
+    assistantAgentDiff: (agentId: string, relativePath: string) => Promise<string>;
     assistantMemories: () => Promise<import('@shared/types/assistant').AssistantMemories>;
     assistantMemoryEdit: (id: string, text: string) => Promise<import('@shared/types/assistant').AssistantResult>;
     assistantMemoryRemove: (id: string) => Promise<import('@shared/types/assistant').AssistantResult>;

@@ -10,7 +10,10 @@
 - With Editor on: background ``run_command`` jobs and MCP tools.
 - Agent-mode chat turns of a main session: ``spawn_subagent``, ``wait_for_subagents``, ``stop_subagent``.
   Sub-agents get none of them, nor ``propose_theme``.
-- The durable assistant's conversation only: ``search_memory``, ``save_memory``, ``forget_memory``.
+- The durable assistant's conversation only: ``search_memory``, ``save_memory``, ``forget_memory``. In front
+  mode it gets the read-only set plus ``start_agent``, ``message_agent``, ``stop_agent`` and ``list_agents``
+  instead of the sub-agent tools and ``propose_theme``; its agents get what their kind needs of those
+  (:mod:`valkade_backend.tools.agent_tools`).
 
 Edits, copies and deletes land on disk immediately and are journaled per turn. The user reviews and resets
 them after the reply. There is no staging, transfer step or diff card.
@@ -108,12 +111,16 @@ def worker_tools_and_map(
     from valkade_backend.memory.service import memory_service
     from valkade_backend.session.state import get_main_connection, sessions
     from valkade_backend.theme.propose_theme import propose_theme_tool
+    from valkade_backend.tools.agent_tools import agent_kind_of, agent_tools
     from valkade_backend.tools.user_terminals import check_user_terminals_tool, has_active_user_pty_terminals
     from valkade_backend.tools.workspace_image import READ_WORKSPACE_IMAGE_NAME, _server_reports_no_vision
     from valkade_backend.tools.semantic import RETRIEVE_WORKSPACE_SEMANTIC_NAME
     from valkade_backend.workspace_index.embeddings_factory import embeddings_available
 
     is_subagent = bool(session is not None and getattr(session, 'subagent_parent_session_id', ''))
+    # The durable assistant's front agent and its agents have their own tools for each other.
+    agent_kind = agent_kind_of(session)
+    front = agent_kind == 'front' and include_subagent_tool
     workspace_path = (getattr(session, 'workspace_path', '') or '').strip() if session is not None else ''
     has_workspace = session is None or bool(workspace_path)
     allow_vision = not _server_reports_no_vision()
@@ -142,9 +149,11 @@ def worker_tools_and_map(
         tools.extend(LSP_READ_TOOLS)
     if allow_user_terminals:
         tools.append(check_user_terminals_tool)
-    if not is_subagent:
+    if front:
+        tools.extend(agent_tools(agent_kind))
+    elif not is_subagent:
         tools.append(propose_theme_tool)
-    if include_subagent_tool and not is_subagent and runtime_config.subagents.enabled:
+    if include_subagent_tool and not front and not is_subagent and runtime_config.subagents.enabled:
         from valkade_backend.tools.spawn_subagent import bound_spawn_subagent_tool
         from valkade_backend.tools.subagent_control import stop_subagent_tool, wait_for_subagents_tool
 
@@ -159,12 +168,13 @@ def worker_tools_and_map(
 
         tools.extend([web_search_tool, fetch_url_tool])
     # One shared, logged-in browser: sub-agents never drive it. Actions need Editor mode (plan discovery
-    # binds read-only tools with approvals bypassed, so an action bound there would run unasked).
+    # binds read-only tools with approvals bypassed, so an action bound there would run unasked). The front
+    # agent keeps them: no agent it could hand the browser to ever gets it.
     if getattr(runtime_config.tools, 'allow_browser_control', False) and not is_subagent:
         from valkade_backend.tools.browser_tools import BROWSER_ACTION_TOOLS, BROWSER_READ_TOOLS
 
         tools.extend(BROWSER_READ_TOOLS)
-        if apply_mode:
+        if apply_mode or front:
             tools.extend(BROWSER_ACTION_TOOLS)
     if apply_mode:
         strict = (
@@ -186,7 +196,9 @@ def worker_tools_and_map(
     role = session.subagent_role if is_subagent and session is not None else None
     if role is not None:
         tools = [t for t in tools if subagent_tool_group(t.name) in role.tool_groups]
-        return tools, {t.name: t for t in tools}
+    if is_subagent:
+        # After the role's limits: how an agent talks to the others is not the role's business.
+        tools = [*tools, *agent_tools(agent_kind)]
     return tools, {t.name: t for t in tools}
 
 
@@ -273,6 +285,7 @@ TOOL_FAMILIES: list[tuple[str, tuple[str, ...]]] = [
     ),
     ('Build plan', ('read_build_plan', 'mark_build_plan_steps_complete')),
     ('Sub-agents', ('spawn_subagent', 'wait_for_subagents', 'stop_subagent')),
+    ('Agents', ('start_agent', 'message_agent', 'stop_agent', 'list_agents', 'wait_for_agents')),
     ('Memory', ('search_memory', 'save_memory', 'forget_memory')),
     ('App theme', ('propose_theme',)),
     ('Other', ()),

@@ -2,6 +2,7 @@ import { ipcMain } from 'electron';
 import {
   ASSISTANT_CONVERSATION_ID,
   findLlmModelLocation,
+  normalizeClaudeCliSettings,
   normalizeConversationComposer,
   type LlmStatusPayload,
   type TurnEditedFile,
@@ -180,6 +181,8 @@ export interface ChatTurnRequest {
   turnSettings: unknown;
   /** Shortens a past that Python can only be given as text (its checkpoint is gone). */
   cutBackHistory?: (messages: readonly ConversationFileMessage[]) => readonly ConversationFileMessage[];
+  /** The assistant as a front agent that hands its work to agents, which may run in any of these projects. */
+  frontAgent?: { projects: { id: string; name: string; context: Record<string, unknown> }[] };
 }
 
 /**
@@ -203,6 +206,7 @@ export async function runChatTurn(request: ChatTurnRequest, send: RendererSend):
     continueWithSubagentResults,
     turnSettings,
     cutBackHistory,
+    frontAgent,
   } = request;
   const turn: ChatTurnRef = {
     userMessageId: userMessageId.trim(),
@@ -233,6 +237,10 @@ export async function runChatTurn(request: ChatTurnRequest, send: RendererSend):
   if (continueWithSubagentResults) {
     // The turn hands the main agent the reports of sub-agents that finished with no turn running.
     body.continue_with_subagent_results = true;
+  }
+  if (frontAgent) {
+    body.front_agent = true;
+    body.projects = frontAgent.projects;
   }
   if (Array.isArray(structuredContent) && structuredContent.length > 0) {
     const ok = structuredContent.every((p) => p !== null && typeof p === 'object' && !Array.isArray(p));
@@ -291,6 +299,9 @@ export async function runChatTurn(request: ChatTurnRequest, send: RendererSend):
     const subagentsEnabled = appConfig.subagents?.enabled !== false;
     let turnBeganInPython = false;
     let drainedNormalReports = false;
+    // The agent tools come through the bridge.
+    const asksForFront = !!frontAgent && normalizeClaudeCliSettings(targetLoc.provider.claudeCli).bridgeWorkspaceTools;
+    let front: { prompt: string } | undefined;
     let outcome: ChatStreamOutcome = 'error';
     try {
       const handoff = await claudeCliHandoff(conversationId, turn.userMessageId, previousTurn, abortController.signal);
@@ -307,9 +318,23 @@ export async function runChatTurn(request: ChatTurnRequest, send: RendererSend):
             workspace_id: turn.workspaceId ?? '',
             apply_mode: applyMode && composerMode !== 'ask' && composerMode !== 'plan',
             auto_apply_mode: autoApplyMode,
+            ...(asksForFront
+              ? {
+                  front_agent: true,
+                  projects: frontAgent.projects,
+                  // What the user said goes with every task that is handed on.
+                  user_text: continueWithSubagentResults ? '' : message,
+                }
+              : {}),
           }),
         });
         turnBeganInPython = beginRes.ok;
+        if (asksForFront && beginRes.ok) {
+          const began = (await beginRes.json()) as { front_agent?: unknown; agent_prompt?: unknown };
+          if (began?.front_agent === true) {
+            front = { prompt: typeof began.agent_prompt === 'string' ? began.agent_prompt : '' };
+          }
+        }
       } catch {
         // Sidecar may not be running; turn can still proceed without bridge sub-agent tracking.
       }
@@ -388,6 +413,7 @@ export async function runChatTurn(request: ChatTurnRequest, send: RendererSend):
         allowWebAccess: appConfig.workspaceTools?.allowWebAccess === true,
         allowBrowserControl: appConfig.workspaceTools?.allowBrowserControl === true,
         subagentsEnabled,
+        frontAgent: front,
         relaySubagent: (payload) => {
           relaySubagentPayload(payload);
         },

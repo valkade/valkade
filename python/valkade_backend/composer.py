@@ -51,6 +51,7 @@ from valkade_backend.domain import RuntimeConnection, SessionState
 from valkade_backend.llm.factory import build_llm
 from valkade_backend.logging.llm_interaction_logging import log_llm_user_request
 from valkade_backend.llm.messages import stringify_content
+from valkade_backend.llm.model_tuning import lowest_thinking
 from valkade_backend.session import state as session_state
 from valkade_backend.session.state import (
     current_connection_override,
@@ -60,6 +61,7 @@ from valkade_backend.session.state import (
     touch_session,
 )
 from valkade_backend.session.user_events import INTERRUPTED_TURN_MARKER, queue_interrupted_turn_note
+from valkade_backend.lang_agent.assistant_agents import begin_front_turn, put_back_unsaved_mail
 from valkade_backend.lang_agent.subagents import (
     CONTINUE_WITH_REPORTS_TEXT,
     NO_NEW_REPORTS_TEXT,
@@ -112,6 +114,14 @@ def conversation_connection(
     return dataclasses.replace(connection, **changes) if changes else connection
 
 
+def _front_connection(pinned: RuntimeConnection | None) -> RuntimeConnection | None:
+    """The front agent's connection: the conversation's own on its lowest thinking (None: no source is set up)."""
+    try:
+        return lowest_thinking(pinned if pinned is not None else get_main_connection())
+    except HTTPException:
+        return None
+
+
 async def stream_agent_reply(
     session_id: str,
     user_message: str | list[dict[str, Any]],
@@ -130,6 +140,8 @@ async def stream_agent_reply(
     reasoning_effort: str | None = None,
     connection_id: str | None = None,
     model: str | None = None,
+    front_agent: bool = False,
+    projects: list[dict[str, Any]] | None = None,
 ) -> AsyncIterator[str]:
     """Run one user turn and yield SSE lines until ``data: [DONE]``.
 
@@ -166,6 +178,11 @@ async def stream_agent_reply(
         thinking from Settings). They apply to this turn only, through
         :data:`current_connection_override`, so a turn running at the same time in another
         conversation keeps its own. Ignored for sub-agents, which follow their role.
+    front_agent, projects:
+        The durable assistant's turn as its front agent: read-only, on the lowest thinking its model has,
+        with the tools to start agents in ``projects``
+        (:mod:`~valkade_backend.lang_agent.assistant_agents`). An ordinary turn when Settings have
+        sub-agents off.
     """
     session = get_session(session_id)
     touch_session(session)
@@ -177,6 +194,26 @@ async def stream_agent_reply(
     session.pending_plan_confirm_request = None
     session.plan_execute_aborted = False
     session.auto_apply_mode = auto_apply_mode
+    is_subagent = bool(session.subagent_parent_session_id)
+    thinking_pin = (
+        None if is_subagent else conversation_connection(thinking_mode, reasoning_effort, connection_id, model)
+    )
+    front = False
+    if not is_subagent:
+        front = (
+            front_agent
+            and (composer_mode or 'agent').strip().lower() == 'agent'
+            and begin_front_turn(
+                session,
+                projects=projects,
+                connection=thinking_pin,
+                user_text=None if continue_with_subagent_results else stringify_content(user_message),
+            )
+        )
+        session.front_agent = front
+    if front:
+        apply_mode = False
+        thinking_pin = _front_connection(thinking_pin)
     if session.admin_elevation_granted and not admin_elevation_granted:
         # The UI says Admin is off: do not leave a live elevated helper behind.
         from valkade_backend.runtime.admin_exec import shutdown_session_broker
@@ -192,7 +229,6 @@ async def stream_agent_reply(
     )
     session.current_user_message_id = (user_message_id or '').strip()
     session.pending_user_event_notes.extend(n.strip() for n in workspace_notes or [] if n and n.strip())
-    is_subagent = bool(session.subagent_parent_session_id)
     # Reports this turn took as its input (the turn also tracks the ones it takes later).
     continue_reports: list[SubagentReport] = []
     if continue_with_subagent_results and not is_subagent:
@@ -209,9 +245,6 @@ async def stream_agent_reply(
 
     # ContextVar so tools/middleware can resolve the active session without threading ids.
     token = current_session_id.set(session_id)
-    thinking_pin = (
-        None if is_subagent else conversation_connection(thinking_mode, reasoning_effort, connection_id, model)
-    )
     thinking_token = current_connection_override.set(thinking_pin) if thinking_pin is not None else None
 
     _preview = stringify_content(user_message).strip()
@@ -285,8 +318,19 @@ async def stream_agent_reply(
 
         # --- Post-stream: drop checkpoints based on outcome ---
         # A stopped agent turn keeps its thread: the next turn repairs its open tool calls instead.
+        # An agent of the assistant keeps its thread however its run ended: it can be continued.
         kept_interrupted = graph_outcome.state == AgentLoopOutcome.ABORTED and mode != 'plan'
-        if graph_outcome.state != AgentLoopOutcome.COMPLETED and not kept_interrupted:
+        if kept_interrupted and front:
+            # The user talks over a front turn all the time: news it had not saved yet must come again.
+            await put_back_unsaved_mail(session_id, session, apply_mode=apply_mode)
+            if continue_reports and continue_reports[0] not in session.subagent_turn_reports:
+                # This turn's whole input: a history rebuild must not bring it a second time.
+                user_row['content'] = NO_NEW_REPORTS_TEXT
+        if (
+            graph_outcome.state != AgentLoopOutcome.COMPLETED
+            and not kept_interrupted
+            and session.assistant_agent is None
+        ):
             # Failed turns (and stopped plan turns) leave a partial thread; delete so the next turn starts clean.
             thread_kind = 'plan' if mode == 'plan' else 'single'
             ck_apply = PLAN_EXECUTE_APPLY_MODE if mode == 'plan' else apply_mode
@@ -334,7 +378,8 @@ async def stream_agent_reply(
         try:
             thread_kind = 'plan' if (composer_mode or 'agent').strip().lower() == 'plan' else 'single'
             ck_apply = PLAN_EXECUTE_APPLY_MODE if thread_kind == 'plan' else apply_mode
-            await delete_outer_thread(session_id, thread_kind, apply_mode=ck_apply)
+            if session.assistant_agent is None:
+                await delete_outer_thread(session_id, thread_kind, apply_mode=ck_apply)
             if thread_kind == 'single' and not is_subagent:
                 await delete_outer_thread(session_id, 'single', apply_mode=not apply_mode)
         except Exception:
@@ -408,7 +453,9 @@ def _commit_interrupted_turn(
     session.history.append(
         {'role': 'assistant', 'content': f'{partial}\n\n{INTERRUPTED_TURN_MARKER}' if partial else INTERRUPTED_TURN_MARKER}
     )
-    queue_interrupted_turn_note(session, user_row['content'], outcome.uncommitted_text)
+    # News from its agents that the assistant was passing on is no request of the user's.
+    request = '' if session.front_agent and user_row.get(SUBAGENT_RESULTS_KEY) else user_row['content']
+    queue_interrupted_turn_note(session, request, outcome.uncommitted_text)
     session.pending_accept_command_request = None
     session.pending_delete_request = None
 

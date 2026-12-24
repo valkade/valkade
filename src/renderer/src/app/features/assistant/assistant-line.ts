@@ -1,5 +1,6 @@
 import type { AssistantLogEntry, AssistantSnapshot } from '@shared/types/assistant';
 import { ASSISTANT_CONVERSATION_ID } from '@shared/types/assistant';
+import { activeAgents, workingWords } from './assistant-agents';
 import type { AssistantVoiceState } from './assistant-voice.service';
 import { currentSentence, greeting, quoted, restingLine } from './assistant-text';
 
@@ -79,6 +80,9 @@ export function lineFor(input: LineInput): AssistantLine {
   const resting = restingLine(snapshot.reply);
   if (resting) return line(resting, 'quiet', { fromReply: true });
   if (input.voice !== 'off') return line('I’m listening.', 'quiet');
+  // The points under the wave and the button say it all the time; words only where nothing else is said.
+  const working = activeAgents(snapshot.agents).length;
+  if (working > 0) return line(workingWords(working), 'quiet');
   // It can talk without a project, so this never covers a reply.
   if (snapshot.projects.length === 0) {
     return line('Open ValkAde and add a project, then we can start.', 'quiet', { action: 'open-main' });

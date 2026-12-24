@@ -1,0 +1,191 @@
+:host {
+  display: block;
+  position: relative;
+}
+
+canvas {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+section + section {
+  margin-top: 1.1rem;
+}
+
+h2 {
+  margin: 0 0 0.2rem;
+  padding: 0 0.9rem;
+  color: var(--t-text-muted);
+  font-size: 0.92rem;
+  font-weight: 500;
+}
+
+ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+button:focus-visible {
+  outline: 2px solid var(--t-primary);
+  outline-offset: -2px;
+}
+
+.agent {
+  display: flex;
+  align-items: center;
+  border-radius: 14px !important;
+}
+
+.agent:hover {
+  background: color-mix(in srgb, var(--t-fg) 7%, transparent);
+}
+
+.agent__open {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 0.75rem;
+  min-width: 0;
+  min-height: 3.1rem;
+  padding: 0.3rem 0.4rem 0.3rem 0.9rem;
+  border-radius: 14px !important;
+  text-align: left;
+}
+
+.agent--member .agent__open {
+  min-height: 2.8rem;
+  padding-left: calc(0.9rem + 34px);
+}
+
+/* The canvas draws the point of an agent at work here. */
+.agent__mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  color: var(--t-text-muted);
+}
+
+.agent__words {
+  flex: 1;
+  min-width: 0;
+}
+
+.agent__name,
+.agent__doing {
+  display: block;
+  overflow: hidden;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent__name {
+  font-weight: 500;
+}
+
+.agent__team {
+  color: var(--t-text-muted);
+  font-size: 0.88rem;
+  font-weight: 400;
+}
+
+.agent__doing {
+  color: var(--t-text-muted);
+  font-size: 0.9rem;
+}
+
+.agent--ended .agent__name {
+  color: var(--t-text-muted);
+}
+
+.agent__stop {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  margin-right: 0.35rem;
+  border-radius: 50% !important;
+  color: var(--t-text-muted);
+}
+
+.agent__stop:hover {
+  background: color-mix(in srgb, var(--t-fg) 9%, transparent);
+  color: var(--t-fg);
+}
+
+.agent__stop:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.agent__stop ::ng-deep svg {
+  fill: currentColor;
+}
+
+/* Those that ended are one quiet line each. */
+.past .agent__open {
+  min-height: 2.3rem;
+}
+
+.past .agent__words {
+  display: flex;
+  gap: 0.7rem;
+  align-items: baseline;
+}
+
+.past .agent__name {
+  flex: 0 1 auto;
+}
+
+.past .agent__doing {
+  flex: 0 0 auto;
+}
+
+.agent__where {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-left: auto;
+  padding-right: 0.7rem;
+  overflow: hidden;
+  color: var(--t-text-muted);
+  font-size: 0.9rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quiet {
+  margin: 0;
+  padding: 0.2rem 0.9rem 0.4rem;
+  color: var(--t-text-muted);
+  font-size: 0.95rem;
+  line-height: 1.5;
+}
+
+.quiet + section {
+  margin-top: 0.8rem;
+}
+
+.unseen {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}

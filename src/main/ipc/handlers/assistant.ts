@@ -1,5 +1,6 @@
 import { app, ipcMain, type IpcMainInvokeEvent } from 'electron';
 import type {
+  AssistantAgentDetail,
   AssistantApprovalAnswer,
   AssistantLogEntry,
   AssistantMemories,
@@ -177,6 +178,25 @@ export function registerAssistantIpc(): void {
       return UNTRUSTED;
     }
     return typeof on === 'boolean' ? host.memory.setOn(on) : INVALID;
+  });
+
+  ipcMain.handle('assistant-agent', async (event, agentId: unknown): Promise<AssistantAgentDetail | null> => {
+    const id = boundedString(agentId, MAX_ID_CHARS);
+    return trusted(event) && id ? host.agent(id) : null;
+  });
+
+  ipcMain.handle('assistant-agent-stop', async (event, agentId: unknown): Promise<AssistantResult> => {
+    if (!trusted(event)) {
+      return UNTRUSTED;
+    }
+    const id = boundedString(agentId, MAX_ID_CHARS);
+    return id ? host.stopAgent(id) : INVALID;
+  });
+
+  ipcMain.handle('assistant-agent-diff', async (event, agentId: unknown, relativePath: unknown): Promise<string> => {
+    const id = boundedString(agentId, MAX_ID_CHARS);
+    const file = boundedString(relativePath, MAX_PATH_CHARS);
+    return trusted(event) && id && file ? host.agentDiff(id, file) : '';
   });
 
   ipcMain.handle('assistant-edit-diff', (event, turnId: unknown, relativePath: unknown): string => {

@@ -31,7 +31,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMe
 from langchain_core.runnables.config import var_child_runnable_config
 from langchain_core.utils.function_calling import convert_to_openai_tool
 
-from valkade_backend.lang_agent.subagents import REPORTS_ARRIVED_HEADER
+from valkade_backend.lang_agent.subagents import AGENT_MAIL_KEY, REPORTS_ARRIVED_HEADER
 from valkade_backend.llm.langchain_compat import output_was_truncated
 from valkade_backend.llm.messages import (
     _SESSION_TRUTH_PREFIX,
@@ -104,7 +104,7 @@ _REPLACE_SNIPPET_TOOL = 'replace_workspace_snippet'
 GUARDED_EDIT_TOOLS = frozenset({_WRITE_FILE_TOOL, _REPLACE_LINES_TOOL, _REPLACE_SNIPPET_TOOL})
 _RENAME_SYMBOL_TOOL = 'lsp_rename_symbol'
 _COMMAND_TOOLS = frozenset({'run_command', 'background_command', 'wait_for_command'})
-_REPORT_TOOLS = frozenset({'spawn_subagent', 'wait_for_subagents'})
+_REPORT_TOOLS = frozenset({'spawn_subagent', 'wait_for_subagents', 'wait_for_agents'})
 _MARK_STEPS_TOOL = 'mark_build_plan_steps_complete'
 #: Cut at the head (a later part can be asked for); other results keep head and tail.
 _HEAD_ONLY_TOOLS = frozenset({_READ_FILE_TOOL, 'search_workspace', 'list_workspace_directory'})
@@ -891,6 +891,8 @@ def build_digest(
                 refusals.append(refusal.group(0))
             if text.startswith(REPORTS_ARRIVED_HEADER):
                 reports.append(_one_line(text[len(REPORTS_ARRIVED_HEADER) :], _REPORT_EXCERPT_CHARS))
+            elif message.additional_kwargs.get(AGENT_MAIL_KEY):
+                reports.append(_one_line(text, _REPORT_EXCERPT_CHARS))
     lines_read = sum(last - first + 1 for ranges in read_ranges.values() for first, last in _merged_ranges(ranges))
     new_reads = lines_read + len(reads_without_lines) + len(other_calls)
     digest = _fit_sections(

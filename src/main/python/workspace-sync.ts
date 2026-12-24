@@ -532,8 +532,32 @@ export async function syncWorkspaceContextToPython(
   workspaceContext: string,
   extras?: WorkspaceContextSyncExtras,
 ): Promise<void> {
-  const body: Record<string, unknown> = {
+  const body = {
     session_id: sessionId,
+    ...(await workspaceContextBody(workspacePath, workspaceContext, extras)),
+  };
+  // Window opens before the sidecar finishes booting; wait instead of failing the IPC.
+  await ensurePythonReady();
+  const res = await pythonControlFetch('/workspace-context', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    const detail = await res.text().catch(() => '');
+    throw new Error(
+      `workspace-context failed (${res.status})${detail ? `: ${detail.slice(0, 200)}` : ''}`,
+    );
+  }
+}
+
+/** What `POST /workspace-context` takes, without the session it is for. */
+export async function workspaceContextBody(
+  workspacePath: string,
+  workspaceContext: string,
+  extras?: WorkspaceContextSyncExtras,
+): Promise<Record<string, unknown>> {
+  const body: Record<string, unknown> = {
     workspace_path: workspacePath,
     workspace_context: workspaceContext,
   };
@@ -560,19 +584,7 @@ export async function syncWorkspaceContextToPython(
   body.workspace_system_prompt = workspaceRoot
     ? await readWorkspaceSystemPromptText(workspaceRoot)
     : '';
-  // Window opens before the sidecar finishes booting; wait instead of failing the IPC.
-  await ensurePythonReady();
-  const res = await pythonControlFetch('/workspace-context', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  if (!res.ok) {
-    const detail = await res.text().catch(() => '');
-    throw new Error(
-      `workspace-context failed (${res.status})${detail ? `: ${detail.slice(0, 200)}` : ''}`,
-    );
-  }
+  return body;
 }
 
 /**

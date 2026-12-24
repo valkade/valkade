@@ -11,7 +11,8 @@ session (:mod:`~valkade_backend.lang_agent.subagents`) reach the model two ways:
   reports wait, the turn does not end: a ``wait_for_subagents`` pill shows on the parent stream, the hook
   waits until every running sub-agent ended, then adds their reports and jumps back to the model.
   Stopping the turn during the wait ends it normally; the sub-agents keep running and their reports
-  are delivered later (``subagent_results_ready`` once no turn is live).
+  are delivered later (``subagent_results_ready`` once no turn is live). The durable assistant's front
+  agent is the exception: its turn ends at once.
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ from valkade_backend.lang_agent.subagents import (
     drain_subagent_reports,
     format_subagent_reports,
     live_subagent_runs,
+    mail_tags,
     wait_until_subagents_end,
 )
 from valkade_backend.session import state as session_state
@@ -54,12 +56,14 @@ def _main_session() -> SessionState | None:
     return sess
 
 
-def _emit_pill(session: SessionState, status_id: str, detail: str, pill_state: str) -> None:
+def emit_wait_pill(
+    session: SessionState, status_id: str, detail: str, pill_state: str, *, label: str = WAIT_PILL_LABEL
+) -> None:
     """Queue the waiting pill's status on the parent stream (relayed by the nested-queue passthrough)."""
     queue = session.planning_nested_events_q
     if queue is None:
         return
-    payload = status_event(status_id, WAIT_PILL_LABEL, detail=detail, state=pill_state, source='tool')
+    payload = status_event(status_id, label, detail=detail, state=pill_state, source='tool')
     try:
         queue.put_nowait((f'subagent-wait:{status_id}', {'event': 'subagent_sse', 'data': payload}))
     except Exception:
@@ -71,7 +75,9 @@ def _reports_message(session: SessionState, *, closing: str = '') -> HumanMessag
     if not reports:
         return None
     logger.info('Delivering %d sub-agent report(s) to the main agent', len(reports))
-    return HumanMessage(content=format_subagent_reports(reports, closing=closing))
+    return HumanMessage(
+        content=format_subagent_reports(reports, closing=closing), additional_kwargs=mail_tags(reports)
+    )
 
 
 class SubagentResultsMiddleware(AgentMiddleware):
@@ -102,19 +108,22 @@ class SubagentResultsMiddleware(AgentMiddleware):
         session = _main_session()
         if session is None or session.abort_event.is_set():
             return None
-        running = live_subagent_runs(session)
+        if session.front_agent:
+            # The assistant's front agent never waits: what its agents send starts a turn of its own.
+            return None
+        running = [run for run in live_subagent_runs(session) if run.agent is None]
         if not running and not session.subagent_pending_reports:
             return None
         if running:
             status_id = f'subagent-wait-{next(_wait_ids)}'
             noun = 'sub-agent' if len(running) == 1 else 'sub-agents'
             detail = f'{len(running)} {noun}: ' + ', '.join(run.name for run in running)
-            _emit_pill(session, status_id, detail, 'running')
+            emit_wait_pill(session, status_id, detail, 'running')
             try:
                 finished = await wait_until_subagents_end(session, session.abort_event)
             finally:
                 # Also when the turn is stopped (cancelled) mid-wait: the pill must not spin forever.
-                _emit_pill(session, status_id, detail, 'complete')
+                emit_wait_pill(session, status_id, detail, 'complete')
             if not finished:
                 logger.info('Turn stopped while waiting for sub-agents; they keep running')
                 return None
@@ -124,4 +133,4 @@ class SubagentResultsMiddleware(AgentMiddleware):
         return {'messages': [message], 'jump_to': 'model'}
 
 
-__all__ = ['SubagentResultsMiddleware', 'WAIT_PILL_LABEL']
+__all__ = ['SubagentResultsMiddleware', 'WAIT_PILL_LABEL', 'emit_wait_pill']

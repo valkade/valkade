@@ -243,6 +243,53 @@ describe('createSubagentRelay', () => {
     expect(second).toHaveBeenCalledWith('message-chunk', 'child-two-0001', 'two', undefined);
   });
 
+  it('takes an agent up again after it ended, under the message that continued it', () => {
+    const relay = createSubagentRelay(() => send);
+    relay.handle(started(CHILD, PARENT, { agent_kind: 'solo', workspace_id: 'ws-2' }));
+    expect(send).toHaveBeenLastCalledWith('subagent-started', expect.objectContaining({ agentKind: 'solo', workspaceId: 'ws-2' }));
+    const firstRun = (mocks.conversations.get(CHILD)?.messages[0] as { id: string }).id;
+    const edit = wrapped({ type: 'file_journal', userMessageId: 'other', relativePath: 'a.txt', op: 'modify', beforeContent: 'old' });
+    relay.handle(edit);
+    relay.handle(parsed({ type: 'subagent_finished', conversation_id: CHILD, outcome: 'completed' }));
+    expect(relay.runningIds()).toEqual([]);
+    send.mockClear();
+
+    const said = { from: 'assistant', to: CHILD, kind: 'message', text: '  go on\n' };
+    relay.handle(parsed({ type: 'agent_message', parent_conversation_id: PARENT, message_id: 'msg-1', ...said }));
+    relay.handle(wrapped({ type: 'chunk', delta: 'too early' }));
+    relay.handle(parsed({ type: 'subagent_continued', conversation_id: CHILD }));
+    expect(relay.runningIds()).toEqual([CHILD]);
+    relay.handle(edit);
+    relay.handle(wrapped({ type: 'chunk', delta: 'more' }));
+    relay.handle(parsed({ type: 'subagent_finished', conversation_id: CHILD, outcome: 'aborted' }));
+    expect(send.mock.calls).toEqual([
+      ['agent-message', { parentConversationId: PARENT, messageId: 'msg-1', ...said }],
+      ['subagent-continued', { conversationId: CHILD, userMessageId: 'msg-1' }],
+      ['message-chunk', CHILD, 'more', undefined],
+      ['message-done', CHILD, 'aborted', [], 'msg-1'],
+    ]);
+    // Its edits are its own, per run, not those of the turn that started it.
+    expect(mocks.journal).toEqual([
+      expect.objectContaining({ conversationId: CHILD, userMessageId: firstRun }),
+      expect.objectContaining({ conversationId: CHILD, userMessageId: 'msg-1' }),
+    ]);
+  });
+
+  it('continues no ordinary sub-agent, and nothing from before the sidecar restarted', () => {
+    const relay = createSubagentRelay(() => send);
+    const agent = 'child-agent-01';
+    relay.handle(started());
+    relay.handle(started(agent, PARENT, { agent_kind: 'member', lead_id: 'lead' }));
+    for (const id of [CHILD, agent]) {
+      relay.handle(parsed({ type: 'subagent_finished', conversation_id: id, outcome: 'completed' }));
+    }
+    relay.handle(parsed({ type: 'subagent_continued', conversation_id: CHILD }));
+    expect(relay.runningIds()).toEqual([]);
+    relay.finishAll('error');
+    relay.handle(parsed({ type: 'subagent_continued', conversation_id: agent }));
+    expect(relay.runningIds()).toEqual([]);
+  });
+
   it('leaves ordinary payloads to the caller', () => {
     expect(createSubagentRelay(() => send).handle(parsed({ type: 'chunk', delta: 'text' }))).toBe(false);
   });

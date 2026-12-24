@@ -1,5 +1,6 @@
 import { randomUUID } from 'crypto';
 import type {
+  AssistantAgentKind,
   ConversationFile,
   ConversationMeta,
   ParsedAgentStreamPayload,
@@ -15,6 +16,23 @@ import { dispatchParsedPayload, persistFileJournal, type RendererSend } from './
 /** Sub-agent ids are Python uuids; anything else is not a conversation id main will create. */
 const SUBAGENT_ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
 
+/** `subagent-started` of one of the assistant's agents: also what kind it is and where it works. */
+export interface AgentStartedEvent extends SubagentStartedEvent {
+  agentKind?: AssistantAgentKind;
+  leadId?: string;
+  /** '' for none. */
+  workspaceId?: string;
+}
+
+/** `subagent-continued`: an agent that had ended runs again, in a new turn of its conversation. */
+export interface AgentContinuedEvent {
+  conversationId: string;
+  userMessageId: string;
+}
+
+/** `agent-message`: words between the assistant and its agents, as they were sent. */
+export type AgentMessageEvent = Omit<Extract<ParsedAgentStreamPayload, { type: 'agent_message' }>, 'type'>;
+
 interface RelayedSubagent {
   name: string;
   parentConversationId: string;
@@ -23,6 +41,8 @@ interface RelayedSubagent {
   /** Id of the task message main wrote into the sub-agent conversation (its turn's id). */
   userMessageId: string;
   finished: boolean;
+  /** Set on the assistant's agents: they can be continued, and their edits are kept as their own. */
+  agentKind?: AssistantAgentKind;
 }
 
 /**
@@ -31,6 +51,7 @@ interface RelayedSubagent {
  * creates each sub-agent's conversation row, forwards its stream under its own id, re-targets its
  * approval cards to the parent's dock, journals its edits on the parent turn, and passes on
  * "results ready" so the renderer can hand the reports to a parent that has no turn running.
+ * The assistant's agents can run again after they ended, and send each other messages.
  */
 export interface SubagentRelay {
   /** Handle one parsed channel payload. Returns false when it is not a sub-agent event. */
@@ -59,6 +80,10 @@ async function postBestEffort(route: string, body: Record<string, unknown>): Pro
  */
 export function createSubagentRelay(rendererFor: (parentConversationId: string) => RendererSend): SubagentRelay {
   const children = new Map<string, RelayedSubagent>();
+  /** The assistant's agents that ended. */
+  const ended = new Map<string, RelayedSubagent>();
+  /** The last message each agent was sent, which is what continues one that ended. */
+  const lastMessageTo = new Map<string, string>();
 
   const start = (parsed: Extract<ParsedAgentStreamPayload, { type: 'subagent_started' }>): void => {
     const id = parsed.conversationId;
@@ -94,7 +119,14 @@ export function createSubagentRelay(rendererFor: (parentConversationId: string) 
     if (!createSubagentConversation(conv)) {
       return;
     }
-    children.set(id, { name: parsed.name, parentConversationId: parentId, parentTurnId, userMessageId, finished: false });
+    children.set(id, {
+      name: parsed.name,
+      parentConversationId: parentId,
+      parentTurnId,
+      userMessageId,
+      finished: false,
+      ...(parsed.agentKind ? { agentKind: parsed.agentKind } : {}),
+    });
     const meta: ConversationMeta = {
       id,
       title: conv.title,
@@ -112,7 +144,26 @@ export function createSubagentRelay(rendererFor: (parentConversationId: string) 
       userMessageId,
       ...(parsed.statusId ? { statusId: parsed.statusId } : {}),
       ...(parsed.background ? { background: true } : {}),
-    } satisfies SubagentStartedEvent);
+      ...(parsed.agentKind
+        ? { agentKind: parsed.agentKind, leadId: parsed.leadId, workspaceId: parsed.workspaceId ?? '' }
+        : {}),
+    } satisfies AgentStartedEvent);
+  };
+
+  const resume = (childId: string): void => {
+    const child = ended.get(childId);
+    if (!child || isConversationDeleted(childId)) {
+      return;
+    }
+    ended.delete(childId);
+    child.finished = false;
+    child.userMessageId = lastMessageTo.get(childId) ?? randomUUID();
+    lastMessageTo.delete(childId);
+    children.set(childId, child);
+    rendererFor(child.parentConversationId)('subagent-continued', {
+      conversationId: childId,
+      userMessageId: child.userMessageId,
+    } satisfies AgentContinuedEvent);
   };
 
   const relayEvent = (childId: string, child: RelayedSubagent, inner: ParsedAgentStreamPayload): void => {
@@ -128,6 +179,11 @@ export function createSubagentRelay(rendererFor: (parentConversationId: string) 
         send('message-delete-confirm', parentId, { ...inner.deleteConfirm, subagent });
         return;
       case 'file_journal':
+        if (child.agentKind) {
+          // It may work in another project than the assistant's turn, and be continued in a later one.
+          persistFileJournal(childId, { ...inner.fileJournal, userMessageId: child.userMessageId });
+          return;
+        }
         // A sub-agent's edits belong to the parent turn that spawned it (restore reverts them).
         persistFileJournal(parentId, {
           ...inner.fileJournal,
@@ -194,6 +250,20 @@ export function createSubagentRelay(rendererFor: (parentConversationId: string) 
           if (child && !child.finished) {
             finish(parsed.conversationId, child, parsed.outcome);
             children.delete(parsed.conversationId);
+            if (child.agentKind) {
+              ended.set(parsed.conversationId, child);
+            }
+          }
+          return true;
+        }
+        case 'subagent_continued':
+          resume(parsed.conversationId);
+          return true;
+        case 'agent_message': {
+          const { type: _type, ...message } = parsed;
+          if (!isConversationDeleted(message.parentConversationId)) {
+            lastMessageTo.set(message.to, message.messageId);
+            rendererFor(message.parentConversationId)('agent-message', message satisfies AgentMessageEvent);
           }
           return true;
         }
@@ -217,6 +287,9 @@ export function createSubagentRelay(rendererFor: (parentConversationId: string) 
         }
       }
       children.clear();
+      // Whoever could continue them is gone too.
+      ended.clear();
+      lastMessageTo.clear();
     },
 
     runningIds(exceptParentId) {

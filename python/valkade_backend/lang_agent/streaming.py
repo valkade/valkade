@@ -300,16 +300,16 @@ def tool_running_detail(tool_name: str, tool_args: Any) -> str:
         cmd = tool_args.get('command')
         if isinstance(cmd, str) and cmd.strip():
             return truncate_text(' '.join(cmd.split()), MAX_TOOL_STATUS_LINE)
-    if tool_name in ('spawn_subagent', 'stop_subagent'):
+    if tool_name in ('spawn_subagent', 'stop_subagent', 'start_agent', 'message_agent', 'stop_agent'):
         # The sub-agent's label (``name``); its task is shown in the child conversation.
         label = tool_args.get('name')
         if isinstance(label, str) and label.strip():
             return truncate_text(' '.join(label.split()), MAX_TOOL_STATUS_LINE)
-    if tool_name == 'wait_for_subagents':
+    if tool_name in ('wait_for_subagents', 'wait_for_agents'):
         names = tool_args.get('names')
         if isinstance(names, list) and names:
             return truncate_text(', '.join(str(n).strip() for n in names if str(n).strip()), MAX_TOOL_STATUS_LINE)
-        return 'all sub-agents'
+        return 'all sub-agents' if tool_name == 'wait_for_subagents' else 'its team'
     return ''
 
 

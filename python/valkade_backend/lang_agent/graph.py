@@ -35,6 +35,7 @@ from valkade_backend.lang_agent.interrupt_repair import repair_interrupted_tool_
 from valkade_backend.lang_agent.loop import AgentLoopOutcome, LangGraphWorkerOutcome
 from valkade_backend.hitl.accept_command import accept_command_sse_payload
 from valkade_backend.middleware.accept_command_review_middleware import AcceptCommandReviewAfterToolMiddleware
+from valkade_backend.middleware.agent_mail_middleware import AgentMailMiddleware
 from valkade_backend.middleware.context_compaction_middleware import ContextCompactionMiddleware
 from valkade_backend.middleware.context_pack_activation_middleware import ContextPackActivationMiddleware
 from valkade_backend.hitl.command_risk_assess import maybe_enrich_pending_command_risk
@@ -57,6 +58,7 @@ from valkade_backend.lang_agent.subagents import (
     drain_subagent_reports,
     format_subagent_reports,
     has_running_subagents,
+    mail_tags,
 )
 from valkade_backend.chat.chat_attachment_vision import prepare_chat_attachment_vision_turn
 from valkade_backend.middleware.vision_tool_middleware import VisionImageInjectionMiddleware
@@ -114,7 +116,10 @@ def _stream_is_genuinely_stalled(session: SessionState, main_state: GraphStreamS
         return False
     if session.compaction_notes_call_open or session.verify_running:
         return False
-    if has_running_subagents(session):
+    # The front agent never waits for its agents; a lead does, with no graph events meanwhile.
+    if has_running_subagents(session) and not session.front_agent:
+        return False
+    if session.assistant_agent is not None and session.assistant_agent.waiting:
         return False
     if session.agent_pause_event is not None:
         return False
@@ -155,6 +160,8 @@ def build_valkade_single_outer_graph(
     gates: list[Any] = []
     if allow_subagents and main_session:
         gates.append(SubagentResultsMiddleware())
+    if session.assistant_agent is not None:
+        gates.append(AgentMailMiddleware())
     gates.extend(finish_middleware or [])
     if apply_mode and main_session:
         gates.append(TurnVerificationMiddleware())
@@ -626,7 +633,11 @@ async def _stream_langgraph_tool_agent(
         reports = drain_subagent_reports(session)
         if reports:
             pending_event_messages.append(HumanMessage(content=format_subagent_reports(reports)))
-    user_turn = HumanMessage(content=human_content, additional_kwargs={USER_TURN_KEY: True})
+    # The mail in this input (in the turn's own text, or the reports just above) is saved with it or not at all.
+    user_turn = HumanMessage(
+        content=human_content,
+        additional_kwargs={USER_TURN_KEY: True, **mail_tags(session.subagent_turn_reports)},
+    )
     # Only the thread ``/load`` kept lacks these; a turn on any other one has them from history.
     missed, session.missed_history = session.missed_history, []
     if has_checkpoint_messages:

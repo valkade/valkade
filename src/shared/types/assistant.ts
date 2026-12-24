@@ -66,6 +66,8 @@ export type AssistantApproval = {
   requestId: string;
   /** Title of the conversation that asks, when it is not the assistant. */
   fromTitle?: string;
+  /** Where one of the assistant's agents that asks works. */
+  fromProject?: string;
 } & (
   | { kind: 'command'; payload: AcceptCommandPayload }
   | { kind: 'delete'; payload: DeleteConfirmPayload }
@@ -89,6 +91,63 @@ export type AssistantApprovalAnswer = { conversationId: string; requestId: strin
  * until they finish and their replies are saved, then closes for real. `closed`: gone.
  */
 export type MainWindowPresence = 'open' | 'finishing' | 'closed';
+
+/**
+ * How an agent the assistant started works: alone (`solo`), as the orchestrator of a team (`lead`), or
+ * in one (`member`). Every agent belongs to the assistant's conversation; a team is a lead and the
+ * members that name it.
+ */
+export type AssistantAgentKind = 'solo' | 'lead' | 'member';
+
+/** `queued`: waits for a free slot. `waiting`: waits for the user's answer. The last three have ended. */
+export type AssistantAgentState = 'queued' | 'working' | 'waiting' | 'done' | 'stopped' | 'failed';
+
+/** An agent that works in the background, or did since the app started. */
+export interface AssistantAgent {
+  /** Its conversation id. */
+  id: string;
+  name: string;
+  kind: AssistantAgentKind;
+  /** The lead of a member's team; null for the others, which work for the assistant itself. */
+  leadId: string | null;
+  state: AssistantAgentState;
+  /** Short present-tense label of the running step ("Reading src/format.ts"); empty when none. */
+  activity: string;
+  /** Where it works, which need not be the assistant's project. Null: in no project. */
+  project: AssistantProject | null;
+  /** ISO time its first task was sent. */
+  startedAt: string;
+  /** ISO time it last ended; null while it has work. */
+  endedAt: string | null;
+  /** Grows with everything {@link AssistantAgentDetail} would now show differently. */
+  version: number;
+}
+
+/** In {@link AssistantAgentExchange}: the assistant itself, next to agent ids. */
+export const ASSISTANT_AGENT_ID = 'assistant';
+
+/** Something one agent sent another. The words are in {@link AssistantAgentDetail}. */
+export interface AssistantAgentExchange {
+  id: string;
+  /** ISO time. */
+  at: string;
+  /** Agent id, or {@link ASSISTANT_AGENT_ID}. */
+  from: string;
+  to: string;
+  /** `task`: what started the agent. `report`: what it came back with. `message`: anything between. */
+  kind: 'task' | 'message' | 'report';
+}
+
+/** One agent opened up. */
+export interface AssistantAgentDetail {
+  agent: AssistantAgent;
+  /** Everything sent to it and by it, word for word (markdown), oldest first. */
+  exchanges: (AssistantAgentExchange & { text: string })[];
+  /** What it is writing now (markdown); empty when it writes nothing. */
+  writing: string;
+  /** Files it changed so far; their diffs come from `assistantAgentDiff`. */
+  files: AssistantEditedFile[];
+}
 
 /** Everything the assistant window draws from; pushed whole on every change. */
 export interface AssistantSnapshot {
@@ -115,6 +174,10 @@ export interface AssistantSnapshot {
   approvalCount: number;
   /** Commands, web requests and MCP tools run without asking. */
   autoRun: boolean;
+  /** The assistant's agents, oldest first: all that have work, and the latest of those that ended. */
+  agents: AssistantAgent[];
+  /** The latest things sent between them and the assistant, oldest first. */
+  exchanges: AssistantAgentExchange[];
   /** Agents running outside this conversation. */
   otherAgents: number;
   mainWindow: MainWindowPresence;

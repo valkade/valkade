@@ -36,8 +36,30 @@
       >
         <div class="stage__inner" [style.width.px]="width()">
           @if (hasHeader()) {
-            <header class="stage__header">
+            <header class="stage__header" [class.stage__header--back]="stage()?.kind === 'agent'">
+              @if (stage()?.kind === 'agent') {
+                <button
+                  type="button"
+                  class="round round--small"
+                  aria-label="All agents"
+                  title="All agents"
+                  (click)="backToAgents()"
+                >
+                  <lucide-icon name="arrow-left" [size]="19" />
+                </button>
+              }
               <h1 [class.unseen]="!headingShown()">{{ heading() }}</h1>
+              @if (stoppable(); as agent) {
+                <button
+                  type="button"
+                  class="link link--quiet"
+                  [attr.aria-label]="stopWords(agent)"
+                  [disabled]="state.stopping().has(agent.id)"
+                  (click)="state.stopAgent(agent.id)"
+                >
+                  {{ agent.kind === 'lead' ? 'Stop the team' : 'Stop' }}
+                </button>
+              }
               @if (other(); as item) {
                 <button type="button" class="link" (click)="state.showOther()">
                   {{ item.kind === 'edits' ? 'See the changes' : 'Read the reply' }}
@@ -56,7 +78,7 @@
           }
           <div class="stage__body">
             @if (stage(); as view) {
-              <div #content class="content content--{{ view.kind }}">
+              <div #content class="content content--{{ view.kind }}" tabindex="-1">
                 @switch (view.kind) {
                   @case ('shown') {
                     @if (view.item.kind === 'reply') {
@@ -107,6 +129,22 @@
                   @case ('memory') {
                     <app-assistant-memory [version]="state.memoryVersion()" />
                   }
+                  @case ('agents') {
+                    <app-agents-list
+                      [agents]="agents()"
+                      [exchanges]="exchanges()"
+                      [stopping]="state.stopping()"
+                      (choose)="openAgent($event)"
+                      (stopAgent)="state.stopAgent($event)"
+                    />
+                  }
+                  @case ('agent') {
+                    <app-agent-detail
+                      [agentId]="view.id"
+                      [agents]="agents()"
+                      [stopping]="state.stopping().has(view.id)"
+                    />
+                  }
                   @case ('approval') {
                     <app-assistant-approval
                       [approval]="view.approval"
@@ -134,7 +172,15 @@
       </div>
 
       <div class="wave" [style.height.px]="waveHeight()">
-        <app-strands-wave [level]="level" [speaker]="speaker" [running]="waving()" />
+        <app-strands-wave
+          [level]="level"
+          [speaker]="speaker"
+          [running]="waving()"
+          [agents]="agents()"
+          [exchanges]="exchanges()"
+          [roomy]="state.view() === null"
+          (choose)="showAgents($event)"
+        />
       </div>
 
       <div #row class="speech" [class.speech--typing]="state.typing()" [class.speech--asking]="state.asking()">
@@ -213,6 +259,24 @@
           >
             <lucide-icon name="mic" [size]="20" />
           </button>
+          @if (agents().length > 0) {
+            @let atWork = state.activeCount();
+            <button
+              type="button"
+              class="round round--agents"
+              [class.round--on]="atWork > 0"
+              [class.round--named]="atWork > 0"
+              [attr.aria-pressed]="state.opened() === 'agents'"
+              [attr.aria-label]="atWork > 0 ? 'Agents, ' + atWork + ' at work' : 'Agents'"
+              [title]="atWork > 0 ? workingWords(atWork) : 'Agents'"
+              (click)="toggleAgents()"
+            >
+              <lucide-icon name="waypoints" [size]="19" />
+              @if (atWork > 0) {
+                <span>{{ atWork }}</span>
+              }
+            </button>
+          }
           @if (state.running() && state.opened() !== 'timeline') {
             <button type="button" class="round" aria-label="Stop" title="Stop" (click)="state.stop()">
               <lucide-icon name="square" [size]="16" class="stop" />
@@ -236,5 +300,10 @@
   </main>
 
   <p class="unseen" aria-live="polite">{{ announcement() }}</p>
+  <p class="unseen" aria-live="polite">
+    @for (news of state.news(); track news.id) {
+      <span>{{ news.text }} </span>
+    }
+  </p>
 </div>
 <app-diagram-viewer />

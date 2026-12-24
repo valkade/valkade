@@ -14,6 +14,9 @@ const mocks = vi.hoisted(() => ({
     setAutoRun: vi.fn(async () => ({ ok: true })),
     answer: vi.fn(async () => ({ ok: true })),
     editDiff: vi.fn(() => 'diff'),
+    agent: vi.fn(async () => ({ writing: '' })),
+    stopAgent: vi.fn(async () => ({ ok: true })),
+    agentDiff: vi.fn(async () => 'agent diff'),
     memory: {
       list: vi.fn(async () => ({ ok: true, on: true, items: [] })),
       edit: vi.fn(async () => ({ ok: true })),
@@ -62,6 +65,9 @@ describe('assistant IPC', () => {
     expect(call('assistant-set-project', 'a')).toMatchObject({ ok: false });
     expect(await call('assistant-answer', { conversationId: 'c', requestId: 'r', kind: 'plan', action: 'confirm' })).toMatchObject({ ok: false });
     expect(call('assistant-edit-diff', 't', 'a.ts')).toBe('');
+    expect(await call('assistant-agent', 'a1')).toBeNull();
+    expect(await call('assistant-agent-stop', 'a1')).toMatchObject({ ok: false });
+    expect(await call('assistant-agent-diff', 'a1', 'a.ts')).toBe('');
     expect(await call('assistant-memories')).toMatchObject({ ok: false });
     expect(await call('assistant-memory-edit', 'm', 'x')).toMatchObject({ ok: false });
     expect(await call('assistant-memory-remove', 'm')).toMatchObject({ ok: false });
@@ -90,6 +96,22 @@ describe('assistant IPC', () => {
     mocks.trusted = false;
     expect(await call('assistant-auto-run', true)).toMatchObject({ ok: false });
     expect(mocks.host.setAutoRun).not.toHaveBeenCalled();
+  });
+
+  it('bounds what it is asked about an agent', async () => {
+    expect(await call('assistant-agent', 'a1')).toEqual({ writing: '' });
+    expect(await call('assistant-agent-stop', 'a1')).toEqual({ ok: true });
+    expect(await call('assistant-agent-diff', 'a1', 'src/a.ts')).toBe('agent diff');
+    expect(mocks.host.agentDiff).toHaveBeenCalledWith('a1', 'src/a.ts');
+    for (const id of [7, '', 'x'.repeat(201), { id: 'a1' }]) {
+      expect(await call('assistant-agent', id)).toBeNull();
+      expect(await call('assistant-agent-stop', id)).toMatchObject({ ok: false });
+      expect(await call('assistant-agent-diff', id, 'a.ts')).toBe('');
+    }
+    expect(await call('assistant-agent-diff', 'a1', 'x'.repeat(4097))).toBe('');
+    for (const fn of [mocks.host.agent, mocks.host.stopAgent, mocks.host.agentDiff]) {
+      expect(fn).toHaveBeenCalledTimes(1);
+    }
   });
 
   it('bounds what it is told about a memory', async () => {

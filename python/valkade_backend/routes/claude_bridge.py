@@ -11,6 +11,8 @@ Exposes only the curated ValkAde-only tool groups that Claude Code lacks nativel
 - Semantic workspace retrieval (``retrieve_workspace_semantic``)
 - App theme proposals (``propose_theme``), queuing UI ``theme_proposal`` cards for Electron to drain
 - The durable assistant's memory (``MEMORY_TOOLS``), in its own conversation only
+- What the assistant's front agent (``X-Valkade-Front-Agent: 1``) and its agents have for each other
+  (:func:`~valkade_backend.tools.agent_tools.agent_tools`), by who asks
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ from typing import Any
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
 
+from valkade_backend.lang_agent.assistant_agents import begin_front_turn, front_prompt
 from valkade_backend.lang_agent.subagents import (
     CONTINUE_WITH_REPORTS_TEXT,
     NO_NEW_REPORTS_TEXT,
@@ -57,6 +60,7 @@ from valkade_backend.theme.propose_theme import (
     propose_theme_tool,
     validate_theme_proposal,
 )
+from valkade_backend.tools.agent_tools import agent_kind_of, agent_tools
 from valkade_backend.tools.browser_tools import (
     BROWSER_ACTION_TOOL_NAMES,
     BROWSER_ACTION_TOOLS,
@@ -190,8 +194,15 @@ def _bridge_tools_for_request(
     plan_research: bool = False,
     allow_browser: bool = False,
     memory: bool = False,
+    agent_kind: str = '',
 ) -> list[Any]:
-    """Curated ValkAde-only tool list available for this Claude Code turn."""
+    """Curated ValkAde-only tool list available for this Claude Code turn.
+
+    ``agent_kind``: ``front`` for the assistant in front mode, or the kind of its agent that asks.
+    """
+    front = agent_kind == 'front'
+    if front or agent_kind == 'lead':
+        apply_mode = False
 
     def _group_allowed(group: str) -> bool:
         return allowed_tool_groups is None or group in allowed_tool_groups
@@ -200,26 +211,29 @@ def _bridge_tools_for_request(
     if _group_allowed('lsp'):
         tools.extend(LSP_READ_TOOLS)
     # Read-only sub-agents get no terminals, except ones researching for a planning main agent.
-    if _group_allowed('commands') and (not is_subagent or apply_mode or plan_research):
+    if _group_allowed('commands') and (not is_subagent or apply_mode or plan_research or agent_kind == 'lead'):
         tools.append(check_user_terminals_tool)
     if _group_allowed('search'):
         tools.append(retrieve_workspace_semantic)
+    tools.extend(agent_tools(agent_kind))
     if not is_subagent:
-        tools.append(propose_theme_tool)
-        if subagent_tools and subagents_enabled():
-            tools.extend([bound_spawn_subagent_tool(), wait_for_subagents_tool, stop_subagent_tool])
+        if not front:
+            tools.append(propose_theme_tool)
+            if subagent_tools and subagents_enabled():
+                tools.extend([bound_spawn_subagent_tool(), wait_for_subagents_tool, stop_subagent_tool])
         if memory:
             tools.extend(MEMORY_TOOLS)
     if apply_mode and _group_allowed('edit'):
         tools.append(lsp_rename_symbol)
-    # The shared, logged-in browser is never handed to sub-agents; actions need Editor mode.
+    # The shared, logged-in browser is never handed to sub-agents; actions need Editor mode, except for the
+    # front agent, which has no agent it could leave them to.
     if (
         allow_browser
         and not is_subagent
         and bool(getattr(state.runtime_config.tools, 'allow_browser_control', False))
     ):
         tools.extend(BROWSER_READ_TOOLS)
-        if apply_mode:
+        if apply_mode or front:
             tools.extend(BROWSER_ACTION_TOOLS)
     return tools
 
@@ -756,6 +770,20 @@ async def claude_bridge_mcp_post(request: Request) -> Response:
         and (_parse_bool_header(request, 'x-valkade-plan-mode') or session_id in _plan_entered_sessions)
         and session_id not in _plan_approved_sessions
     )
+    known = state.sessions.get(session_id)
+    agent_kind = ''
+    if known is not None and known.assistant_agent is not None:
+        agent_kind = agent_kind_of(known)
+        is_subagent = True
+    elif not is_subagent and _parse_bool_header(request, 'x-valkade-front-agent') and subagents_enabled():
+        agent_kind = 'front'
+        front_session = known if known is not None else state.get_session(session_id)
+        front_session.front_agent = True
+        # The headers have the user's own model and effort; the turn itself runs on the lowest.
+        front_session.front_connection = _claude_cli_main_connection(model=main_model, effort=main_effort)
+    if agent_kind in ('front', 'lead'):
+        apply_mode = False
+        plan_pending = False
     plan_research = is_subagent and _parse_bool_header(request, 'x-valkade-plan-research')
     effective_apply = apply_mode and not plan_pending
 
@@ -779,6 +807,7 @@ async def claude_bridge_mcp_post(request: Request) -> Response:
         plan_research=plan_research,
         allow_browser=allow_browser,
         memory=memory_service.available_in(session_id),
+        agent_kind=agent_kind,
     )
 
     if method == 'tools/list':
@@ -896,7 +925,17 @@ async def claude_bridge_turn_begin(request: Request) -> JSONResponse:
         sess.subagent_live_turns += 1
         _plan_approved_sessions.discard(sid)
         _plan_entered_sessions.discard(sid)
-    return JSONResponse({'ok': True})
+    front = bool(body.get('front_agent') or body.get('frontAgent')) and begin_front_turn(
+        sess,
+        projects=body.get('projects') if isinstance(body.get('projects'), list) else None,
+        # Its tool calls bring the user's model and effort with them.
+        connection=_claude_cli_main_connection(),
+        user_text=str(body.get('user_text') or body.get('userText') or ''),
+    )
+    sess.front_agent = front
+    return JSONResponse(
+        {'ok': True, 'front_agent': front, 'agent_prompt': front_prompt(sess, claude_code=True) if front else ''}
+    )
 
 
 @router.post('/turn/plan-approved')

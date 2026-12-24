@@ -2,7 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ElectronService } from '../../core/electron.service';
 import { AssistantState, JUST_SAID_MS } from './assistant-state';
-import { commandApproval, edits, fakeElectron, fakeVoice, moment, reply, snapshot } from './assistant-testing';
+import { agent, commandApproval, edits, fakeElectron, fakeVoice, moment, reply, snapshot } from './assistant-testing';
 import { AssistantVoiceService } from './assistant-voice.service';
 
 describe('AssistantState', () => {
@@ -63,6 +63,15 @@ describe('AssistantState', () => {
       expect(state.line().text).toContain('add a project');
       push({ error: 'The model did not answer.' });
       expect(state.line()).toMatchObject({ text: 'The model did not answer.', tone: 'problem' });
+    });
+
+    it('says that agents work only where it has nothing else to say', () => {
+      push({ agents: [agent('a'), agent('b'), agent('c', { state: 'done' })], otherAgents: 1 });
+      expect(state.line()).toMatchObject({ text: '2 agents are working', tone: 'quiet' });
+      push({ agents: [agent('a')], reply: 'I handed it over.' });
+      expect(state.line().text).toBe('I handed it over.');
+      push({ agents: [agent('a')], error: 'The model did not answer.' });
+      expect(state.line().tone).toBe('problem');
     });
 
     it('greets a new user differently', async () => {
@@ -140,6 +149,14 @@ describe('AssistantState', () => {
       finish('t2', [reply('t2')]);
       expect(state.view()).toBeNull();
       expect(state.shelf()).toBe('Reply t2');
+    });
+
+    it('does not take over from an agent the user looks at', () => {
+      push({ agents: [agent('a')] });
+      state.openAgent('a');
+      push({ phase: 'thinking', turnId: 't1', agents: [agent('a')] });
+      push({ turnId: 't1', shown: [reply('t1')], agents: [agent('a', { state: 'done' })] });
+      expect(state.view()).toEqual({ kind: 'agent', id: 'a' });
     });
 
     it('leaves the half reply of a stopped or replaced turn on the shelf', async () => {

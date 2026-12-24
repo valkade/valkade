@@ -5,7 +5,7 @@ import { ElectronService } from '../../../core/electron.service';
 import { ThemeEngineService } from '../../../core/theme/theme-engine.service';
 import { lucideAppProviders } from '../../../lucide-setup';
 import { ANSWER_GUARD_MS } from '../assistant-approval/assistant-approval';
-import { commandApproval, edits, fakeElectron, fakeVoice, moment, reply, snapshot } from '../assistant-testing';
+import { agent, agentDetail, commandApproval, edits, fakeElectron, fakeVoice, moment, reply, snapshot, team } from '../assistant-testing';
 import { AssistantVoiceService } from '../assistant-voice.service';
 import { AssistantWindow } from './assistant-window';
 
@@ -273,5 +273,99 @@ describe('AssistantWindow', () => {
     expect(host.querySelector('.closing')?.textContent).toContain('An agent is still working');
     await click('Stop and quit');
     expect(electron.named('answerClose')).toEqual([[true]]);
+  });
+
+  describe('agents', () => {
+    const escape = async (): Promise<void> => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+      await refresh();
+    };
+    const heading = (): string | null | undefined => host.querySelector('.stage__header h1')?.textContent;
+    const focused = (): string | undefined => (document.activeElement as HTMLElement).dataset['row'];
+
+    it('shows a point and a count while they work, and only a quiet button afterwards', async () => {
+      await open();
+      expect(host.querySelector('.round--agents')).toBeNull();
+      await push({ agents: [agent('a', { activity: 'Reading a.ts' })] });
+      expect(host.querySelector('.point')?.getAttribute('aria-label')).toBe('Agent a, Reading a.ts, weather');
+      expect(button('Agents, 1 at work').textContent?.trim()).toBe('1');
+      await push({ agents: [agent('a', { state: 'done' })] });
+      expect(host.querySelector('.point')).toBeNull();
+      expect(button('Agents').textContent?.trim()).toBe('');
+    });
+
+    it('lists them by project from a point, a team under its lead, the ended below', async () => {
+      const notes = { id: 'p2', name: 'notes' };
+      await open({ agents: [...team(), agent('n', { project: notes }), agent('z', { state: 'stopped' })] });
+      host.querySelector<HTMLButtonElement>('[data-agent="m2"]')!.click();
+      await refresh();
+      expect(Array.from(host.querySelectorAll('app-agents-list h2')).map((h) => h.textContent)).toEqual([
+        'weather',
+        'notes',
+        'Finished. Ask me, and they go on where they left off.',
+      ]);
+      expect(host.querySelectorAll('.agent')).toHaveLength(5);
+      expect(host.querySelectorAll('.agent--member')).toHaveLength(2);
+      expect(focused()).toBe('m2');
+      expect(host.querySelector('.past')?.textContent).toContain('Stopped');
+      // Tab does not reach points that are not on screen.
+      expect(host.querySelector('.point')).toBeNull();
+    });
+
+    it('names the project also when there is only one', async () => {
+      await open({ agents: [agent('a', { project: null })] });
+      await click('Agents, 1 at work');
+      expect(host.querySelector('app-agents-list h2')?.textContent).toBe('No project');
+    });
+
+    it('stops one, and a lead with its team, and says when that did not work', async () => {
+      await open({ agents: [...team(), agent('a')] });
+      await click('Agents, 4 at work');
+      await click('Stop Agent l and its team');
+      expect(electron.named('agentStop')).toEqual([['l']]);
+      expect(button('Stop Agent l and its team').disabled).toBe(true);
+      electron.result = { ok: false, error: 'It is not running.' };
+      await click('Stop Agent a');
+      expect(button('Stop Agent a').disabled).toBe(false);
+      expect(line()).toBe('It is not running.');
+    });
+
+    it('opens one up, and Escape goes back one level at a time', async () => {
+      electron.details['a'] = agentDetail(agent('a'));
+      await open({ agents: [agent('a')] });
+      await click('Agents, 1 at work');
+      host.querySelector<HTMLButtonElement>('[data-row="a"]')!.click();
+      await refresh();
+      expect(heading()).toBe('Agent a');
+      expect(host.querySelector('.exact')?.textContent).toBe('Task of a');
+      await escape();
+      expect(heading()).toBe('My agents');
+      expect(focused()).toBe('a');
+      await escape();
+      expect(host.querySelector('.stage--open')).toBeNull();
+      expect(document.activeElement).toBe(host.querySelector('.round--agents'));
+    });
+
+    it('puts a question in front, and brings back what was open', async () => {
+      await open({ agents: [agent('a')] });
+      await click('Agents, 1 at work');
+      await push({ agents: [agent('a', { state: 'waiting' })], approval: commandApproval(), approvalCount: 1 });
+      expect(host.querySelector('.ask')).toBeTruthy();
+      expect(host.querySelector('app-agents-list')).toBeNull();
+      await push({ agents: [agent('a')] });
+      expect(host.querySelector('app-agents-list')).toBeTruthy();
+    });
+
+    it('tells a screen reader once who started and who is done', async () => {
+      const news = (): string[] =>
+        Array.from(host.querySelectorAll('p[aria-live] span')).map((n) => n.textContent!.trim());
+      await open({ agents: [agent('a')] });
+      expect(news()).toEqual([]);
+      await push({ agents: [agent('a'), agent('b')] });
+      await push({ agents: [agent('a'), agent('b')] });
+      expect(news()).toEqual(['Agent b started work.']);
+      await push({ agents: [agent('a', { state: 'done' }), agent('b')] });
+      expect(news()).toEqual(['Agent b started work.', 'Agent a is done.']);
+    });
   });
 });

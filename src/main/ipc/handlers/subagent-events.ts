@@ -2,6 +2,7 @@ import { parseAgentStreamPayload, type ParsedAgentStreamPayload } from '../../..
 import {
   abortAllClaudeCliSubagents,
   abortClaudeCliSubagent,
+  deliverClaudeCliAgentMessage,
   startClaudeCliSubagent,
 } from '../../claude-cli-subagent';
 import { pythonSseGet } from '../../python/http-client';
@@ -50,6 +51,8 @@ export function handleSubagentEventBlock(block: string, target: SubagentRelay): 
         startClaudeCliSubagent(parsed, target);
       } else if (parsed.type === 'subagent_claude_cli_abort') {
         abortClaudeCliSubagent(parsed.conversationId);
+      } else if (parsed.type === 'subagent_claude_cli_message') {
+        deliverClaudeCliAgentMessage(parsed);
       } else {
         target.handle(parsed);
       }

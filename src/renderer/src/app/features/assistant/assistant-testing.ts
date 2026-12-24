@@ -1,6 +1,17 @@
 /** Fakes shared by the assistant window's specs. */
 import { signal } from '@angular/core';
-import { ASSISTANT_CONVERSATION_ID, type AssistantLogEntry, type AssistantMemories, type AssistantResult, type AssistantShown, type AssistantSnapshot } from '@shared/types/assistant';
+import {
+  ASSISTANT_AGENT_ID,
+  ASSISTANT_CONVERSATION_ID,
+  type AssistantAgent,
+  type AssistantAgentDetail,
+  type AssistantAgentExchange,
+  type AssistantLogEntry,
+  type AssistantMemories,
+  type AssistantResult,
+  type AssistantShown,
+  type AssistantSnapshot,
+} from '@shared/types/assistant';
 import { Subject } from 'rxjs';
 import type { AssistantVoiceState } from './assistant-voice.service';
 
@@ -22,6 +33,8 @@ export function snapshot(over: Partial<AssistantSnapshot> = {}): AssistantSnapsh
     approval: null,
     approvalCount: 0,
     autoRun: false,
+    agents: [],
+    exchanges: [],
     otherAgents: 0,
     mainWindow: 'open',
     ...over,
@@ -40,6 +53,40 @@ export function edits(turnId: string, paths = ['src/a.ts', 'src/b.ts']): Extract
     turnId,
     files: paths.map((relativePath) => ({ relativePath, additions: 2, deletions: 1 })),
   };
+}
+
+export function agent(id: string, over: Partial<AssistantAgent> = {}): AssistantAgent {
+  return {
+    id,
+    name: `Agent ${id}`,
+    kind: 'solo',
+    leadId: null,
+    state: 'working',
+    activity: '',
+    project: { id: 'p1', name: 'weather' },
+    startedAt: '2026-12-22T09:14:00.000Z',
+    endedAt: null,
+    version: 1,
+    ...over,
+  };
+}
+
+/** A lead `l` with the members `m1` and `m2`. */
+export function team(over: Partial<AssistantAgent> = {}): AssistantAgent[] {
+  return [
+    agent('l', { kind: 'lead', ...over }),
+    agent('m1', { kind: 'member', leadId: 'l', ...over }),
+    agent('m2', { kind: 'member', leadId: 'l', ...over }),
+  ];
+}
+
+export function exchange(id: string, over: Partial<AssistantAgentExchange> = {}): AssistantAgentExchange {
+  return { id, at: '2026-12-22T09:14:00.000Z', from: ASSISTANT_AGENT_ID, to: 'a', kind: 'task', ...over };
+}
+
+export function agentDetail(of: AssistantAgent, over: Partial<AssistantAgentDetail> = {}): AssistantAgentDetail {
+  const task = { ...exchange(`${of.id}:task`, { to: of.id }), text: `Task of ${of.id}` };
+  return { agent: of, exchanges: [task], writing: '', files: [], ...over };
 }
 
 export function moment(id: string, over: Partial<AssistantLogEntry> = {}): AssistantLogEntry {
@@ -116,6 +163,10 @@ export function fakeElectron() {
     assistantSetAutoRun: record('autoRun', (): Promise<AssistantResult> => Promise.resolve(fake.result)),
     assistantAnswer: record('answer', (): Promise<AssistantResult> => Promise.resolve(fake.result)),
     assistantEditDiff: record('diff', (): Promise<string> => Promise.resolve(fake.diff)),
+    details: {} as Record<string, AssistantAgentDetail>,
+    assistantAgent: (id: string): Promise<AssistantAgentDetail | null> => Promise.resolve(fake.details[id] ?? null),
+    assistantAgentStop: record('agentStop', (): Promise<AssistantResult> => Promise.resolve(fake.result)),
+    assistantAgentDiff: record('agentDiff', (): Promise<string> => Promise.resolve(fake.diff)),
     memories: { ok: true, on: true, items: [] } as AssistantMemories,
     assistantMemories: record('memories', (): Promise<AssistantMemories> => Promise.resolve(fake.memories)),
     assistantMemoryEdit: record('memoryEdit', (): Promise<AssistantResult> => Promise.resolve(fake.result)),

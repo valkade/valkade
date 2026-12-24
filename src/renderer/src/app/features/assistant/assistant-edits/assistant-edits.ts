@@ -6,7 +6,7 @@ import { ToolEditDiffComponent } from '../../chat/chat-box/tool-edit-diff/tool-e
 
 type DiffState = { status: 'loading' | 'missing' } | { status: 'ready'; diff: string };
 
-/** The files a turn changed. One is open at a time; a lone file opens by itself. */
+/** The files a turn or an agent changed. One is open at a time; a turn's lone file opens by itself. */
 @Component({
   selector: 'app-assistant-edits',
   imports: [LucideAngularModule, ToolEditDiffComponent],
@@ -18,21 +18,36 @@ export class AssistantEditsComponent {
 
   readonly edits = input.required<Extract<AssistantShown, { kind: 'edits' }>>();
 
+  /** Where the diffs come from when it was not a turn. */
+  readonly load = input<((path: string) => Promise<string>) | null>(null);
+
   protected readonly openPath = signal<string | null>(null);
   protected readonly diffs = signal<Record<string, DiffState>>({});
+
+  /** What the shown diff of a file was made from: an agent at work goes on changing it. */
+  private readonly counted = new Map<string, string>();
 
   constructor() {
     let shownId = '';
     effect(() => {
       const edits = this.edits();
-      if (edits.id === shownId) return;
-      shownId = edits.id;
       untracked(() => {
+        if (edits.id === shownId) {
+          const open = edits.files.find((f) => f.relativePath === this.openPath());
+          if (open && this.counted.get(open.relativePath) !== this.countOf(open)) void this.fetch(open);
+          return;
+        }
+        shownId = edits.id;
         this.openPath.set(null);
         this.diffs.set({});
-        if (edits.files.length === 1) this.toggle(edits.files[0]);
+        this.counted.clear();
+        if (edits.files.length === 1 && !this.load()) this.toggle(edits.files[0]);
       });
     });
+  }
+
+  private countOf(file: AssistantEditedFile): string {
+    return `${file.additions}:${file.deletions}`;
   }
 
   protected toggle(file: AssistantEditedFile): void {
@@ -42,14 +57,19 @@ export class AssistantEditsComponent {
       return;
     }
     this.openPath.set(path);
-    if (this.diffs()[path]?.status !== 'ready') void this.load(path);
+    if (this.diffs()[path]?.status !== 'ready' || this.counted.get(path) !== this.countOf(file)) void this.fetch(file);
   }
 
-  private async load(path: string): Promise<void> {
+  /** The diff on screen stays until its newer one is there. */
+  private async fetch(file: AssistantEditedFile): Promise<void> {
     const { id, turnId } = this.edits();
-    this.put(path, { status: 'loading' });
-    const diff = await this.electron.assistantEditDiff(turnId, path).catch(() => '');
-    if (this.edits().id !== id) return;
+    const path = file.relativePath;
+    const count = this.countOf(file);
+    this.counted.set(path, count);
+    if (this.diffs()[path]?.status !== 'ready') this.put(path, { status: 'loading' });
+    const load = this.load();
+    const diff = await (load ? load(path) : this.electron.assistantEditDiff(turnId, path)).catch(() => '');
+    if (this.edits().id !== id || this.counted.get(path) !== count) return;
     this.put(path, diff.trim() ? { status: 'ready', diff } : { status: 'missing' });
   }
 

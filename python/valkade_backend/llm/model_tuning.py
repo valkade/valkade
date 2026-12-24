@@ -21,6 +21,7 @@ from __future__ import annotations
 from valkade_backend.config import env_clara
 
 import os
+from dataclasses import replace
 from typing import Any
 
 from valkade_backend.domain import RuntimeConnection
@@ -104,6 +105,38 @@ def connection_exposes_reasoning_effort(connection: RuntimeConnection) -> bool:
     if isinstance(caps, dict):
         return caps.get('reasoningEffortValues') is not None
     return not gemma_optimize_profile_active(connection)
+
+
+#: Reasoning efforts from least to most; ``none`` / ``off`` are no thinking at all.
+_EFFORTS_ASCENDING = ('minimal', 'low', 'medium', 'high', 'xhigh', 'max')
+
+
+def lowest_thinking(connection: RuntimeConnection) -> RuntimeConnection:
+    """``connection`` on the lowest thinking level its model offers that is not off.
+
+    A model that only knows on and off, or whose levels nobody knows, keeps the user's setting: a level
+    it does not take would fail the request.
+    """
+    caps = connection.chat_template_reasoning
+    compat_method = (connection.open_ai_compat or {}).get('thinkingMethod') if connection.provider == 'openai-compatible' else None
+    if isinstance(caps, dict):
+        offered = [str(v).strip().lower() for v in caps.get('reasoningEffortValues') or []]
+    elif compat_method in ('none', 'chat_template_kwargs') or gemma_optimize_profile_active(connection):
+        offered = []
+    elif (
+        compat_method in ('reasoning_effort', 'reasoning')
+        or qwen_optimize_profile_active(connection)
+        or (connection.reasoning_effort or '').strip().lower() in ('on', *_EFFORTS_ASCENDING)
+    ):
+        # Every server that takes an effort knows ``low``; not every one knows ``minimal``.
+        offered = ['minimal'] if connection.reasoning_effort == 'minimal' else ['low']
+    else:
+        offered = []
+    level = next((effort for effort in _EFFORTS_ASCENDING if effort in offered), '')
+    if not level:
+        return connection
+    mode = 'default' if (connection.thinking_mode or '').strip().lower() == 'off' else connection.thinking_mode
+    return replace(connection, reasoning_effort=level, thinking_mode=mode)
 
 
 def effective_parallel_tool_calls(connection: RuntimeConnection) -> bool:

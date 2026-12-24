@@ -5,6 +5,7 @@ from __future__ import annotations
 from textwrap import dedent
 from typing import Any
 
+from valkade_backend.llm.agent_prompts import role_lines
 from valkade_backend.lsp.file_policy import PRETTIER_MANAGED_SUFFIXES
 from valkade_backend.session.state import agent_formatters_enabled, runtime_config
 
@@ -66,16 +67,7 @@ def subagent_role_block(name: str, role: Any = None) -> str:
     ).strip()
     if role is None:
         return base
-    lines = [base]
-    purpose = ' '.join((role.description or '').split())
-    role_line = f'- Your role is `{role.name.strip()}`'
-    lines.append(f'{role_line}: {purpose}' if purpose else f'{role_line}.')
-    if role.read_only:
-        lines.append('- This role is read-only: you inspect and report, and change nothing.')
-    extra = (role.instructions or '').strip()
-    if extra:
-        lines.append(f'\n**Instructions for this role:**\n{extra}')
-    return '\n'.join(lines)
+    return '\n'.join([base, *role_lines(role)])
 
 
 def speech_tts_mood_block() -> str:

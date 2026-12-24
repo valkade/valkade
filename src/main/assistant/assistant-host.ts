@@ -6,6 +6,9 @@ import {
   DEFAULT_TTS_PROVIDER,
   findLlmModelLocation,
   type AppConfig,
+  type AssistantAgentDetail,
+  type AssistantAgent,
+  type AssistantApproval,
   type AssistantApprovalAnswer,
   type AssistantLogEntry,
   type AssistantPhase,
@@ -15,6 +18,7 @@ import {
   type AssistantShown,
   type AssistantSnapshot,
   type ConversationFileMessage,
+  type LlmStatus,
   type SubagentOutcome,
   type SubagentResultsReadyEvent,
   type SubagentStartedEvent,
@@ -22,6 +26,7 @@ import {
   type TurnEndedEarly,
   type Workspace,
 } from '../../shared';
+import { hasUnaskedClaudeCliAgent } from '../claude-cli-subagent';
 import { loadConfig, loadConfigSync } from '../config/load-save';
 import {
   appendAssistantLog,
@@ -35,7 +40,7 @@ import {
   upsertConversation,
 } from '../conversations-db';
 import { sidecarId } from '../engine-handoff';
-import { runChatTurn, syncAutoApplyMode } from '../ipc/handlers/chat';
+import { runChatTurn, syncAutoApplyMode, type ChatTurnRequest } from '../ipc/handlers/chat';
 import {
   abortChatStream,
   activeChatStreamCount,
@@ -49,8 +54,9 @@ import { onConfigSaved } from '../config/config-saved';
 import { mainState } from '../state';
 import { getTurnFileDiff } from '../turn-edits';
 import { getMainWindowPresence, onMainWindowPresenceChange } from '../windows/main-window-presence';
-import { syncSessionWorkspace } from '../workspace/watcher';
+import { syncSessionWorkspace, workspaceSyncBody } from '../workspace/watcher';
 import { answerApproval, waitingApprovals } from './approvals';
+import { AssistantAgents } from './assistant-agents';
 import { AssistantMemory, type MemoryTurn } from './assistant-memory';
 import { HISTORY_HARD_MAX_CHARS, HISTORY_MAX_CHARS, historyChars, recentHistory } from './history';
 import { plainError } from './plain-error';
@@ -86,6 +92,8 @@ interface AssistantTurn extends TurnStart {
   /** Set once the user stopped or interrupted it: from then on only its done counts. */
   ending: TurnEndedEarly | null;
   settled: boolean;
+  /** Agents whose reports the model was given: this turn tells of them. */
+  tellsOf: Set<string>;
 }
 
 function fail(error: string): AssistantResult {
@@ -133,9 +141,15 @@ export class AssistantHost {
   private workspaceSyncedIn: number | string | null = null;
   /** "Allow for this session" on an elevated command: until the app quits. */
   private adminGranted = false;
-  /** Sub-agents whose reports wait for a turn to take them in; null when none do. */
+  /** Sub-agents whose reports or messages wait for a turn to take them in; null when none do. */
   private waitingResults: Set<string> | null = null;
   private readonly subagents = new Map<string, { name: string; parentId: string; turnId: string }>();
+
+  /** Those that do its work. */
+  private readonly agents = new AssistantAgents({
+    workspace: (id) => this.workspaces.find((w) => w.id === id) ?? null,
+    log: (entry) => this.addLog({ ...entry, who: 'work' }),
+  });
 
   /** What it keeps between conversations. */
   readonly memory = new AssistantMemory({
@@ -186,6 +200,7 @@ export class AssistantHost {
     if (this.turn) {
       this.settle(this.turn, 'aborted', []);
     }
+    this.agents.stopForQuit();
     this.memory.stopPass();
   }
 
@@ -268,6 +283,9 @@ export class AssistantHost {
       return { ok: true };
     }
     const synced = await syncAutoApplyMode(ASSISTANT_CONVERSATION_ID, on);
+    if (synced.ok && !on && hasUnaskedClaudeCliAgent(ASSISTANT_CONVERSATION_ID)) {
+      return fail('What starts now will ask first. An agent that is running goes on without asking until it is done.');
+    }
     return synced.ok && !(this.turn && this.usesClaudeCode())
       ? { ok: true }
       : fail('Auto Run changes with your next message. What is running now goes on as it started.');
@@ -285,6 +303,19 @@ export class AssistantHost {
     return diff.ok
       ? unifiedDiff(diff.relativePath, diff.before, diff.after, { existed: diff.beforeExisted, exists: diff.afterExists })
       : '';
+  }
+
+  /** One of its agents, opened up. */
+  agent(agentId: string): Promise<AssistantAgentDetail | null> {
+    return this.agents.detail(agentId);
+  }
+
+  stopAgent(agentId: string): Promise<AssistantResult> {
+    return this.agents.stop(agentId);
+  }
+
+  agentDiff(agentId: string, relativePath: string): Promise<string> {
+    return this.agents.diff(agentId, relativePath);
   }
 
   // --- Turns ---
@@ -307,7 +338,13 @@ export class AssistantHost {
   }
 
   private begin(start: TurnStart): void {
-    const turn: AssistantTurn = { ...start, reply: new ReplyAccumulator(), ending: null, settled: false };
+    const turn: AssistantTurn = {
+      ...start,
+      reply: new ReplyAccumulator(),
+      ending: null,
+      settled: false,
+      tellsOf: new Set(),
+    };
     this.turn = turn;
     this.lastTurnId = turn.id;
     this.lastReply = '';
@@ -321,11 +358,13 @@ export class AssistantHost {
     try {
       const config = await loadConfig();
       const workspaceNotes = await this.prepareSession(turn, config);
+      const frontAgent = await this.frontAgent(config);
       if (turn.ending || turn.settled) {
         return;
       }
       // This turn takes in the reports that wait; later ones are announced again.
       this.waitingResults = null;
+      this.giveReports(turn);
       await runChatTurn(
         {
           conversationId: ASSISTANT_CONVERSATION_ID,
@@ -342,6 +381,7 @@ export class AssistantHost {
           continueWithSubagentResults: turn.subagentResults,
           turnSettings: {},
           cutBackHistory: () => this.cutBackHistory(turn, HISTORY_MAX_CHARS),
+          frontAgent,
         },
         (channel, ...args) => this.onTurnEvent(turn, channel, args),
       );
@@ -354,6 +394,35 @@ export class AssistantHost {
       // The stream can end without a done (the backend died mid-reply).
       this.settle(turn, 'error', []);
       this.runSubagentResults();
+    }
+  }
+
+  /**
+   * What makes it a front agent that hands work on: the projects its agents can work in. Without
+   * sub-agents (Settings) it does everything itself, as it does when the backend has no front mode.
+   */
+  private async frontAgent(config: AppConfig): Promise<ChatTurnRequest['frontAgent']> {
+    if (config.subagents?.enabled === false) {
+      return undefined;
+    }
+    const projects = await Promise.all(
+      config.workspaces.map(async (w) => {
+        try {
+          return [{ id: w.id, name: w.name, context: await workspaceSyncBody(w) }];
+        } catch (err) {
+          // Its folder cannot be read (a drive that is gone): no agent could work there either.
+          console.error('[Assistant] Left out a project:', err);
+          return [];
+        }
+      }),
+    );
+    return { projects: projects.flat() };
+  }
+
+  /** The model is given every report that waits by now. */
+  private giveReports(turn: AssistantTurn): void {
+    for (const agentId of this.agents.takeReported()) {
+      turn.tellsOf.add(agentId);
     }
   }
 
@@ -430,6 +499,12 @@ export class AssistantHost {
     }
     if (!turn.ending) {
       turn.reply.handle(channel, args.slice(1));
+      const status = channel === 'message-status' ? (args[1] as LlmStatus) : null;
+      if (status?.source === 'tool' && status.state !== 'running' && !this.usesClaudeCode()) {
+        // The model goes on with the result, and with what was reported meanwhile. (Claude Code gets
+        // reports only at the start of a turn.)
+        this.giveReports(turn);
+      }
       this.schedulePush();
     }
   }
@@ -472,7 +547,7 @@ export class AssistantHost {
     this.lastReply = text;
     // `problem` is the host's own wording; the turn's failure is the backend's.
     this.lastError = problem ?? (error ? plainError(error) : null);
-    this.shown = shownForTurn(turn.id, text, editedFiles);
+    this.shown = shownForTurn(turn.id, text, [...editedFiles, ...this.editsToldIn(turn, endedEarly !== undefined && !text)]);
     try {
       this.saveConversation();
       // The backend also streams its raw failure as reply text: log what was said instead.
@@ -488,7 +563,21 @@ export class AssistantHost {
     this.pushNow();
   }
 
-  /** Start the turn that hands waiting sub-agent reports to the model, unless one is running. */
+  /** What the agents this turn told of have changed. `nothingSaid`: it told of none after all. */
+  private editsToldIn(turn: AssistantTurn, nothingSaid: boolean): TurnEditedFile[] {
+    if (nothingSaid) {
+      this.agents.putBackReported(turn.tellsOf);
+      return [];
+    }
+    try {
+      return this.agents.editsToldIn(turn.id, turn.project?.id ?? null, turn.tellsOf);
+    } catch (err) {
+      console.error('[Assistant] Failed to keep the agents’ changes:', err);
+      return [];
+    }
+  }
+
+  /** Start the turn that hands waiting reports and messages to the model, unless one is running. */
   private runSubagentResults(): void {
     if (!this.waitingResults) {
       return;
@@ -508,7 +597,7 @@ export class AssistantHost {
       const asked = getAssistantSetting(SETTING_TURN_PROJECT);
       const project = asked === '' ? null : (this.workspaces.find((w) => w.id === asked) ?? this.project);
       const id = randomUUID();
-      const text = names.length ? `Results from sub-agents: ${names.join(', ')}` : 'Results from sub-agents';
+      const text = `Reports and messages from agents${names.length ? `: ${names.join(', ')}` : ''}`;
       this.messages.push({ role: 'user', id, text, subagentResults: names });
       this.saveConversation();
       this.begin({ id, text, project, spoken: this.lastSpoken, subagentResults: true });
@@ -518,6 +607,15 @@ export class AssistantHost {
   // --- What happens elsewhere ---
 
   private onConversationEvent(conversationId: string, channel: string, args: readonly unknown[]): void {
+    if (conversationId === ASSISTANT_CONVERSATION_ID) {
+      const aboutAgent = this.agents.handle(channel, args);
+      if (aboutAgent) {
+        this.schedulePush();
+      }
+      if (aboutAgent && channel !== 'message-accept-command' && channel !== 'message-delete-confirm') {
+        return;
+      }
+    }
     switch (channel) {
       case 'subagent-started': {
         const { meta } = args[0] as SubagentStartedEvent;
@@ -604,7 +702,7 @@ export class AssistantHost {
     who: AssistantLogEntry['who'];
     text: string;
     turnId: string;
-    project: Workspace | null;
+    project: AssistantProject | null;
     shown?: AssistantShown[];
   }): void {
     const { project, shown, ...rest } = entry;
@@ -647,8 +745,12 @@ export class AssistantHost {
     const named = (w: Workspace): AssistantProject => ({ id: w.id, name: w.name });
     const presence = getMainWindowPresence();
     const approvals = waitingApprovals(presence);
+    const { agents, exchanges } = this.agents.list();
     const phase = this.phase(
-      approvals.some((a) => a.conversationId === ASSISTANT_CONVERSATION_ID),
+      // An agent that asks does not keep the assistant from going on.
+      approvals.some(
+        (a) => a.conversationId === ASSISTANT_CONVERSATION_ID && !('subagent' in a.payload && a.payload.subagent),
+      ),
       approvals.length > 0,
     );
     return {
@@ -662,12 +764,21 @@ export class AssistantHost {
       shown: this.shown,
       project: this.project ? named(this.project) : null,
       projects: this.workspaces.map(named),
-      approval: approvals[0] ?? null,
+      approval: approvals[0] ? this.withProject(approvals[0], agents) : null,
       approvalCount: approvals.length,
       autoRun: this.autoRun(),
+      agents,
+      exchanges,
       otherAgents: activeChatStreamCount(ASSISTANT_CONVERSATION_ID) + runningSubagentCount(ASSISTANT_CONVERSATION_ID),
       mainWindow: presence,
     };
+  }
+
+  /** An agent need not work in the assistant's project, and what it asks for happens where it works. */
+  private withProject(approval: AssistantApproval, agents: readonly AssistantAgent[]): AssistantApproval {
+    const askedBy = approval.kind === 'command' || approval.kind === 'delete' ? approval.payload.subagent : undefined;
+    const project = agents.find((agent) => agent.id === askedBy?.conversationId)?.project;
+    return project ? { ...approval, fromProject: project.name } : approval;
   }
 
   private sendToWindow(channel: string, payload: unknown): void {

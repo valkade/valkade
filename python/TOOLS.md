@@ -223,6 +223,37 @@ fork, ownership, report delivery and the event contract live in
 New tools that must not run inside a sub-agent are dropped in
 `worker_tools_and_map` for sessions with `subagent_parent_session_id` set.
 
+### The assistant's agents (`start_agent`, `message_agent`, `stop_agent`, `list_agents`, `wait_for_agents`)
+
+The durable assistant (`valkade-assistant`) runs as a quick *front agent* when Electron sends `front_agent: true`
+and sub-agents are on in Settings: read-only tools, its model's lowest thinking level that is not off
+(`lowest_thinking` in `llm/model_tuning.py`), and agents for the real work. Every agent is a sub-agent of its
+conversation, so the session fork, bus, approval cards and stops above are reused. The rest is in
+`valkade_backend/lang_agent/assistant_agents.py`; the prompts in `llm/agent_prompts.py`.
+
+| tool | front | lead | member | solo |
+|---|---|---|---|---|
+| `start_agent(task, name, team, project, role)` | yes (`team=true`: a lead) | members (no `team`, `project`) | - | - |
+| `message_agent(name, message)` | any agent | its members, `assistant` | teammates, `lead` | `assistant` |
+| `stop_agent(name)` | any, a lead with its team | its members | - | - |
+| `list_agents()` | all | its team | its team | - |
+| `wait_for_agents(names, timeout)` | - | yes | - | - |
+
+- **One binding for both engines:** `agent_tools(kind)` in `tools/agent_tools.py` feeds `worker_tools_and_map` and the
+  Claude Code bridge. The kind comes from the session (the bridge's front turn says so with
+  `X-Valkade-Front-Agent: 1`), and the tools tell the caller by its session too.
+- **The front agent never waits:** its turn ends while agents work, and what they send starts the next one
+  (`subagent_results_ready`). It keeps the browser tools, actions included: no agent ever gets them.
+- **Agents keep the user's settings**, not the front turn's thinking, and may edit (a lead may not; a role can forbid
+  it). The user's latest message is added word for word to what the front agent hands out.
+- **Projects:** agents of one project share a hidden session with its workspace and language servers, apart from the
+  assistant's own, which moves between projects. Each run of an agent has its own edit journal.
+- **Runs:** an ended agent (the latest 24) is kept and continued by a message from the front agent or its lead, with its
+  whole context. A teammate's message does not wake it. At most 8 members per lead and 16 agents working at once.
+- **A lead ends after its team.** While it waits it holds no concurrency slot.
+- **Messages** arrive before the next model call (`AgentMailMiddleware`), or in the running Claude Code process
+  (`subagent_claude_cli_message`; what that could not take comes back to `/subagents/claude-cli/undelivered`).
+
 ### Assistant memory (`search_memory`, `save_memory`, `forget_memory`)
 
 Bound only in the `valkade-assistant` session, and only while its memory is on; never in sub-agents. They

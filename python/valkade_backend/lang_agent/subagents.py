@@ -98,6 +98,12 @@ REPORTS_ARRIVED_HEADER = (
 #: Closes the reports handed over when the turn would otherwise end (end-of-turn wait, continue turn).
 CONTINUE_WITH_REPORTS_TEXT = 'Continue the task with these results.'
 
+#: The same two for the assistant's own agents.
+AGENT_MAIL_HEADER = 'From your agents (the user has not seen this):'
+AGENT_MAIL_CLOSING = (
+    'Tell the user what matters in this, in a sentence or two. If an agent asks something you can answer, answer it.'
+)
+
 #: User content of a ``continue_with_subagent_results`` turn whose reports were already delivered.
 NO_NEW_REPORTS_TEXT = 'No new sub-agent results; continue or wrap up.'
 
@@ -152,6 +158,8 @@ class SubagentRun:
     #: ``completed`` | ``aborted`` | ``error`` once the child ended.
     finish: str = ''
     task: asyncio.Task | None = None
+    #: The assistant's agent this is one run of (:mod:`~valkade_backend.lang_agent.assistant_agents`), else None.
+    agent: Any = None
 
 
 @dataclass(frozen=True)
@@ -162,6 +170,28 @@ class SubagentReport:
     name: str
     text: str
     outcome: str
+    #: Its own id, for what the assistant and its agents send each other: one agent can send several.
+    key: str = ''
+    #: ``report`` | ``message``.
+    kind: str = 'report'
+    #: It starts an agent that has ended again; one from a teammate waits until the agent runs anyway.
+    wake: bool = True
+
+    @property
+    def queue_key(self) -> str:
+        """Its place among the waiting reports."""
+        return self.key or self.child_id
+
+
+#: ``additional_kwargs`` of a message that carries mail of the assistant's agents: the ids in it. They tell
+#: what an interrupted turn's checkpoint has. Stays off the wire.
+AGENT_MAIL_KEY = 'valkade_agent_mail'
+
+
+def mail_tags(reports: Iterable[SubagentReport]) -> dict[str, Any]:
+    """The ``additional_kwargs`` of a message carrying ``reports`` (none for ordinary sub-agents)."""
+    keys = [report.key for report in reports if report.key]
+    return {AGENT_MAIL_KEY: keys} if keys else {}
 
 
 def _keep(task: asyncio.Task) -> asyncio.Task:
@@ -361,18 +391,21 @@ def fork_subagent_session(
     child_id: str,
     name: str,
     role: RuntimeSubagentRole | None = None,
+    workspace_from: SessionState | None = None,
 ) -> SessionState:
     """Create and register the child session for one sub-agent.
 
     The workspace attachment is copied (with its own semantic-index batch). LSP state and the edit
     journal are shared by identity: one language-server set and one journal "before" snapshot per path
     per user turn for the whole family. Auto Run follows the parent; Admin is always off. ``role``
-    limits its tools and adds to its prompt.
+    limits its tools and adds to its prompt. ``workspace_from`` (an agent of the assistant, which may work in
+    another project) is the session whose workspace and LSP state it gets instead; its journal is its own.
     """
+    source = workspace_from if workspace_from is not None else parent
     child = SessionState(
-        workspace=dataclasses.replace(parent.workspace, semantic_index_pending=[]),
-        lsp=parent.lsp,
-        edits=parent.edits,
+        workspace=dataclasses.replace(source.workspace, semantic_index_pending=[]),
+        lsp=source.lsp,
+        **({'edits': parent.edits} if workspace_from is None else {}),
     )
     child.subagent_parent_session_id = parent_sid
     child.subagent_name = name
@@ -400,6 +433,7 @@ def unique_subagent_name(parent: SessionState, label: str) -> str:
     """``label``, or ``label-2``, ``label-3``… when a live sub-agent or waiting report already uses it."""
     taken = {run.name for run in live_subagent_runs(parent)}
     taken |= {report.name for report in parent.subagent_pending_reports.values()}
+    taken |= {agent.name for agent in parent.assistant_agents.values()}
     if label not in taken:
         return label
     n = 2
@@ -490,6 +524,7 @@ def _started_event(
     task: str,
     background: bool,
     status_id: str,
+    agent: Any = None,
 ) -> dict[str, Any]:
     event: dict[str, Any] = {
         'type': 'subagent_started',
@@ -502,6 +537,8 @@ def _started_event(
     if status_id:
         event['status_id'] = status_id
     event['background'] = bool(background)
+    if agent is not None:
+        event.update(agent.started_fields())
     return event
 
 
@@ -519,6 +556,7 @@ def _publish_started(run: SubagentRun, status_id: str = '') -> None:
             task=run.task_text,
             background=run.background,
             status_id=status_id,
+            agent=run.agent,
         )
     )
 
@@ -604,15 +642,20 @@ def _report_footer(run: SubagentRun) -> list[str]:
 def subagent_report(run: SubagentRun) -> str:
     """The report of a sub-agent that ended: status line, its final reply (capped), files, stopped commands."""
     outcome = run.outcome
-    label = f'Sub-agent `{run.name}`'
+    label = f'{"Agent" if run.agent is not None else "Sub-agent"} `{run.name}`'
     if run.finish == 'completed' and run.child.harness_final_text:
         # The harness ended its turn (step limit, cut-off or empty replies, no progress): that notice is for
         # the user, not a report, and a finished sub-agent takes no message. An answer can stand before the
         # notice in that text; the partial output carries it.
         notice = run.child.harness_final_text.strip().rpartition('\n\n')[2]
+        next_step = (
+            'It goes on when you send it a message with `message_agent`.'
+            if run.agent is not None
+            else 'It cannot be continued; start a new sub-agent for what is left.'
+        )
         head = (
             f'{label} did not finish. The harness stopped it with this notice to the user: '
-            f'"{notice}" It cannot be continued; start a new sub-agent for what is left. Its partial output:'
+            f'"{notice}" {next_step} Its partial output:'
         )
         body = outcome.partial_text
     elif run.finish == 'completed':
@@ -682,15 +725,18 @@ def requeue_subagent_reports(parent: SessionState, reports: Iterable[SubagentRep
     later = dict(parent.subagent_pending_reports)
     parent.subagent_pending_reports.clear()
     for report in reports:
-        parent.subagent_pending_reports[report.child_id] = report
-    for child_id, report in later.items():
-        parent.subagent_pending_reports.setdefault(child_id, report)
+        parent.subagent_pending_reports[report.queue_key] = report
+    for queue_key, report in later.items():
+        parent.subagent_pending_reports.setdefault(queue_key, report)
 
 
-def format_subagent_reports(reports: Iterable[SubagentReport], *, closing: str = '') -> str:
+def format_subagent_reports(
+    reports: Iterable[SubagentReport], *, closing: str = '', header: str | None = None
+) -> str:
     """One message carrying several reports (injected before a model call or as a continue turn).
 
-    Reports reach the model outside any tool call, so the tool output budget applies here.
+    Reports reach the model outside any tool call, so the tool output budget applies here. ``header``
+    replaces the line that says whose reports these are ('' for none).
     """
     # Lazy: compaction imports the message helpers, which import this module.
     from valkade_backend.lang_agent.context_compaction import tool_output_cap_chars
@@ -700,8 +746,12 @@ def format_subagent_reports(reports: Iterable[SubagentReport], *, closing: str =
     window = (connection.context_window_tokens if connection is not None else 0) or CLARA_CONTEXT_WINDOW_FALLBACK
     cap = tool_output_cap_chars(window, len(reports), 0)
     blocks = [tool_output_cap(report.text.strip(), cap) for report in reports]
-    text = '\n\n'.join([REPORTS_ARRIVED_HEADER, *blocks])
-    return f'{text}\n\n{closing}' if closing else text
+    if any(report.key for report in reports):
+        # The assistant hears from its agents; to one that talks, "continue the task" would be wrong.
+        header = AGENT_MAIL_HEADER if header is None else header
+        closing = AGENT_MAIL_CLOSING if closing == CONTINUE_WITH_REPORTS_TEXT else closing
+    header = REPORTS_ARRIVED_HEADER if header is None else header
+    return '\n\n'.join(part for part in [header, *blocks, closing] if part)
 
 
 def maybe_publish_results_ready(parent_sid: str, *, ending_turn: bool = False) -> bool:
@@ -721,7 +771,7 @@ def maybe_publish_results_ready(parent_sid: str, *, ending_turn: bool = False) -
         {
             'type': 'subagent_results_ready',
             'parent_conversation_id': parent_sid,
-            'names': [report.name for report in parent.subagent_pending_reports.values()],
+            'names': list(dict.fromkeys(report.name for report in parent.subagent_pending_reports.values())),
         }
     )
     return True
@@ -759,8 +809,23 @@ def complete_claude_cli_subagent(
     return True
 
 
-async def _run_claude_cli_subagent(run: SubagentRun, connection: RuntimeConnection) -> None:
-    """Delegate a ``claude-cli`` sub-agent turn to Electron over ``SUBAGENT_BUS`` and await completion."""
+def claude_cli_turn_open(child_id: str) -> bool:
+    """Electron runs a Claude Code turn for this sub-agent right now."""
+    fut = _claude_cli_waiters.get(child_id)
+    return fut is not None and not fut.done()
+
+
+async def _run_claude_cli_subagent(
+    run: SubagentRun,
+    connection: RuntimeConnection,
+    *,
+    task: str | None = None,
+    extra: dict[str, Any] | None = None,
+) -> None:
+    """Delegate a ``claude-cli`` sub-agent turn to Electron over ``SUBAGENT_BUS`` and await completion.
+
+    ``task`` replaces the run's own text and ``extra`` adds fields to the event (an agent of the assistant).
+    """
     loop = asyncio.get_running_loop()
     fut: asyncio.Future[dict[str, Any]] = loop.create_future()
     _claude_cli_waiters[run.child_id] = fut
@@ -782,7 +847,7 @@ async def _run_claude_cli_subagent(run: SubagentRun, connection: RuntimeConnecti
                 'parent_conversation_id': run.parent_session_id,
                 'parent_turn_id': run.parent_turn_id,
                 'name': run.name,
-                'task': run.task_text,
+                'task': run.task_text if task is None else task,
                 'model': (connection.model or '').strip(),
                 'effort': (connection.reasoning_effort or '').strip(),
                 'thinking_mode': (connection.thinking_mode or 'default').strip(),
@@ -792,6 +857,7 @@ async def _run_claude_cli_subagent(run: SubagentRun, connection: RuntimeConnecti
                 'workspace_root': (run.child.workspace_path or '').strip(),
                 'workspace_id': (run.child.workspace_id or '').strip(),
                 'role': role_payload,
+                **(extra or {}),
             }
         )
         result = await fut
@@ -981,6 +1047,8 @@ async def abort_subagent(child_id: str, *, by: str = 'the user', discard_report:
         run.discard_report = run.discard_report or discard_report
     if child is not None:
         request_subagent_stop(child)
+    if child.assistant_agent is not None:
+        await child.assistant_agent.stopping(by)
     if child_id in _claude_cli_waiters:
         _publish({'type': 'subagent_claude_cli_abort', 'conversation_id': child_id})
     if run is not None and run.task is not None and not run.task.done():
@@ -1047,6 +1115,15 @@ async def stop_subagents(
     await _wait_or_cancel(set(tasks.values()), timeout)
     if discard_reports:
         parent.subagent_pending_reports.clear()
+        await _dismiss_agents(parent)
+
+
+async def _dismiss_agents(parent: SessionState) -> None:
+    """Release the assistant's agents that ended and were kept to be continued."""
+    if parent.assistant_agents:
+        from valkade_backend.lang_agent.assistant_agents import dismiss_agents
+
+        await dismiss_agents(parent)
 
 
 async def stop_all_subagents(*, timeout: float = SUBAGENT_STOP_GRACE_SEC + 1.0) -> None:
@@ -1055,6 +1132,8 @@ async def stop_all_subagents(*, timeout: float = SUBAGENT_STOP_GRACE_SEC + 1.0) 
     for run in runs:
         await abort_subagent(run.child_id, discard_report=True)
     await _wait_or_cancel({run.task for run in runs if run.task is not None}, timeout)
+    for session in list(state.sessions.values()):
+        await _dismiss_agents(session)
 
 
 async def teardown_subagent(child_id: str) -> None:
@@ -1094,6 +1173,7 @@ def reset_subagents_for_tests() -> None:
 
 
 __all__ = [
+    'AGENT_MAIL_KEY',
     'CONTINUE_WITH_REPORTS_TEXT',
     'NO_NEW_REPORTS_TEXT',
     'REPORTS_ARRIVED_HEADER',
@@ -1113,8 +1193,10 @@ __all__ = [
     'forget_subagent_run',
     'format_subagent_reports',
     'has_running_subagents',
+    'claude_cli_turn_open',
     'is_subagent_session_id',
     'live_subagent_runs',
+    'mail_tags',
     'maybe_publish_results_ready',
     'parent_subagent_semaphore',
     'register_subagent_run',
