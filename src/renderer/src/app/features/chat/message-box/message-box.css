@@ -362,18 +362,6 @@
   color: var(--t-fg);
 }
 
-.composer-entry-row .btn-voice:disabled,
-.composer-options-row .btn-voice:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.composer-entry-row .btn-voice:disabled:hover,
-.composer-options-row .btn-voice:disabled:hover {
-  background-color: transparent;
-  color: var(--t-text-muted);
-}
-
 .composer-entry-row .btn-voice--active,
 .composer-options-row .btn-voice--active,
 .composer-options-row .btn-reasoning--active {

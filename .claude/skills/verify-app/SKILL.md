@@ -42,7 +42,7 @@ within ~5 s. No need to re-read the URLs unless a tab shows the red "token chang
 One tab per window; reuse tabs across checks.
 
 - Main: `navigate` the existing tab to `windows.main`.
-- Settings / Dependencies / Health: `tabs_create`, then `navigate` it to `windows.<name>`. Settings
+- Settings / Dependencies / Health / Updater / Assistant (`#/assistant`): `tabs_create`, then `navigate` it to `windows.<name>`. Settings
   opens on a category with `#/settings?tab=<id>` (ids in `src/shared/settings-tabs.ts`, e.g.
   `models`, `modelManager`, `themes`). Loading the tab opens the real Electron window, and the tab acts
   as it: own sender, own pushes, and Close / minimize hit only that window.

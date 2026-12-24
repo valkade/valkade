@@ -355,3 +355,29 @@ def test_qwen_vision_prompt_suffix_when_preset_and_model_match() -> None:
     )
     suffix = combined_model_prompt_suffix(conn)
     assert 'read_workspace_image' in suffix
+
+
+@pytest.mark.parametrize('vision', [False, True])
+def test_a_text_only_server_gets_the_thread_without_its_images(workspace_session, monkeypatch, vision: bool) -> None:
+    """After a switch from a vision model, every request held the old images and failed with HTTP 500."""
+    monkeypatch.setattr(get_active_connection(), 'chat_template_reasoning', {'vision': vision})
+    image = {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,AA=='}}
+    thread = [HumanMessage(content=[{'type': 'text', 'text': 'look'}, image], id='h1')]
+    sent: list = []
+
+    class _Request:
+        messages = thread
+
+        def override(self, *, messages):
+            request = _Request()
+            request.messages = messages
+            return request
+
+    async def handler(request):
+        sent.extend(request.messages)
+
+    asyncio.run(VisionImageInjectionMiddleware().awrap_model_call(_Request(), handler))
+
+    assert sent[0].id == 'h1'
+    assert [part['type'] for part in sent[0].content] == (['text', 'image_url'] if vision else ['text', 'text'])
+    assert thread[0].content[1] == image

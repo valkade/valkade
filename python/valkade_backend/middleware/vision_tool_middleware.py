@@ -16,7 +16,10 @@ from valkade_backend.tools.workspace_image import (
     READ_WORKSPACE_IMAGE_NAME,
     VisionImagePayload,
     load_workspace_image,
+    _server_reports_no_vision,
 )
+
+IMAGE_NOT_SHOWN_TEXT = '[an image was here; the model running now cannot see images]'
 
 _VISION_TOOL_NAMES: frozenset[str] = frozenset({READ_WORKSPACE_IMAGE_NAME, BROWSER_SCREENSHOT_NAME})
 
@@ -128,6 +131,22 @@ def tool_responses_before_interjections(messages: list[AnyMessage]) -> list[AnyM
     return out
 
 
+def without_images(messages: list[AnyMessage]) -> list[AnyMessage]:
+    """``messages`` with a text in place of every image; the thread itself keeps them."""
+    out: list[AnyMessage] = []
+    for message in messages:
+        content = message.content
+        if isinstance(content, list) and any(_is_image(part) for part in content):
+            parts = [{'type': 'text', 'text': IMAGE_NOT_SHOWN_TEXT} if _is_image(part) else part for part in content]
+            message = message.model_copy(update={'content': parts})
+        out.append(message)
+    return out
+
+
+def _is_image(part: Any) -> bool:
+    return isinstance(part, dict) and part.get('type') in ('image_url', 'image')
+
+
 class VisionImageInjectionMiddleware(AgentMiddleware):
     """After ``read_workspace_image``, append a multimodal HumanMessage with the loaded image.
 
@@ -135,7 +154,8 @@ class VisionImageInjectionMiddleware(AgentMiddleware):
     is not visible here. The tool returns ``(summary, VisionImagePayload)`` as a ToolMessage
     artifact; we read that (or reload from args) and inject the image into the next model turn.
     Before each model call the batch is reordered so the images follow every tool response
-    (this also repairs checkpoints saved with the interleaved order).
+    (this also repairs checkpoints saved with the interleaved order). A text-only server gets the
+    conversation without the images a vision model saw earlier: it fails every request that has one.
     """
 
     async def awrap_model_call(
@@ -145,6 +165,8 @@ class VisionImageInjectionMiddleware(AgentMiddleware):
     ) -> Any:
         messages = list(request.messages)
         ordered = tool_responses_before_interjections(messages)
+        if _server_reports_no_vision():
+            ordered = without_images(ordered)
         if all(a is b for a, b in zip(ordered, messages)):
             return await handler(request)
         return await handler(request.override(messages=ordered))

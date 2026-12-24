@@ -33,6 +33,7 @@ from valkade_backend.llm.prompt_blocks import (
 )
 from valkade_backend.runtime.agent_shell import agent_shell_prompt_line
 from valkade_backend.session.state import get_active_connection, runtime_config
+from valkade_backend.session.user_events import NOTE_ROLE
 
 # Precompiled patterns for detecting "pseudo" tool syntax in plain model text.
 # Match both `<function=name>` and `<function name="name">` (and the parameter = form).
@@ -84,14 +85,20 @@ def is_user_turn(message: BaseMessage) -> bool:
 
 def session_to_messages(session: SessionState) -> list[BaseMessage]:
     """Map session.history entries to LangChain message objects for the LLM."""
+    return history_to_messages(session.history)
+
+
+def history_to_messages(history: list[dict[str, Any]]) -> list[BaseMessage]:
     result: list[BaseMessage] = []
-    for item in session.history:
+    for item in history:
         role = item.get('role', 'user')
         content: Any = item.get('content', '')
         if role == 'assistant':
             result.append(AIMessage(content=content))
         elif role == 'system':
             result.append(SystemMessage(content=content))
+        elif role == NOTE_ROLE:
+            result.append(HumanMessage(content=content))
         else:
             result.append(HumanMessage(content=content, additional_kwargs={USER_TURN_KEY: True}))
     return result

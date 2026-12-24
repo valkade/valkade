@@ -220,4 +220,19 @@
       </div>
     </div>
   </div>
+
+  <button
+    type="button"
+    class="home-assistant"
+    title="Open assistant"
+    aria-label="Open assistant"
+    (click)="openAssistant.emit()"
+  >
+    <!-- The assistant's own wave, at rest. -->
+    <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+      <path d="M2 12c3.2-9 6.6-9 10 0s6.8 9 10 0" />
+      <path d="M2 12c3.2-5 6.6-5 10 0s6.8 5 10 0" />
+      <path d="M2 12c3.2 4 6.6 4 10 0s6.8-4 10 0" />
+    </svg>
+  </button>
 </div>

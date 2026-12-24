@@ -414,6 +414,13 @@ const ANTHROPIC_API_UNAVAILABLE: AnthropicListModelsResult = {
   status: { configured: false, storage: 'none', keyHint: '', models: [] } satisfies AnthropicStatus,
 };
 
+/** `action` is the button's: `cancel`, or one that accepts. */
+export interface HitlAnsweredElsewhere {
+  conversationId: string;
+  requestId: string;
+  action: string;
+}
+
 @Injectable({ providedIn: 'root' })
 export class ElectronService {
   private static ttsPacketListenerWired = false;
@@ -442,6 +449,8 @@ export class ElectronService {
   private readonly agentQuestionSubject = new Subject<AgentQuestionMessage>();
   private readonly themeProposalSubject = new Subject<ThemeProposalMessage>();
   private readonly subagentStartedSubject = new Subject<SubagentStartedEvent>();
+  private readonly voiceClaimedElsewhereSubject = new Subject<void>();
+  private readonly hitlAnsweredElsewhereSubject = new Subject<HitlAnsweredElsewhere>();
   private readonly subagentResultsReadySubject = new Subject<SubagentResultsReadyEvent>();
   private readonly configSubject = new Subject<AppConfig>();
   private readonly themeLibrarySubject = new Subject<ValkAdeThemeDocument[]>();
@@ -514,6 +523,10 @@ export class ElectronService {
   /** The main agent spawned a sub-agent; main has already created its conversation row. */
   readonly subagentStarted$ = this.subagentStartedSubject.asObservable();
   /** Sub-agent reports wait for a parent conversation with no turn running (start one to deliver them). */
+  /** Another window turned its microphone on: this one must turn its own off. */
+  readonly voiceClaimedElsewhere$ = this.voiceClaimedElsewhereSubject.asObservable();
+  /** The assistant window answered a card while this window was hidden. */
+  readonly hitlAnsweredElsewhere$ = this.hitlAnsweredElsewhereSubject.asObservable();
   readonly subagentResultsReady$ = this.subagentResultsReadySubject.asObservable();
   readonly config$ = this.configSubject.asObservable();
   /** Full theme library (built-ins + user themes) after any mutation in main. */
@@ -684,6 +697,10 @@ export class ElectronService {
       this.flushPendingStreamBatch();
       this.zone.run(() => this.subagentStartedSubject.next(payload));
     });
+    this.api?.onVoiceClaimedElsewhere?.(() => this.zone.run(() => this.voiceClaimedElsewhereSubject.next()));
+    this.api?.onHitlAnsweredElsewhere?.((_event, conversationId, requestId, action) =>
+      this.zone.run(() => this.hitlAnsweredElsewhereSubject.next({ conversationId, requestId, action })),
+    );
     this.api?.onSubagentResultsReady?.((_event, payload) => {
       if (!payload || typeof payload !== 'object' || !payload.parentConversationId) {
         return;
@@ -1384,6 +1401,11 @@ export class ElectronService {
 
   abortTtsStream(): Promise<{ ok: boolean }> {
     return this.api?.abortTtsStream() ?? Promise.resolve({ ok: true });
+  }
+
+  /** Call when the microphone is turned on: turns off the other window's and preloads the engines. */
+  claimVoice(): void {
+    this.api?.claimVoice?.();
   }
 
   transcribe(audio: ArrayBuffer): Promise<string> {
@@ -2822,6 +2844,88 @@ export class ElectronService {
     };
     this.api?.onUpdaterState?.(handler);
     return () => this.api?.offUpdaterState?.(handler);
+  }
+
+  /** Open or focus the assistant window. */
+  openAssistantWindow(): void {
+    this.api?.openAssistantWindow?.();
+  }
+
+  /** From the assistant window: show, reveal or reopen the main window. */
+  openMainWindow(): void {
+    this.api?.openMainWindow?.();
+  }
+
+  assistantSnapshot(): Promise<import('@shared/types/assistant').AssistantSnapshot | null> {
+    return this.api?.assistantSnapshot?.() ?? Promise.resolve(null);
+  }
+
+  /** Newest `limit` moments before entry `before` (or the newest of all), oldest first. */
+  assistantLog(limit: number, before?: string): Promise<import('@shared/types/assistant').AssistantLogEntry[]> {
+    return this.api?.assistantLog?.(limit, before) ?? Promise.resolve([]);
+  }
+
+  assistantSend(
+    text: string,
+    options: import('@shared/types/assistant').AssistantSendOptions,
+  ): Promise<import('@shared/types/assistant').AssistantResult> {
+    return this.api?.assistantSend?.(text, options) ?? Promise.resolve({ ok: false, error: 'No Electron API' });
+  }
+
+  assistantStop(): Promise<import('@shared/types/assistant').AssistantResult> {
+    return this.api?.assistantStop?.() ?? Promise.resolve({ ok: false, error: 'No Electron API' });
+  }
+
+  assistantSetProject(projectId: string | null): Promise<import('@shared/types/assistant').AssistantResult> {
+    return this.api?.assistantSetProject?.(projectId) ?? Promise.resolve({ ok: false, error: 'No Electron API' });
+  }
+
+  assistantAnswer(
+    answer: import('@shared/types/assistant').AssistantApprovalAnswer,
+  ): Promise<import('@shared/types/assistant').AssistantResult> {
+    return this.api?.assistantAnswer?.(answer) ?? Promise.resolve({ ok: false, error: 'No Electron API' });
+  }
+
+  assistantSetAutoRun(on: boolean): Promise<import('@shared/types/assistant').AssistantResult> {
+    return this.api?.assistantSetAutoRun?.(on) ?? Promise.resolve({ ok: false, error: 'No Electron API' });
+  }
+
+  /** Unified diff of one file a turn changed; empty when it is no longer available. */
+  assistantEditDiff(turnId: string, relativePath: string): Promise<string> {
+    return this.api?.assistantEditDiff?.(turnId, relativePath) ?? Promise.resolve('');
+  }
+
+  /** What the assistant remembers, and whether memory is on. */
+  assistantMemories(): Promise<import('@shared/types/assistant').AssistantMemories> {
+    return this.api?.assistantMemories?.() ?? Promise.resolve({ ok: false, error: 'No Electron API' });
+  }
+
+  assistantMemoryEdit(id: string, text: string): Promise<import('@shared/types/assistant').AssistantResult> {
+    return this.api?.assistantMemoryEdit?.(id, text) ?? Promise.resolve({ ok: false, error: 'No Electron API' });
+  }
+
+  assistantMemoryRemove(id: string): Promise<import('@shared/types/assistant').AssistantResult> {
+    return this.api?.assistantMemoryRemove?.(id) ?? Promise.resolve({ ok: false, error: 'No Electron API' });
+  }
+
+  assistantMemoryOn(on: boolean): Promise<import('@shared/types/assistant').AssistantResult> {
+    return this.api?.assistantMemoryOn?.(on) ?? Promise.resolve({ ok: false, error: 'No Electron API' });
+  }
+
+  onAssistantChanged(callback: (snapshot: import('@shared/types/assistant').AssistantSnapshot) => void): () => void {
+    const handler = (_event: unknown, snapshot: import('@shared/types/assistant').AssistantSnapshot) => {
+      this.zone.run(() => callback(snapshot));
+    };
+    this.api?.onAssistantChanged?.(handler);
+    return () => this.api?.offAssistantChanged?.(handler);
+  }
+
+  onAssistantLogEntry(callback: (entry: import('@shared/types/assistant').AssistantLogEntry) => void): () => void {
+    const handler = (_event: unknown, entry: import('@shared/types/assistant').AssistantLogEntry) => {
+      this.zone.run(() => callback(entry));
+    };
+    this.api?.onAssistantLogEntry?.(handler);
+    return () => this.api?.offAssistantLogEntry?.(handler);
   }
 
   windowMinimize(): void {

@@ -84,6 +84,13 @@ export const CLAUDE_CLI_BRIDGE_SUBAGENT_TOOLS: readonly string[] = [
   'mcp__valkade__stop_subagent',
 ];
 
+/** The assistant's memory: bound by the bridge in its own conversation only, and never asked about. */
+export const CLAUDE_CLI_BRIDGE_MEMORY_TOOLS: readonly string[] = [
+  'mcp__valkade__search_memory',
+  'mcp__valkade__save_memory',
+  'mcp__valkade__forget_memory',
+];
+
 /** Integrated-browser reads (auto-allowed when Settings → Allow agent to use the browser is on). */
 export const CLAUDE_CLI_BRIDGE_BROWSER_READ_TOOLS: readonly string[] = [
   'mcp__valkade__browser_tabs',

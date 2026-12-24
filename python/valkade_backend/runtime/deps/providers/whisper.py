@@ -176,7 +176,7 @@ def _install_packages(py: Path) -> None:
     pip_cmd = (
         [str(py), '-m', 'pip', 'install', '-r', str(req)]
         if req.is_file()
-        else [str(py), '-m', 'pip', 'install', 'faster-whisper>=1.1,<2']
+        else [str(py), '-m', 'pip', 'install', 'faster-whisper>=1.1,<2', 'av<19']
     )
     try:
         pip = subprocess.run(

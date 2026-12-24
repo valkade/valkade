@@ -54,17 +54,15 @@
             <span>The log below shows what happened.</span>
           </div>
           <button type='button' class='deps-btn' (click)='backToList()'>Back to list</button>
-          @if (!downloadComingSoon(dep)) {
-            <button
-              type='button'
-              class='deps-btn deps-btn--primary'
-              [attr.data-tutorial]="isLlamaServer(dep) && retryIsDownload(dep) ? 'dependencies-llama-install' : null"
-              [disabled]='isBusy(dep.id)'
-              (click)='retry(dep)'
-            >
-              {{ retryIsDownload(dep) ? 'Retry' : 'Retry reinstall' }}
-            </button>
-          }
+          <button
+            type='button'
+            class='deps-btn deps-btn--primary'
+            [attr.data-tutorial]="isLlamaServer(dep) && retryIsDownload(dep) ? 'dependencies-llama-install' : null"
+            [disabled]='isBusy(dep.id)'
+            (click)='retry(dep)'
+          >
+            {{ retryIsDownload(dep) ? 'Retry' : 'Retry reinstall' }}
+          </button>
         </div>
       }
       <article
@@ -189,9 +187,6 @@
           <div class='deps-group' role='group' [attr.aria-label]='group.label'>
             <h4 class='deps-group__title'>
               {{ group.label }}
-              @if (group.comingSoon) {
-                <span class='deps-soon'>Coming soon</span>
-              }
             </h4>
             @for (dep of group.deps; track dep.id) {
               <article
@@ -351,29 +346,27 @@
                   @if (dep.state === 'error' && hasLog(dep)) {
                     <button type='button' class='deps-btn' (click)='viewLog(dep)'>View log</button>
                   }
-                  @if (!downloadComingSoon(dep)) {
-                    @if (showDownload(dep)) {
-                      <button
-                        type='button'
-                        class='deps-btn deps-btn--primary'
-                        [attr.data-tutorial]="isLlamaServer(dep) ? 'dependencies-llama-install' : null"
-                        [disabled]='isBusy(dep.id)'
-                        (click)='download(dep)'
-                      >
-                        Download
-                      </button>
-                    }
-                    @if (dep.state === 'installed' || dep.state === 'error') {
-                      <button
-                        type='button'
-                        class='deps-btn'
-                        [class.deps-btn--primary]="dep.state === 'installed' && (!!variantHint(dep) || !!channelHint(dep) || !!updateHint(dep))"
-                        [disabled]='isBusy(dep.id)'
-                        (click)='reinstall(dep)'
-                      >
-                        Reinstall
-                      </button>
-                    }
+                  @if (showDownload(dep)) {
+                    <button
+                      type='button'
+                      class='deps-btn deps-btn--primary'
+                      [attr.data-tutorial]="isLlamaServer(dep) ? 'dependencies-llama-install' : null"
+                      [disabled]='isBusy(dep.id)'
+                      (click)='download(dep)'
+                    >
+                      Download
+                    </button>
+                  }
+                  @if (dep.state === 'installed' || dep.state === 'error') {
+                    <button
+                      type='button'
+                      class='deps-btn'
+                      [class.deps-btn--primary]="dep.state === 'installed' && (!!variantHint(dep) || !!channelHint(dep) || !!updateHint(dep))"
+                      [disabled]='isBusy(dep.id)'
+                      (click)='reinstall(dep)'
+                    >
+                      Reinstall
+                    </button>
                   }
                   @if (dep.canDelete && dep.state !== 'missing') {
                     <button

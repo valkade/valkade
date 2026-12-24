@@ -81,21 +81,18 @@ interface DependencyGroupDef {
   id: string;
   label: string;
   ids: readonly DependencyId[];
-  /** Whole group can't be downloaded yet; shown once on the group header. */
-  comingSoon?: boolean;
 }
 
 export interface DependencyGroup {
   id: string;
   label: string;
-  comingSoon: boolean;
   deps: DependencyInfo[];
 }
 
 const DEPENDENCY_GROUPS: readonly DependencyGroupDef[] = [
   { id: 'required', label: 'Required', ids: ['llama-server'] },
   { id: 'lsp', label: 'Language servers', ids: ['java-lsp', 'gdls', 'rust-analyzer', 'vtsls'] },
-  { id: 'voice', label: 'Voice', ids: ['kokoro', 'whisper'], comingSoon: true },
+  { id: 'voice', label: 'Voice', ids: ['kokoro', 'whisper'] },
 ];
 
 /** Bucket the reported list into display groups; ids no group claims land in "Other". */
@@ -104,11 +101,10 @@ export function groupDependencies(deps: readonly DependencyInfo[]): DependencyGr
   const out: DependencyGroup[] = DEPENDENCY_GROUPS.map((g) => ({
     id: g.id,
     label: g.label,
-    comingSoon: g.comingSoon ?? false,
     deps: g.ids.map((id) => deps.find((d) => d.id === id)).filter((d): d is DependencyInfo => !!d),
   }));
   const other = deps.filter((d) => !claimed.has(d.id));
-  if (other.length) out.push({ id: 'other', label: 'Other', comingSoon: false, deps: other });
+  if (other.length) out.push({ id: 'other', label: 'Other', deps: other });
   return out.filter((g) => g.deps.length > 0);
 }
 
@@ -364,11 +360,6 @@ export class Dependencies implements OnInit, OnDestroy {
 
   protected isKokoro(dep: DependencyInfo): boolean {
     return dep.id === KOKORO_ID;
-  }
-
-  /** Kokoro/Whisper installs are parked while voice chat is unavailable. */
-  protected downloadComingSoon(dep: DependencyInfo): boolean {
-    return this.isKokoro(dep) || this.isWhisper(dep);
   }
 
   protected whisperSizeFor(dep: DependencyInfo): string {
@@ -766,7 +757,6 @@ export class Dependencies implements OnInit, OnDestroy {
   }
 
   protected async download(dep: DependencyInfo): Promise<void> {
-    if (this.downloadComingSoon(dep)) return;
     this.lastAction.set(dep.id, 'download');
     const channel = this.installChannel(dep);
     const action = channel
@@ -778,7 +768,6 @@ export class Dependencies implements OnInit, OnDestroy {
   }
 
   protected async reinstall(dep: DependencyInfo): Promise<void> {
-    if (this.downloadComingSoon(dep)) return;
     this.lastAction.set(dep.id, 'reinstall');
     const channel = this.installChannel(dep);
     const action = channel

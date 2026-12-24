@@ -3245,3 +3245,29 @@ async def test_subagent_reports_are_capped_each(session: SessionState) -> None:
     assert 'b-start' in text and 'b-end' in text
     assert 'chars omitted' in text
     assert len(text) < 0.2 * 20_000 * 3.2 * 2 + 800
+
+
+@pytest.mark.parametrize('kept_thread', [False, True])
+async def test_a_long_conversation_moves_to_a_model_with_a_small_window(session: SessionState, kept_thread: bool) -> None:
+    """After a switch the whole past arrives at once, as text (or appended to a kept thread)."""
+    window = small_window(session)
+    set_window(window)
+    rows: list[dict[str, Any]] = []
+    for i in range(60):
+        rows += [{'role': 'user', 'content': f'question {i}'}, {'role': 'assistant', 'content': f'answer {i} ' + 'x' * 2000}]
+    server = MockServer([text_reply('first'), text_reply('done')], n_ctx=window)
+    if kept_thread:
+        await composer_turn(server, 'opening')
+        session.missed_history = list(rows)
+    else:
+        server.script.pop(0)
+    session.history.extend(rows)
+    outcome = LangGraphWorkerOutcome()
+
+    await composer_turn(server, 'now this', outcome=outcome)
+
+    assert outcome.state == AgentLoopOutcome.COMPLETED
+    assert server.overflows == 0
+    sent = json.dumps(server.requests[-1]['messages'])
+    assert 'now this' in sent and 'answer 59' in sent
+    assert 'answer 0 ' not in sent

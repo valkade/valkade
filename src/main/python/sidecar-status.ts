@@ -4,21 +4,32 @@ import { mainState } from '../state';
 /** `starting` from launch: the main window opens before the sidecar is spawned. */
 let state: SidecarStartupState = 'starting';
 
+const listeners = new Set<() => void>();
+
+export function onSidecarStartupStateChange(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
 export function getSidecarStartupState(): SidecarStartupState {
   return state;
 }
 
-/** Records the state and tells the main window, which holds the workspace UI back while `starting`. */
+/** Records the state and tells the main window (it holds the workspace UI back while `starting`) and the assistant. */
 export function setSidecarStartupState(next: SidecarStartupState): void {
   if (next === state) return;
   state = next;
-  try {
-    const win = mainState.mainWindow;
-    if (win && !win.isDestroyed()) {
-      win.webContents.send('sidecar:startup-state', next);
+  for (const win of [mainState.mainWindow, mainState.assistantWindow]) {
+    try {
+      if (win && !win.isDestroyed()) {
+        win.webContents.send('sidecar:startup-state', next);
+      }
+    } catch {
+      /* window closing */
     }
-  } catch {
-    /* window closing */
+  }
+  for (const listener of listeners) {
+    listener();
   }
 }
 

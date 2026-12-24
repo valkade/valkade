@@ -9,6 +9,31 @@ import type { RendererSend } from './chat-stream-payload';
  */
 const renderers = new Map<string, RendererSend>();
 
+/** `conversationId` is the conversation whose renderer got the event (a parent's, for its sub-agents). */
+export type ConversationEventListener = (conversationId: string, channel: string, args: readonly unknown[]) => void;
+
+const eventListeners = new Set<ConversationEventListener>();
+
+/** Watch what every conversation's renderer is sent (main keeps the assistant's work log this way). */
+export function onConversationEvent(listener: ConversationEventListener): () => void {
+  eventListeners.add(listener);
+  return () => eventListeners.delete(listener);
+}
+
+function observed(conversationId: string, send: RendererSend): RendererSend {
+  return (channel, ...args) => {
+    send(channel, ...args);
+    for (const listener of eventListeners) {
+      try {
+        listener(conversationId, channel, args);
+      } catch (err) {
+        // A watcher must never cost the renderer the rest of its stream.
+        console.error('[Chat] conversation event listener failed:', err);
+      }
+    }
+  };
+}
+
 /** The main window's renderer (the bridge mirrors these sends to its tabs). */
 export function sendToMainWindow(channel: string, ...args: unknown[]): void {
   const win = mainState.mainWindow;
@@ -56,14 +81,19 @@ export function replyToTurnRenderer(event: Electron.IpcMainEvent): RendererSend 
 
 /** Remember the renderer of a chat turn (called for every `message` IPC); returns its send. */
 export function rememberConversationRenderer(conversationId: string, event: Electron.IpcMainEvent): RendererSend {
-  const send = replyToTurnRenderer(event);
-  renderers.set(conversationId, send);
-  return send;
+  return registerConversationRenderer(conversationId, replyToTurnRenderer(event));
+}
+
+/** Deliver a conversation's events to `send`: a window's renderer, or main itself for the assistant. */
+export function registerConversationRenderer(conversationId: string, send: RendererSend): RendererSend {
+  const watched = observed(conversationId, send);
+  renderers.set(conversationId, watched);
+  return watched;
 }
 
 /** Where to deliver events about `conversationId`: its last turn's renderer, else the main window. */
 export function conversationRenderer(conversationId: string): RendererSend {
-  return renderers.get(conversationId) ?? sendToMainWindow;
+  return renderers.get(conversationId) ?? observed(conversationId, sendToMainWindow);
 }
 
 export function forgetConversationRenderer(conversationId: string): void {

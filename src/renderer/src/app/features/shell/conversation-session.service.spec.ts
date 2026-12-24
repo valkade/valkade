@@ -16,7 +16,7 @@ import type {
 import { SecretValue } from '@shared/index';
 import { ElectronService } from '../../core/electron.service';
 import { TtsPlaybackService } from '../../core/tts-playback.service';
-import { ConversationSessionService } from './conversation-session.service';
+import { ANSWERED_IN_ASSISTANT, ConversationSessionService } from './conversation-session.service';
 import { STALE_HITL_SUMMARY } from './abandon-stale-hitl';
 
 function localLlamaConfig(modelId = 'local-model'): AppConfig {
@@ -1040,5 +1040,39 @@ describe('ConversationSessionService', () => {
       await service.loadConversation('a', 'ws-1');
       expect(service.composerFor('a').draft).toBe('not stored yet');
     });
+  });
+});
+
+describe('a card answered in the assistant window', () => {
+  const card = (requestId: string) => ({
+    role: 'accept_command' as const,
+    payload: { requestId, commandText: 'npm test' } as unknown as AcceptCommandPayload,
+    reviewStatus: 'pending' as const,
+  });
+
+  it.each([
+    [true, 'cancelled'],
+    [false, 'complete'],
+  ])('is stored as answered in a conversation that is not open (cancelled: %s)', async (cancelled, status) => {
+    TestBed.resetTestingModule();
+    const saveConversation = vi.fn(async (_conv: Conversation) => undefined);
+    const mock = mockElectron({
+      saveConversation,
+      readConversationFromDisk: async (id: string) =>
+        ({ id, title: 'Other', workspaceId: 'ws-1', messages: [card('r1'), card('r2')] }) as unknown as Conversation,
+    });
+    TestBed.configureTestingModule({
+      providers: [
+        ConversationSessionService,
+        { provide: ElectronService, useValue: mock.electron },
+        { provide: TtsPlaybackService, useValue: {} },
+      ],
+    });
+    await TestBed.inject(ConversationSessionService).settleBackgroundCard('other', 'r1', cancelled);
+    expect(saveConversation).toHaveBeenCalledTimes(1);
+    expect(saveConversation.mock.calls[0][0].messages).toMatchObject([
+      { reviewStatus: status, reviewSummary: ANSWERED_IN_ASSISTANT },
+      { reviewStatus: 'pending' },
+    ]);
   });
 });

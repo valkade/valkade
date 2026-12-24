@@ -1,0 +1,240 @@
+<div class="ground">
+  <!-- A drag area gets no pointer events, so the strip along the very top edge is what notices the pointer. -->
+  <div class="chrome">
+    <div class="chrome__edge"></div>
+    <div class="chrome__buttons">
+      <button type="button" aria-label="Minimize" title="Minimize" (click)="minimize()">
+        <lucide-icon name="minus" [size]="16" />
+      </button>
+      <button
+        type="button"
+        [attr.aria-label]="maximized() ? 'Restore' : 'Maximize'"
+        [title]="maximized() ? 'Restore' : 'Maximize'"
+        (click)="toggleMaximize()"
+      >
+        <lucide-icon [name]="maximized() ? 'copy' : 'square'" [size]="13" />
+      </button>
+      <button type="button" class="chrome__close" aria-label="Close" title="Close" (click)="close()">
+        <lucide-icon name="x" [size]="17" />
+      </button>
+    </div>
+  </div>
+
+  <main class="one" [style.width.px]="width()">
+    @if (state.shelf(); as label) {
+      <button type="button" class="shelf" [title]="'Bring back: ' + label" (click)="state.unshelve()">
+        <span>{{ label }}</span>
+      </button>
+    }
+
+    <div class="sheet">
+      <div
+        class="stage"
+        [class.stage--open]="state.view() !== null"
+        [style.height.px]="stageHeight()"
+        [attr.inert]="state.view() ? null : ''"
+      >
+        <div class="stage__inner" [style.width.px]="width()">
+          @if (hasHeader()) {
+            <header class="stage__header">
+              <h1 [class.unseen]="!headingShown()">{{ heading() }}</h1>
+              @if (other(); as item) {
+                <button type="button" class="link" (click)="state.showOther()">
+                  {{ item.kind === 'edits' ? 'See the changes' : 'Read the reply' }}
+                </button>
+              }
+              <button
+                type="button"
+                class="round round--small"
+                aria-label="Put away"
+                title="Put away"
+                (click)="state.shelve()"
+              >
+                <lucide-icon name="chevron-down" [size]="19" />
+              </button>
+            </header>
+          }
+          <div class="stage__body">
+            @if (stage(); as view) {
+              <div #content class="content content--{{ view.kind }}">
+                @switch (view.kind) {
+                  @case ('shown') {
+                    @if (view.item.kind === 'reply') {
+                      <app-assistant-reply [markdown]="view.item.markdown" />
+                    } @else {
+                      <app-assistant-edits [edits]="view.item" />
+                    }
+                  }
+                  @case ('text') {
+                    @if (view.markdown) {
+                      <app-assistant-reply [markdown]="view.text" />
+                    } @else {
+                      <p class="words">{{ view.text }}</p>
+                    }
+                  }
+                  @case ('timeline') {
+                    <app-assistant-timeline
+                      [entries]="state.entries()"
+                      [selectedId]="state.selected()?.id ?? null"
+                      [hasOlder]="state.hasOlder()"
+                      [loading]="state.logLoading()"
+                      [failed]="state.logProblem()"
+                      (choose)="state.select($event)"
+                      (older)="state.loadOlder()"
+                    />
+                  }
+                  @case ('projects') {
+                    <ul class="projects">
+                      @for (project of state.snapshot()?.projects ?? []; track project.id) {
+                        @let current = project.id === state.snapshot()?.project?.id;
+                        <li>
+                          <button type="button" [attr.aria-current]="current" (click)="state.chooseProject(project.id)">
+                            <span>{{ project.name }}</span>
+                            @if (current) {
+                              <lucide-icon name="check" [size]="17" />
+                            }
+                          </button>
+                        </li>
+                      }
+                      <li class="projects__main">
+                        <button type="button" (click)="state.openMain()">
+                          <span>Open ValkAde</span>
+                          <lucide-icon name="external-link" [size]="16" />
+                        </button>
+                      </li>
+                    </ul>
+                  }
+                  @case ('memory') {
+                    <app-assistant-memory [version]="state.memoryVersion()" />
+                  }
+                  @case ('approval') {
+                    <app-assistant-approval
+                      [approval]="view.approval"
+                      [busy]="state.answering()"
+                      [problem]="state.answerProblem()"
+                      (answer)="state.answer($event)"
+                    />
+                  }
+                  @case ('closing') {
+                    <section class="closing" role="group" aria-labelledby="closing-question">
+                      <h2 id="closing-question">{{ closeQuestion(view.runningAgents) }}</h2>
+                      <div>
+                        <button type="button" class="closing__stop" (click)="state.answerClose(true)">
+                          Stop and quit
+                        </button>
+                        <button type="button" (click)="state.answerClose(false)">Keep working</button>
+                      </div>
+                    </section>
+                  }
+                }
+              </div>
+            }
+          </div>
+        </div>
+      </div>
+
+      <div class="wave" [style.height.px]="waveHeight()">
+        <app-strands-wave [level]="level" [speaker]="speaker" [running]="waving()" />
+      </div>
+
+      <div #row class="speech" [class.speech--typing]="state.typing()" [class.speech--asking]="state.asking()">
+        <div class="words-area">
+          <textarea
+            #field
+            class="field"
+            rows="1"
+            aria-label="Message"
+            placeholder="Ask or tell me something"
+            [attr.tabindex]="state.typing() ? 0 : -1"
+            [value]="state.draft()"
+            (input)="onFieldInput($event)"
+            (focus)="state.startTyping()"
+            (blur)="onFieldBlur()"
+            (keydown)="onFieldKeydown($event)"
+          ></textarea>
+          @if (!state.typing()) {
+            <button type="button" class="say say--{{ state.line().tone }}" title="Click to type" (click)="startTyping()">
+              <span #say class="say__text">{{ state.line().text }}</span>
+            </button>
+            @let inTimeline = state.opened() === 'timeline' && !state.asking();
+            @if (canExpand() || state.projectLabel() || inTimeline) {
+              <div class="under">
+                @if (state.projectLabel(); as project) {
+                  <button type="button" class="link link--project" title="Switch project" (click)="openProjects()">
+                    {{ project }}
+                  </button>
+                }
+                @if (canExpand()) {
+                  <button type="button" class="link" (click)="state.openText()">Show all</button>
+                }
+                @if (inTimeline) {
+                  <button type="button" class="link link--quiet" (click)="state.openMemory()">What I remember</button>
+                }
+              </div>
+            }
+          }
+        </div>
+
+        @if (state.opened() === 'timeline' && !state.asking() && state.selected()?.shown?.length) {
+          <button type="button" class="pill" (click)="state.bringBack()">Bring it back</button>
+        } @else if (state.line().action === 'open-main' && !state.typing()) {
+          <button type="button" class="pill" (click)="state.openMain()">Open ValkAde</button>
+        }
+
+        <div class="controls">
+          @let autoRun = state.snapshot()?.autoRun ?? false;
+          <button
+            type="button"
+            class="round"
+            [class.round--on]="autoRun"
+            [class.round--named]="autoRun"
+            [attr.aria-pressed]="autoRun"
+            [disabled]="!state.snapshot()"
+            aria-label="Auto Run"
+            [title]="
+              autoRun
+                ? 'Auto Run is on: commands, web requests and MCP tools run without asking'
+                : 'Auto Run: let commands, web requests and MCP tools run without asking'
+            "
+            (click)="state.toggleAutoRun()"
+          >
+            <lucide-icon name="zap" [size]="19" />
+            @if (autoRun) {
+              <span>Auto Run</span>
+            }
+          </button>
+          <button
+            type="button"
+            class="round"
+            [class.round--on]="state.micOn()"
+            [attr.aria-label]="micLabel()"
+            [title]="micLabel()"
+            (click)="state.toggleMic()"
+          >
+            <lucide-icon name="mic" [size]="20" />
+          </button>
+          @if (state.running() && state.opened() !== 'timeline') {
+            <button type="button" class="round" aria-label="Stop" title="Stop" (click)="state.stop()">
+              <lucide-icon name="square" [size]="16" class="stop" />
+            </button>
+          } @else {
+            <button
+              type="button"
+              class="round"
+              [class.round--on]="state.opened() === 'timeline'"
+              [attr.aria-pressed]="state.opened() === 'timeline'"
+              aria-label="Timeline"
+              title="Timeline"
+              (click)="state.toggleTimeline()"
+            >
+              <lucide-icon name="history" [size]="20" />
+            </button>
+          }
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <p class="unseen" aria-live="polite">{{ announcement() }}</p>
+</div>
+<app-diagram-viewer />

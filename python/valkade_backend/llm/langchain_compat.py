@@ -120,16 +120,20 @@ def reasoning_details_text(items: Any) -> str:
     return ''.join(parts)
 
 
-def _compaction_blocks_as_text(content: list[Any]) -> list[Any]:
+def _without_claude_only_blocks(content: list[Any]) -> list[Any]:
     """``content`` with Claude ``compaction`` blocks as text blocks (one without a summary is left out).
 
-    An OpenAI-compatible server rejects a content part of a type it does not know. The same list when it
+    ``redacted_thinking`` goes: LangChain drops ``thinking`` itself, but passes this one on. An
+    OpenAI-compatible server rejects a content part of a type it does not know. The same list when it
     holds no such block.
     """
-    if not any(isinstance(block, dict) and block.get('type') == 'compaction' for block in content):
+    claude_only = ('compaction', 'redacted_thinking')
+    if not any(isinstance(block, dict) and block.get('type') in claude_only for block in content):
         return content
     out: list[Any] = []
     for block in content:
+        if isinstance(block, dict) and block.get('type') == 'redacted_thinking':
+            continue
         if not (isinstance(block, dict) and block.get('type') == 'compaction'):
             out.append(block)
         elif isinstance(block.get('content'), str) and block['content']:
@@ -225,7 +229,7 @@ def install_langchain_reasoning_content_compat() -> None:
         A thread that Claude compacted keeps its ``compaction`` blocks; here they go out as their summary text.
         """
         if isinstance(message, AIMessage) and isinstance(message.content, list):
-            content = _compaction_blocks_as_text(message.content)
+            content = _without_claude_only_blocks(message.content)
             if content is not message.content:
                 message = message.model_copy(update={'content': content or ''})
         out = _orig_message_to_dict(message, *args, **kwargs)
@@ -240,6 +244,18 @@ def install_langchain_reasoning_content_compat() -> None:
         return out
 
     lc_openai_base._convert_message_to_dict = _convert_message_to_dict
+
+    _orig_request_payload = lc_openai_base.BaseChatOpenAI._get_request_payload
+
+    def _get_request_payload(self: Any, *args: Any, **kwargs: Any) -> dict:
+        """Wrap payload builder: OpenAI's own API rejects the ``reasoning_details`` a thread from OpenRouter carries."""
+        payload = _orig_request_payload(self, *args, **kwargs)
+        if 'api.openai.com' in (self.openai_api_base or 'api.openai.com'):
+            for message in payload.get('messages') or []:
+                message.pop('reasoning_details', None)
+        return payload
+
+    lc_openai_base.BaseChatOpenAI._get_request_payload = _get_request_payload  # type: ignore[method-assign]
 
     _orig_chat_result = ChatOpenAI._create_chat_result
 

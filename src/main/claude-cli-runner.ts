@@ -31,7 +31,9 @@ import {
   CLAUDE_CLI_BRIDGE_READ_TOOLS,
   CLAUDE_CLI_BRIDGE_BROWSER_ACTION_TOOLS,
   CLAUDE_CLI_BRIDGE_BROWSER_READ_TOOLS,
+  CLAUDE_CLI_BRIDGE_MEMORY_TOOLS,
   CLAUDE_CLI_BRIDGE_SUBAGENT_TOOLS,
+  ASSISTANT_CONVERSATION_ID,
   DEFAULT_CLAUDE_CLI_MODEL_ID,
   claudePlanSteps,
   findClaudeCliModel,
@@ -52,7 +54,12 @@ import {
 } from './claude-cli-turn-snapshot';
 import { rememberClaudeCliPlanFile } from './claude-cli-plan-files';
 import { ClaudeCliPlanTracker, clearClaudeCliSessionTasks, describeClaudeTaskCall } from './claude-cli-plan-tracker';
-import { getClaudeCliSessionId, setClaudeCliSessionId } from './conversations-db';
+import {
+  deleteClaudeCliSessionId,
+  getAssistantSetting,
+  getClaudeCliSessionId,
+  setClaudeCliSessionId,
+} from './conversations-db';
 import { getPythonSidecarToken, pythonControlFetch } from './python/http-client';
 
 import { decodeWorkspaceFileContent } from './utils/workspace-file-encoding';
@@ -87,6 +94,10 @@ export interface ClaudeCliTurnOptions {
   userMessageId: string;
   message: string;
   structuredContent?: readonly Record<string, unknown>[];
+  /** What was said while another engine ran the conversation; goes ahead of the message, over stdin. */
+  conversationRecord?: string;
+  /** Called once the model answers, so once it has read what was sent (a failed start never gets here). */
+  onModelReply?: () => void;
   provider: LlmProviderConfig;
   modelOverride?: string;
   effortOverride?: string;
@@ -752,6 +763,8 @@ export function buildClaudeCliArgs(opts: {
   mcpConfigPath?: string | null;
   /** True when ValkAde MCP bridge is attached (as opposed to an empty strict MCP config file). */
   mcpBridgeAttached?: boolean;
+  /** The assistant's conversation with memory on: the bridge has its memory tools, which run without a card. */
+  memoryTools?: boolean;
   /** Whether Settings → Subagents allows the main agent to spawn ValkAde sub-agents. */
   subagentsEnabled?: boolean;
   /** Present when running an ephemeral sub-agent turn (enforces role tools & strict isolation). */
@@ -879,6 +892,9 @@ export function buildClaudeCliArgs(opts: {
     }
     if (browserBridge) {
       allowedBridge.push(...CLAUDE_CLI_BRIDGE_BROWSER_READ_TOOLS);
+    }
+    if (!isSubagent && opts.memoryTools) {
+      allowedBridge.push(...CLAUDE_CLI_BRIDGE_MEMORY_TOOLS);
     }
     if (allowedBridge.length > 0) {
       args.push('--allowedTools', allowedBridge.join(','));
@@ -1038,6 +1054,12 @@ export function buildClaudeCliArgs(opts: {
           '- Use `spawn_subagent`, `wait_for_subagents`, and `stop_subagent` to delegate independent work to ValkAde sub-agents (including any configured roles described on `spawn_subagent`). If background sub-agents are still running and you have no other work, end your turn instead of polling `wait_for_subagents` in a loop — ValkAde automatically resumes you when their reports arrive.',
         );
       }
+    }
+    if (!isSubagent && opts.memoryTools) {
+      bridgeLines.push(
+        '- Your memory of this user is `search_memory`, `save_memory` and `forget_memory`, whatever model answers; do not keep one in files. ' +
+          'Save when the user states a lasting preference or a decision, leaves work unfinished, or asks you to remember something.',
+      );
     }
     if (browserBridge) {
       bridgeLines.push(
@@ -2163,6 +2185,14 @@ function parseUsageTokens(raw: unknown): { promptTokens: number; outputTokens: n
   return { promptTokens, outputTokens: outTok };
 }
 
+/** Output of the model itself; Claude Code reports a failed request as an assistant message too. */
+function isModelOutput(msg: Record<string, unknown>): boolean {
+  if (msg['type'] === 'stream_event') {
+    return true;
+  }
+  return msg['type'] === 'assistant' && (msg['message'] as { model?: unknown } | undefined)?.model !== '<synthetic>';
+}
+
 /** Execute one chat or sub-agent turn through the local Claude Code CLI and return a full summary. */
 export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): Promise<ClaudeCliTurnSummary> {
   const isSubagent = Boolean(opts.subagent);
@@ -2292,6 +2322,7 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
     workspaceNotes: opts.workspaceNotes,
     mcpConfigPath,
     mcpBridgeAttached,
+    memoryTools: opts.conversationId === ASSISTANT_CONVERSATION_ID && getAssistantSetting('memory') !== 'off',
     subagentsEnabled: opts.subagentsEnabled,
     subagent: opts.subagent,
     forwardedMcpServerKeys: mcpBridgeAttached ? forwardedMcpServers.map((server) => server.key) : [],
@@ -2308,7 +2339,12 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
       subagent: opts.subagent,
     });
 
-  const env = { ...buildClaudeCliEnv(settings.configDir), ...(ttyTurn?.env ?? {}) };
+  const env = {
+    ...buildClaudeCliEnv(settings.configDir),
+    ...(ttyTurn?.env ?? {}),
+    // The assistant remembers in one place, which the user can see and clear, not in Claude Code's own files.
+    ...(opts.conversationId === ASSISTANT_CONVERSATION_ID ? { CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' } : {}),
+  };
   const cwd = opts.workspaceRoot?.trim() || homedir();
 
   let snapshot: ClaudeCliTurnSnapshot | null = null;
@@ -2348,11 +2384,13 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
 
     // Prepare user content (including reading attached workspace images) BEFORE spawning so
     // child error/close listeners are attached synchronously with zero await window.
-    const userContent = await buildClaudeUserMessageContent(
-      opts.message,
-      opts.structuredContent,
-      opts.workspaceRoot,
-    );
+    const said = await buildClaudeUserMessageContent(opts.message, opts.structuredContent, opts.workspaceRoot);
+    const userContent = opts.conversationRecord
+      ? [
+          { type: 'text', text: opts.conversationRecord },
+          ...(typeof said === 'string' ? [{ type: 'text', text: said }] : said),
+        ]
+      : said;
 
     if (opts.signal.aborted) {
       return { outcome: 'aborted', finalText: '', partialText: '', errorDetail: '', touchedPaths: [] };
@@ -2379,6 +2417,11 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
       opts.emit({ type: 'chunk', delta });
     };
     let turnFailed = false;
+    let modelReplied = false;
+    let sessionGone = false;
+    const noteSessionGone = (text: string): void => {
+      sessionGone ||= Boolean(existingSessionId) && /no conversation found/i.test(text);
+    };
     let batchSeq = 0;
     let currentBatchId = '';
     // Claude Code `result.usage` is a cumulative sum across every API call in the turn.
@@ -2977,6 +3020,11 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
         beginFollowUp();
       }
 
+      if (!modelReplied && !parentToolUseId && isModelOutput(msg)) {
+        modelReplied = true;
+        opts.onModelReply?.();
+      }
+
       if (type === 'control_request') {
         await handleControlRequest(msg);
         return;
@@ -3329,6 +3377,7 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
         const streamedReplyText = accumulatedText.slice(replyStart).trim();
         if (isError) {
           turnFailed = true;
+          noteSessionGone(`${resultText}\n${JSON.stringify(msg['errors'] ?? '')}`);
           const detail = resultText || 'Claude Code returned an error.';
           errorDetail = detail;
           opts.emit({
@@ -3439,6 +3488,11 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
     }
 
     if (turnFailed || (!replyDone && exitCode !== 0)) {
+      noteSessionGone(stderrBuf);
+      if (sessionGone) {
+        // Claude Code deletes sessions it has not used for a while: the next turn starts a new one.
+        deleteClaudeCliSessionId(opts.conversationId);
+      }
       if (!turnFailed) {
         const msg = stderrBuf.trim() || `Claude Code exited with code ${exitCode ?? 'unknown'}.`;
         errorDetail = msg;

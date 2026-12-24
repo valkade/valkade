@@ -1,0 +1,113 @@
+.files {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.file {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  width: 100%;
+  min-height: 2.5rem;
+  padding: 0.35rem 0.75rem 0.35rem 0.5rem;
+  border: 0;
+  border-radius: 12px !important;
+  background: none;
+  color: var(--t-fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.file:hover {
+  background: color-mix(in srgb, var(--t-fg) 7%, transparent);
+}
+
+.file:focus-visible {
+  outline: 2px solid var(--t-primary);
+  outline-offset: -2px;
+}
+
+.file__chevron {
+  flex: none;
+  color: var(--t-text-muted);
+  transition: transform 0.2s;
+}
+
+.file__chevron--open {
+  transform: rotate(90deg);
+}
+
+/* A long path loses the start of its folder, never the file name. */
+.file__path {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  font-family: var(--t-font-code-override, var(--t-font-mono));
+  font-size: 0.9rem;
+}
+
+.file__folder {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--t-text-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file__name {
+  flex: 0 1 auto;
+  min-width: 40%;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file__folder:empty + .file__name {
+  min-width: 0;
+}
+
+.file__counts {
+  display: flex;
+  flex: none;
+  gap: 0.6rem;
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.file__added {
+  color: var(--t-success);
+}
+
+.file__removed {
+  color: var(--t-danger);
+}
+
+.file__note {
+  margin: 0;
+  padding: 0.5rem 0.75rem 0.9rem 2.1rem;
+  color: var(--t-text-muted);
+  font-size: 0.9rem;
+}
+
+/* The component itself scrolls, so the diff does not need a scroll area inside it. */
+:host ::ng-deep app-tool-edit-diff .tool-edit-diff {
+  margin: 0.15rem 0 0.75rem;
+  border-radius: 12px !important;
+}
+
+:host ::ng-deep app-tool-edit-diff .tool-edit-diff__grid {
+  max-height: none;
+  padding: 0.6rem 0;
+  font-size: 0.8rem;
+  line-height: 1.6;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .file__chevron {
+    transition: none;
+  }
+}

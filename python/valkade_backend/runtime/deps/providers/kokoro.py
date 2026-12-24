@@ -6,7 +6,7 @@ import logging
 import subprocess
 from pathlib import Path
 
-from valkade_backend.runtime.deps.download import marker_with_legacy_fallback
+from valkade_backend.runtime.deps.download import marker_with_legacy_fallback, run_streaming
 from valkade_backend.runtime.deps.paths import (
     get_runtime_python_dir,
     requirements_kokoro_pypi,
@@ -22,6 +22,10 @@ SIZE_HINT = '~1–2 GB (CPU PyTorch + Kokoro)'
 MARKER_NAME = '.valkade-kokoro-ready'
 #: Pre-rename marker; read when the venv has no :data:`MARKER_NAME` yet.
 LEGACY_MARKER_NAME = '.clara-kokoro-ready'
+
+# No tags are published: pinned to the commits scripts/setup-python.mjs uses. Keep both in step.
+MISAKI_GIT = 'git+https://github.com/hexgrad/misaki.git@fba1236595f2d2bf21d414ba6e57d25256afada3'
+KOKORO_GIT = 'git+https://github.com/hexgrad/kokoro.git@dfb907a02bba8152ca444717ca5d78747ccb4bec'
 
 
 def _marker_path() -> Path:
@@ -82,6 +86,33 @@ def status() -> dict:
     }
 
 
+def _pip(py: Path, *args: str) -> None:
+    run_streaming([str(py), '-m', 'pip', 'install', *args], dep_id=DEP_ID, label='pip install')
+
+
+def _python_version(py: Path) -> tuple[int, int]:
+    out = subprocess.run(
+        [str(py), '-c', 'import sys; print(*sys.version_info[:2])'],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    ).stdout.split()
+    return int(out[0]), int(out[1])
+
+
+def _install_from_git(py: Path) -> None:
+    """Same steps and pins as ``scripts/setup-python.mjs``.
+
+    Kokoro goes in without its dependencies: the ones it declares pull a spaCy with no wheel here.
+    """
+    _pip(py, 'spacy>=3.8.14')
+    _pip(py, MISAKI_GIT)
+    _pip(py, 'num2words', 'phonemizer-fork', 'espeakng-loader', 'attrs')
+    _pip(py, '--no-deps', KOKORO_GIT)
+    _pip(py, 'huggingface-hub', 'loguru', 'numpy', 'transformers')
+
+
 def install(*, force: bool = False) -> dict:
     logger.info('install kokoro force=%s', force)
     # Ensure runtime venv exists first.
@@ -102,53 +133,15 @@ def install(*, force: bool = False) -> dict:
             return st
 
     PROGRESS.emit(DEP_ID, 'installing', message='Installing CPU PyTorch…')
-    torch = subprocess.run(
-        [
-            str(py),
-            '-m',
-            'pip',
-            'install',
-            'torch',
-            '--index-url',
-            'https://download.pytorch.org/whl/cpu',
-        ],
-        capture_output=True,
-        text=True,
-    )
-    if torch.returncode != 0:
-        raise RuntimeError(f'torch install failed:\n{torch.stderr or torch.stdout}')
+    _pip(py, 'torch', '--index-url', 'https://download.pytorch.org/whl/cpu')
 
-    req = requirements_kokoro_pypi()
     PROGRESS.emit(DEP_ID, 'installing', message='Installing Kokoro…')
-    if req.is_file():
-        kokoro = subprocess.run(
-            [str(py), '-m', 'pip', 'install', '-r', str(req)],
-            capture_output=True,
-            text=True,
-        )
+    if _python_version(py) >= (3, 13):
+        # Kokoro on PyPI declares Requires-Python <3.13.
+        _install_from_git(py)
     else:
-        kokoro = subprocess.run(
-            [str(py), '-m', 'pip', 'install', 'kokoro>=0.7.11,<0.10'],
-            capture_output=True,
-            text=True,
-        )
-    if kokoro.returncode != 0:
-        # GitHub fallback (Python 3.13+)
-        PROGRESS.emit(DEP_ID, 'installing', message='Kokoro PyPI failed; trying GitHub…')
-        for args in (
-            ['spacy>=3.8.14'],
-            ['git+https://github.com/hexgrad/misaki.git'],
-            ['git+https://github.com/hexgrad/kokoro.git'],
-        ):
-            r = subprocess.run(
-                [str(py), '-m', 'pip', 'install', *args],
-                capture_output=True,
-                text=True,
-            )
-            if r.returncode != 0:
-                raise RuntimeError(f'Kokoro install failed:\n{r.stderr or r.stdout}')
-    else:
-        pass
+        req = requirements_kokoro_pypi()
+        _pip(py, *(['-r', str(req)] if req.is_file() else ['kokoro>=0.7.11,<0.10']))
 
     _marker_path().with_name(MARKER_NAME).write_text('kokoro\n', encoding='utf-8')
     logger.info('kokoro ready path=%s', py)

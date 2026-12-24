@@ -136,6 +136,11 @@ export function getWorkspaceSemanticIndexDir(): string {
   return path.join(getAppDataDir(), 'workspace-semantic-index');
 }
 
+/** The assistant's memory (Python ``VALKADE_MEMORY_DIR``). */
+export function getAssistantMemoryDir(): string {
+  return path.join(getAppDataDir(), 'assistant-memory');
+}
+
 /** Sanitize a workspace id for the semantic-index bucket folder (matches Python). */
 export function workspaceSemanticIndexBucketId(workspaceId: string): string {
   const wid = workspaceId.trim();

@@ -6,6 +6,17 @@ import type { ThemeGroupCategoryDef, ThemeGroupDef } from './theme-registry-type
 
 export const THEME_GROUPS: readonly ThemeGroupDef[] = [
   {
+    id: "assistant.window",
+    label: "Window",
+    category: "assistant",
+    categoryLabel: "Assistant",
+    description: "Assistant window: the one component, its wave, and everything it opens to show.",
+    selector: "[data-theme-group=\"assistant.window\"]",
+    component: "app/features/assistant/assistant-window",
+    tokens: ["--t-assistant-fg", "--t-bg", "--t-bg-deep", "--t-bg-surface", "--t-border", "--t-code-bg", "--t-code-inline-bg", "--t-code-text", "--t-danger", "--t-edge-darkest", "--t-fg", "--t-font", "--t-font-mono", "--t-hljs-attr", "--t-hljs-class", "--t-hljs-comment", "--t-hljs-function", "--t-hljs-keyword", "--t-hljs-meta", "--t-hljs-number", "--t-hljs-string", "--t-input-bg", "--t-input-fg", "--t-log-level-info", "--t-on-primary", "--t-primary", "--t-secondary", "--t-success", "--t-text-muted", "--t-warn"],
+    supportsBackground: false,
+  },
+  {
     id: "chat.assistant-bubble",
     label: "Assistant bubble",
     category: "chat",
@@ -450,6 +461,7 @@ export const THEME_GROUPS: readonly ThemeGroupDef[] = [
 ];
 
 export const THEME_GROUP_CATEGORIES: readonly ThemeGroupCategoryDef[] = [
+  { id: "assistant", label: "Assistant" },
   { id: "chat", label: "Chat" },
   { id: "dependencies", label: "Dependencies window" },
   { id: "dialogs", label: "Dialogs" },
@@ -463,6 +475,7 @@ export const THEME_GROUP_CATEGORIES: readonly ThemeGroupCategoryDef[] = [
 ];
 
 export type ThemeGroupId =
+  | "assistant.window"
   | "chat.assistant-bubble"
   | "chat.composer"
   | "chat.context-bar"

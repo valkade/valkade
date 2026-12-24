@@ -9,6 +9,7 @@ import { getPythonSidecarToken, pythonControlFetch, setPythonSidecarToken } from
 import { runSidecarRestart } from './sidecar-status';
 import {
   consumePythonResolutionNotes,
+  getAssistantMemoryDir,
   getBundledRuntimeDir,
   getCheckpointDbPath,
   getJavaLspCacheDir,
@@ -281,6 +282,7 @@ export function startPythonServer(): ChildProcess {
     STAGING_DIR: stagingDir,
     CHECKPOINT_DB: checkpointDb,
     WORKSPACE_INDEX_DIR: workspaceSemanticIndexDir,
+    MEMORY_DIR: getAssistantMemoryDir(),
     JAVA_LSP_CACHE_DIR: javaLspCacheDir,
     RUNTIME_DIR: runtimeDir,
     RUNTIME_PYTHON_DIR: getRuntimePythonDir(),

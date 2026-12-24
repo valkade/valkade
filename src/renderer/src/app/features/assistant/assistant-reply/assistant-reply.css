@@ -1,0 +1,161 @@
+app-assistant-reply {
+  display: block;
+}
+
+.assistant-reply {
+  color: var(--t-assistant-fg, var(--t-fg));
+  font-size: 0.95rem;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.assistant-reply > :first-child {
+  margin-top: 0;
+}
+
+.assistant-reply > :last-child {
+  margin-bottom: 0;
+}
+
+.assistant-reply p,
+.assistant-reply ul,
+.assistant-reply ol,
+.assistant-reply blockquote,
+.assistant-reply table {
+  margin: 0 0 0.75em;
+}
+
+.assistant-reply ul,
+.assistant-reply ol {
+  padding-left: 1.4em;
+}
+
+.assistant-reply li + li {
+  margin-top: 0.25em;
+}
+
+.assistant-reply :is(h1, h2, h3, h4, h5, h6) {
+  margin: 1.1em 0 0.4em;
+  color: var(--t-fg);
+  font-size: 1.05em;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.assistant-reply h1 {
+  font-size: 1.3em;
+}
+
+.assistant-reply h2 {
+  font-size: 1.15em;
+}
+
+.assistant-reply a {
+  color: var(--t-primary);
+}
+
+.assistant-reply a:focus-visible {
+  outline: 2px solid var(--t-primary);
+  outline-offset: 2px;
+}
+
+.assistant-reply blockquote {
+  padding-left: 0.9em;
+  border-left: 2px solid var(--t-border);
+  color: var(--t-text-muted);
+}
+
+.assistant-reply hr {
+  margin: 1em 0;
+  border: 0;
+  border-top: 1px solid var(--t-border);
+}
+
+/* A wide table scrolls by itself instead of widening the component. */
+.assistant-reply table {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+  font-size: 0.92em;
+}
+
+.assistant-reply :is(th, td) {
+  padding: 0.35em 0.75em;
+  border-bottom: 1px solid var(--t-border);
+  text-align: left;
+  overflow-wrap: normal;
+}
+
+.assistant-reply img {
+  max-width: 100%;
+  height: auto;
+}
+
+.assistant-reply code {
+  padding: 0.12em 0.36em;
+  border-radius: 5px !important;
+  background: var(--t-code-inline-bg);
+  color: inherit;
+  font-family: var(--t-font-code-override, var(--t-font-mono));
+  font-size: 0.88em;
+}
+
+.assistant-reply pre {
+  margin: 0.8em 0;
+  overflow: hidden;
+  border-radius: 12px !important;
+  background: var(--t-code-bg);
+}
+
+.assistant-reply pre code {
+  display: block;
+  padding: 0.9em 1.1em;
+  overflow-x: auto;
+  background: none;
+  color: var(--t-code-text);
+  line-height: 1.6;
+  overflow-wrap: normal;
+}
+
+/* The chat's Run button needs the chat's terminal; here a command is only shown. */
+.assistant-reply .code-block-run-btn {
+  display: none;
+}
+
+.assistant-reply :is(.hljs-keyword, .hljs-selector-tag, .hljs-built_in, .hljs-type) {
+  color: var(--t-hljs-keyword);
+}
+
+.assistant-reply :is(.hljs-string, .hljs-regexp, .hljs-addition) {
+  color: var(--t-hljs-string);
+}
+
+.assistant-reply :is(.hljs-number, .hljs-literal) {
+  color: var(--t-hljs-number);
+}
+
+.assistant-reply :is(.hljs-comment, .hljs-quote) {
+  color: var(--t-hljs-comment);
+}
+
+.assistant-reply :is(.hljs-function, .hljs-title) {
+  color: var(--t-hljs-function);
+}
+
+.assistant-reply :is(.hljs-title.class_, .hljs-name, .hljs-tag) {
+  color: var(--t-hljs-class);
+}
+
+.assistant-reply :is(.hljs-attr, .hljs-attribute, .hljs-property) {
+  color: var(--t-hljs-attr);
+}
+
+.assistant-reply :is(.hljs-meta, .hljs-symbol) {
+  color: var(--t-hljs-meta);
+}
+
+.assistant-reply .hljs-deletion {
+  color: var(--t-danger);
+}

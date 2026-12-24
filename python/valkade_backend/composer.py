@@ -39,6 +39,7 @@ from valkade_backend.lang_agent.graph import stream_single_agent_langgraph
 from valkade_backend.plan.plan_execute import stream_plan_execute_langgraph, PLAN_EXECUTE_APPLY_MODE
 from valkade_backend.lang_agent.loop import AgentLoopOutcome, DEFAULT_AGENT_LOOP_POLICY, LangGraphWorkerOutcome
 from valkade_backend.session.checkpointing import (
+    SUBAGENT_RESULTS_KEY,
     delete_outer_thread,
     delete_outer_threads_for_session,
     forget_outer_thread_sync,
@@ -202,6 +203,10 @@ async def stream_agent_reply(
             else NO_NEW_REPORTS_TEXT
         )
 
+    user_row: dict[str, Any] = {'role': 'user', 'content': user_message}
+    if continue_with_subagent_results and not is_subagent:
+        user_row[SUBAGENT_RESULTS_KEY] = True
+
     # ContextVar so tools/middleware can resolve the active session without threading ids.
     token = current_session_id.set(session_id)
     thinking_pin = (
@@ -294,9 +299,9 @@ async def stream_agent_reply(
         if is_subagent:
             pass
         elif kept_interrupted:
-            _commit_interrupted_turn(session, user_message, graph_outcome)
+            _commit_interrupted_turn(session, user_row, graph_outcome)
         elif DEFAULT_AGENT_LOOP_POLICY.should_commit_history(graph_outcome):
-            session.history.append({'role': 'user', 'content': user_message})
+            session.history.append(user_row)
             session.history.append({'role': 'assistant', 'content': graph_outcome.best_available_text()})
 
         if not is_subagent and session.active_langgraph_agent_streams == 0:
@@ -389,7 +394,7 @@ def _end_parent_turn(
 
 def _commit_interrupted_turn(
     session: SessionState,
-    user_message: str | list[dict[str, Any]],
+    user_row: dict[str, Any],
     outcome: LangGraphWorkerOutcome,
 ) -> None:
     """Keep a stopped agent turn: history gets the partial reply with a marker, the next turn a note.
@@ -399,11 +404,11 @@ def _commit_interrupted_turn(
     stopped can no longer be answered, so its slot is cleared.
     """
     partial = outcome.partial_text.strip()
-    session.history.append({'role': 'user', 'content': user_message})
+    session.history.append(user_row)
     session.history.append(
         {'role': 'assistant', 'content': f'{partial}\n\n{INTERRUPTED_TURN_MARKER}' if partial else INTERRUPTED_TURN_MARKER}
     )
-    queue_interrupted_turn_note(session, user_message, outcome.uncommitted_text)
+    queue_interrupted_turn_note(session, user_row['content'], outcome.uncommitted_text)
     session.pending_accept_command_request = None
     session.pending_delete_request = None
 

@@ -58,7 +58,7 @@ import { mainState } from '../../state';
 import { validateWorkspacePtyCwd } from '../../utils/workspace-pty-cwd';
 import { readPtyProcessCwd } from '../../utils/pty-process-cwd';
 import { notifyWorkspaceTreeRefresh } from '../../workspace/emit-files-changed';
-import { registerWorkspacePtyIpc, killAllWorkspacePtySessions, PTY_CWD_POLL_MS, PTY_TREE_REFRESH_IDLE_MS } from './workspace-pty';
+import { attachExternalPtySession, hasWorkspacePtySession, killUserWorkspacePtySessions, registerWorkspacePtyIpc, killAllWorkspacePtySessions, PTY_CWD_POLL_MS, PTY_TREE_REFRESH_IDLE_MS } from './workspace-pty';
 
 describe('workspace-pty', () => {
   let handlers: Map<string, (...args: unknown[]) => unknown>;
@@ -647,6 +647,40 @@ describe('workspace-pty', () => {
 
       handlers.get('workspace-pty-write')!({}, spawnResult.sessionId, 'data');
       expect(mockPty.write).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('killUserWorkspacePtySessions', () => {
+    it("kills the dock's shells and keeps Claude terminals", async () => {
+      registerWorkspacePtyIpc();
+      const fakePty = () => ({
+        pid: 1,
+        onData: vi.fn(),
+        onExit: vi.fn(),
+        write: vi.fn(),
+        resize: vi.fn(),
+        kill: vi.fn(),
+      });
+      const shell = fakePty();
+      const claude = fakePty();
+      (validateWorkspacePtyCwd as Mock).mockResolvedValue({ ok: true, cwdReal: '/cwd' });
+      (pty.spawn as Mock).mockReturnValue(shell);
+      (existsSync as Mock).mockReturnValue(true);
+      const spawned = (await handlers.get('workspace-pty-spawn')!({}, '/workspace', '/workspace', 80, 24)) as {
+        sessionId: string;
+      };
+      attachExternalPtySession(
+        'cpty-1',
+        claude as unknown as pty.IPty,
+        { workspaceRoot: '/workspace', cwd: '/cwd', shell: 'sh', cols: 80, rows: 24, owner: 'claude' },
+        {},
+      );
+
+      killUserWorkspacePtySessions();
+      expect(shell.kill).toHaveBeenCalledTimes(1);
+      expect(hasWorkspacePtySession(spawned.sessionId)).toBe(false);
+      expect(claude.kill).not.toHaveBeenCalled();
+      expect(hasWorkspacePtySession('cpty-1')).toBe(true);
     });
   });
 

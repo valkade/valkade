@@ -105,6 +105,7 @@ function broadcastConfig(config: AppConfig): void {
   sendToWindowIfAlive(mainState.settingsWindow, 'config-updated', config);
   sendToWindowIfAlive(mainState.healthWindow, 'config-updated', config);
   sendToWindowIfAlive(mainState.dependenciesWindow, 'config-updated', config);
+  sendToWindowIfAlive(mainState.assistantWindow, 'config-updated', config);
 }
 
 // The lease is deliberately transient: closing a window frees it, but never dismisses progress.

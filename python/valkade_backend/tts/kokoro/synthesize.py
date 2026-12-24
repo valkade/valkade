@@ -71,6 +71,12 @@ def validate_voice_name(voice: str) -> str:
     return v
 
 
+def preload_kokoro(voice: str) -> None:
+    """Load the pipeline and ``voice``. Kokoro finishes loading on its first synthesis, so do one."""
+    if lang_code_for_voice(validate_voice_name(voice)) not in _PIPELINE_CACHE:
+        synthesize_wav_bytes('Ready.', voice, 1.0)
+
+
 def synthesize_wav_bytes(text: str, voice: str, speed: float) -> bytes:
     """Run Kokoro synchronously; return a complete WAV (PCM_16, mono) byte string."""
     voice = validate_voice_name(voice)

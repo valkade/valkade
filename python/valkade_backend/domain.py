@@ -262,6 +262,8 @@ class SessionState:
     """Per-chat-session data kept while the Electron app talks to this process."""
 
     history: list[dict[str, Any]]
+    #: End of ``history`` that the kept checkpoint lacks (see ``/load``): the next turn appends it there.
+    missed_history: list[dict[str, Any]]
     last_touched: float
     workspace: SessionWorkspaceState
     hitl: SessionHitlState
@@ -273,6 +275,7 @@ class SessionState:
 
     def __init__(self, **kwargs: Any) -> None:
         self.history = kwargs.pop('history', [])
+        self.missed_history = kwargs.pop('missed_history', [])
         self.last_touched = kwargs.pop('last_touched', 0.0)
         for nest_name, nest_cls in _NEST_CLASSES.items():
             provided = kwargs.pop(nest_name, None)

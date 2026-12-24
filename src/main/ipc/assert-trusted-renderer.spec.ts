@@ -12,6 +12,7 @@ vi.mock('../state', () => {
     settingsWindow: null as never,
     healthWindow: null as never,
     dependenciesWindow: null as never,
+    assistantWindow: null as never,
   };
   return { mainState: state };
 });
@@ -23,6 +24,8 @@ import {
   assertTrustedMainRenderer,
   assertTrustedAppRenderer,
   assertTrustedMainRendererOrThrow,
+  assertAssistantRenderer,
+  assertTrustedVoiceRenderer,
 } from './assert-trusted-renderer';
 import { mainState } from '../state';
 
@@ -41,6 +44,7 @@ const wcMain = { __id: 'main' };
 const wcSettings = { __id: 'settings' };
 const wcHealth = { __id: 'health' };
 const wcDeps = { __id: 'deps' };
+const wcAssistant = { __id: 'assistant' };
 const wcForeign = { __id: 'foreign' };
 
 beforeEach(() => {
@@ -48,6 +52,28 @@ beforeEach(() => {
   mainState.settingsWindow = null as never;
   mainState.healthWindow = null as never;
   mainState.dependenciesWindow = null as never;
+  mainState.assistantWindow = null as never;
+});
+
+describe('assistant window', () => {
+  beforeEach(() => {
+    mainState.mainWindow = win(wcMain) as never;
+    mainState.settingsWindow = win(wcSettings) as never;
+    mainState.assistantWindow = win(wcAssistant) as never;
+  });
+
+  it('is an app window with a voice, but never the main renderer (files, terminals, scripts)', () => {
+    expect(isTrustedAppRenderer(wcAssistant)).toBe(true);
+    expect(isTrustedMainRenderer(wcAssistant)).toBe(false);
+    expect(() => assertTrustedVoiceRenderer(event(wcAssistant) as never)).not.toThrow();
+    expect(() => assertTrustedVoiceRenderer(event(wcMain) as never)).not.toThrow();
+    expect(() => assertTrustedVoiceRenderer(event(wcSettings) as never)).toThrow('Untrusted IPC sender');
+  });
+
+  it('is the only one that passes the assistant guard', () => {
+    expect(() => assertAssistantRenderer(event(wcAssistant) as never)).not.toThrow();
+    expect(() => assertAssistantRenderer(event(wcMain) as never)).toThrow('Untrusted IPC sender');
+  });
 });
 
 describe('isTrustedMainRenderer', () => {

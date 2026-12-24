@@ -48,6 +48,7 @@ export class MainPanelEmptyStateComponent {
   readonly openSubagents = output<void>();
   readonly openModelManager = output<void>();
   readonly openDependencies = output<void>();
+  readonly openAssistant = output<void>();
   readonly defaultHomePageChange = output<boolean>();
 
   readonly favoriteWorkspaces = computed(() => sortFavoriteWorkspaces(this.recentWorkspaces()));

@@ -10,6 +10,7 @@ Exposes only the curated ValkAde-only tool groups that Claude Code lacks nativel
 - Integrated user terminal inspection (``check_user_terminals``)
 - Semantic workspace retrieval (``retrieve_workspace_semantic``)
 - App theme proposals (``propose_theme``), queuing UI ``theme_proposal`` cards for Electron to drain
+- The durable assistant's memory (``MEMORY_TOOLS``), in its own conversation only
 """
 
 from __future__ import annotations
@@ -48,6 +49,7 @@ from valkade_backend.lang_agent.subagents import (
     unique_subagent_name,
     wait_for_runs,
 )
+from valkade_backend.memory.service import memory_service
 from valkade_backend.session import state
 from valkade_backend.theme.propose_theme import (
     PROPOSE_THEME_NAME,
@@ -65,6 +67,7 @@ from valkade_backend.tools.browser_tools import (
 from valkade_backend.tools.deferred_hitl import deferred_tool_hitl_bypass
 from valkade_backend.tools.lsp_rename import LSP_RENAME_SYMBOL_NAME, lsp_rename_symbol
 from valkade_backend.tools.lsp_tools import LSP_READ_TOOLS
+from valkade_backend.tools.memory_tools import MEMORY_TOOLS
 from valkade_backend.tools.semantic import RETRIEVE_WORKSPACE_SEMANTIC_NAME, retrieve_workspace_semantic
 from valkade_backend.tools.spawn_subagent import (
     SPAWN_SUBAGENT_NAME,
@@ -186,6 +189,7 @@ def _bridge_tools_for_request(
     subagent_tools: bool = True,
     plan_research: bool = False,
     allow_browser: bool = False,
+    memory: bool = False,
 ) -> list[Any]:
     """Curated ValkAde-only tool list available for this Claude Code turn."""
 
@@ -204,6 +208,8 @@ def _bridge_tools_for_request(
         tools.append(propose_theme_tool)
         if subagent_tools and subagents_enabled():
             tools.extend([bound_spawn_subagent_tool(), wait_for_subagents_tool, stop_subagent_tool])
+        if memory:
+            tools.extend(MEMORY_TOOLS)
     if apply_mode and _group_allowed('edit'):
         tools.append(lsp_rename_symbol)
     # The shared, logged-in browser is never handed to sub-agents; actions need Editor mode.
@@ -772,6 +778,7 @@ async def claude_bridge_mcp_post(request: Request) -> Response:
         subagent_tools=subagent_tools,
         plan_research=plan_research,
         allow_browser=allow_browser,
+        memory=memory_service.available_in(session_id),
     )
 
     if method == 'tools/list':

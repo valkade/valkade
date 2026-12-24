@@ -132,9 +132,9 @@ export function relaySubagentPayload(parsed: ParsedAgentStreamPayload): boolean 
   return relay?.handle(parsed) ?? false;
 }
 
-/** Sub-agents still running; they outlive the chat turn that started them. */
-export function runningSubagentCount(): number {
-  return relay?.runningIds().length ?? 0;
+/** Sub-agents still running (but those of `exceptParentId`); they outlive the turn that started them. */
+export function runningSubagentCount(exceptParentId?: string): number {
+  return relay?.runningIds(exceptParentId).length ?? 0;
 }
 
 export function stopSubagentEventPump(): void {

@@ -135,6 +135,52 @@ export class TtsPlaybackService {
     return el != null && !el.ended && !el.paused;
   }
 
+  /**
+   * RMS of assistant TTS output right now, unsmoothed. Unlike {@link getPlaybackRms} it does not
+   * depend on animation frames, so it stays correct while the window is hidden.
+   */
+  getInstantPlaybackRms(): number {
+    return this.isAssistantPlaying() ? this.samplePlaybackAnalyserRms() : 0;
+  }
+
+  /**
+   * One utterance as WAV bytes, for a caller with its own queue (the assistant window). Rejects when
+   * synthesis fails; resolves empty when speech was stopped meanwhile. Settings fallback for
+   * `instructions` is the caller's job.
+   */
+  synthesizeClip(text: string, voice: string, speed: number, instructions: string): Promise<Uint8Array> {
+    return this.collectTtsWav(text, voice, speed, ++this.ttsStreamSeq, this.speechGen, instructions, () => {});
+  }
+
+  /** Play one {@link synthesizeClip} result. True when it played to its end, false when cut or unplayable. */
+  playClip(wav: Uint8Array): Promise<boolean> {
+    const played = this.playAudioBufferFromUint8(wav, this.speechGen, 'audio/wav');
+    const audio = this.currentAudio;
+    if (!audio || wav.byteLength === 0) {
+      return Promise.resolve(false);
+    }
+    return new Promise((resolve) => {
+      void played.then(() => resolve(audio.ended));
+      // Stopping leaves `played` pending: it only settles on end or error.
+      audio.addEventListener('pause', () => {
+        if (this.currentAudio !== audio) {
+          URL.revokeObjectURL(audio.src);
+          resolve(false);
+        }
+      });
+    });
+  }
+
+  /**
+   * {@link invalidateSpeechPipeline}, but silent at once instead of after the main process confirms the
+   * abort. Start the next clip only after the returned promise settles.
+   */
+  silenceNow(): Promise<void> {
+    const stopped = this.invalidateSpeechPipeline();
+    this.stopSpeech();
+    return stopped;
+  }
+
   /** Bump generation, stop playback, clear TTS loading UI (e.g. speech toggled off). */
   async invalidateSpeechPipeline(): Promise<void> {
     this.speechGen++;

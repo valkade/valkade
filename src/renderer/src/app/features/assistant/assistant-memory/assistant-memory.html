@@ -1,0 +1,74 @@
+@for (group of groups(); track group.id) {
+  <section>
+    <h2>{{ group.title }}</h2>
+    <ul>
+      @for (item of group.items; track item.id) {
+        <li class="memory" [class.memory--open]="editing() === item.id || deleting() === item.id">
+          @if (editing() === item.id) {
+            <textarea
+              #field
+              rows="1"
+              maxlength="600"
+              aria-label="What I remember"
+              [value]="item.text"
+              (keydown)="onEditKey($event, item)"
+            ></textarea>
+            <div class="memory__choice">
+              <button type="button" class="choice" [disabled]="busy()" (click)="save(item, field.value)">Save</button>
+              <button type="button" class="choice" (click)="editing.set(null)">Cancel</button>
+            </div>
+          } @else {
+            <span class="memory__text" [title]="date(item)">{{ item.text }}</span>
+            @if (deleting() === item.id) {
+              <div class="memory__choice" role="group" aria-label="Forget this for good?">
+                <button type="button" class="choice choice--delete" [disabled]="busy()" (click)="remove(item)">
+                  Forget it
+                </button>
+                <button type="button" class="choice" (click)="deleting.set(null)">Keep it</button>
+              </div>
+            } @else {
+              <button
+                type="button"
+                class="tool"
+                title="Change"
+                [attr.aria-label]="'Change: ' + item.text"
+                (click)="edit(item)"
+              >
+                <lucide-icon name="square-pen" [size]="15" />
+              </button>
+              <button
+                type="button"
+                class="tool"
+                title="Forget"
+                [attr.aria-label]="'Forget: ' + item.text"
+                (click)="askToDelete(item)"
+              >
+                <lucide-icon name="trash" [size]="15" />
+              </button>
+            }
+          }
+        </li>
+      }
+    </ul>
+  </section>
+} @empty {
+  @if (items() && !problem()) {
+    <p class="quiet">
+      {{ on() ? 'Nothing yet. I keep what you prefer, what we decide and what is left to do.' : 'Nothing is kept.' }}
+    </p>
+  }
+}
+@if (problem(); as text) {
+  <p class="problem" role="alert">{{ text }}</p>
+}
+@if (items()) {
+  <p class="quiet foot">
+    @if (on()) {
+      Stored on this computer.
+      <button type="button" class="link" [disabled]="busy()" (click)="setOn(false)">Turn memory off</button>
+    } @else {
+      Memory is off. Nothing new is kept, and I don’t use what is here.
+      <button type="button" class="link" [disabled]="busy()" (click)="setOn(true)">Turn memory on</button>
+    }
+  </p>
+}

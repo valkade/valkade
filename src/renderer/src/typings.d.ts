@@ -160,6 +160,9 @@ declare global {
     onSubagentStarted?: (
       callback: (event: unknown, payload: import('@shared/index').SubagentStartedEvent) => void,
     ) => void;
+    onHitlAnsweredElsewhere?: (
+      callback: (event: unknown, conversationId: string, requestId: string, action: string) => void,
+    ) => void;
     onSubagentResultsReady?: (
       callback: (event: unknown, payload: import('@shared/index').SubagentResultsReadyEvent) => void,
     ) => void;
@@ -398,6 +401,8 @@ declare global {
     ) => Promise<{ url: string }>;
     abortTtsStream: () => Promise<{ ok: boolean }>;
     onTtsStreamPacket: (callback: (packet: TtsStreamPacket) => void) => void;
+    claimVoice?: () => void;
+    onVoiceClaimedElsewhere?: (callback: () => void) => void;
     transcribe: (audio: ArrayBuffer) => Promise<string>;
     openDirectoryDialog: () => Promise<string | null>;
     openFileDialog: (options?: { filters?: { name: string; extensions: string[] }[] }) => Promise<string | null>;
@@ -1009,6 +1014,37 @@ declare global {
     ) => void;
     offUpdaterState: (
       callback: (event: unknown, state: import('@shared/app-updater').AppUpdateState) => void,
+    ) => void;
+    openAssistantWindow: () => void;
+    openMainWindow: () => void;
+    assistantSnapshot: () => Promise<import('@shared/types/assistant').AssistantSnapshot | null>;
+    assistantLog: (limit: number, before?: string) => Promise<import('@shared/types/assistant').AssistantLogEntry[]>;
+    assistantSend: (
+      text: string,
+      options: import('@shared/types/assistant').AssistantSendOptions,
+    ) => Promise<import('@shared/types/assistant').AssistantResult>;
+    assistantStop: () => Promise<import('@shared/types/assistant').AssistantResult>;
+    assistantSetProject: (projectId: string | null) => Promise<import('@shared/types/assistant').AssistantResult>;
+    assistantSetAutoRun: (on: boolean) => Promise<import('@shared/types/assistant').AssistantResult>;
+    assistantAnswer: (
+      answer: import('@shared/types/assistant').AssistantApprovalAnswer,
+    ) => Promise<import('@shared/types/assistant').AssistantResult>;
+    assistantEditDiff: (turnId: string, relativePath: string) => Promise<string>;
+    assistantMemories: () => Promise<import('@shared/types/assistant').AssistantMemories>;
+    assistantMemoryEdit: (id: string, text: string) => Promise<import('@shared/types/assistant').AssistantResult>;
+    assistantMemoryRemove: (id: string) => Promise<import('@shared/types/assistant').AssistantResult>;
+    assistantMemoryOn: (on: boolean) => Promise<import('@shared/types/assistant').AssistantResult>;
+    onAssistantChanged: (
+      callback: (event: unknown, snapshot: import('@shared/types/assistant').AssistantSnapshot) => void,
+    ) => void;
+    offAssistantChanged: (
+      callback: (event: unknown, snapshot: import('@shared/types/assistant').AssistantSnapshot) => void,
+    ) => void;
+    onAssistantLogEntry: (
+      callback: (event: unknown, entry: import('@shared/types/assistant').AssistantLogEntry) => void,
+    ) => void;
+    offAssistantLogEntry: (
+      callback: (event: unknown, entry: import('@shared/types/assistant').AssistantLogEntry) => void,
     ) => void;
     openSettingsWindow: (tab?: string) => void;
     openDocumentation: () => void;

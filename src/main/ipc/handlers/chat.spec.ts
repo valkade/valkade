@@ -64,6 +64,7 @@ vi.mock('../../conversations-db', () => ({
   appendConversationFileJournal: vi.fn(),
 }));
 
+import { forgetEngineState } from '../../engine-handoff';
 import { registerChatIpc } from './chat';
 import { abortChatStream, getLiveTurn } from './chat-stream-state';
 
@@ -137,6 +138,7 @@ describe('chat message stream', () => {
     mocks.pythonControlFetch.mockClear();
     mocks.finalizeTurnEdits.mockReset();
     mocks.finalizeTurnEdits.mockResolvedValue([]);
+    forgetEngineState(PARENT);
     mocks.conversations.clear();
     mocks.conversations.set(PARENT, conversation(PARENT));
     registerChatIpc();

@@ -214,8 +214,10 @@ class LoadRequest(BaseModel):
     session_id: str
     #: Each item should include ``role`` and either ``content`` or ``message`` / structured fields.
     messages: list[dict[str, Any]]
-    #: Reopening an unchanged conversation: keep a checkpoint whose sync row matches ``messages``.
+    #: Reopening an unchanged conversation: keep a checkpoint whose sync row matches ``messages`` or its start.
     keep_matching_checkpoint: bool = False
+    #: The next turn starts right after this: it takes the waiting notes and sub-agent reports.
+    turn_follows: bool = False
 
 
 class ClearRequest(BaseModel):
@@ -290,6 +292,13 @@ class PythonInterpreterSelectRequest(BaseModel):
 
     session_id: str
     interpreter_id: str = Field(validation_alias=AliasChoices('interpreter_id', 'interpreterId'))
+
+
+class VoiceWarmRequest(BaseModel):
+    """Body for POST /voice/warm: which local speech engines to load ahead of use."""
+
+    transcribe: bool = False
+    voice: str | None = Field(default=None, max_length=48)
 
 
 class TtsRequest(BaseModel):

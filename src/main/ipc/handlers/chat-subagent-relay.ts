@@ -37,8 +37,8 @@ export interface SubagentRelay {
   handle(parsed: ParsedAgentStreamPayload): boolean;
   /** Settle every sub-agent that never reported `subagent_finished` (e.g. the sidecar restarted). */
   finishAll(outcome: SubagentOutcome): void;
-  /** Sub-agents started and not finished yet (tests, diagnostics). */
-  runningIds(): string[];
+  /** Sub-agents started and not finished yet, leaving out those of `exceptParentId`. */
+  runningIds(exceptParentId?: string): string[];
 }
 
 async function postBestEffort(route: string, body: Record<string, unknown>): Promise<void> {
@@ -219,8 +219,10 @@ export function createSubagentRelay(rendererFor: (parentConversationId: string) 
       children.clear();
     },
 
-    runningIds() {
-      return [...children.keys()];
+    runningIds(exceptParentId) {
+      return [...children]
+        .filter(([, child]) => !exceptParentId || child.parentConversationId !== exceptParentId)
+        .map(([id]) => id);
     },
   };
 }

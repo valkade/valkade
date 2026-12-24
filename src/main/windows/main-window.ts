@@ -12,8 +12,11 @@ import {
 } from '../utils/harden-browser-window';
 import { attachBrowserWindowRevealFallbacks } from '../utils/reveal-browser-window';
 import { registerSelectableTextContextMenu } from '../utils/register-selectable-text-context-menu';
-import { guardMainWindowClose } from './main-window-close-guard';
+import { killUserWorkspacePtySessions } from '../ipc/handlers/workspace-pty';
 import { disposeBrowserTabs } from '../browser';
+import { revealMainWindow } from './main-window-finishing';
+import { setMainWindowPresence } from './main-window-presence';
+import { guardWindowClose } from './window-close-guard';
 
 /** Preload bundle lives next to main output: `dist/preload/preload.bundle.js`. */
 function preloadPath(): string {
@@ -35,12 +38,17 @@ function rendererIndexHtml(): string {
 }
 
 /**
- * Creates the primary BrowserWindow (dev server URL or static Angular build).
+ * Opens the primary BrowserWindow (dev server URL or static Angular build), or brings the open one
+ * forward, back from hiding if it was closed while its agents were finishing.
  */
 export function createMainWindow(): void {
+  if (revealMainWindow()) {
+    return;
+  }
   const existing = mainState.mainWindow;
   if (existing && !existing.isDestroyed()) {
-    existing.focus();
+    // Closing right now and past saving: open a new one once it is gone.
+    existing.once('closed', () => createMainWindow());
     return;
   }
 
@@ -58,6 +66,19 @@ export function createMainWindow(): void {
     webPreferences: secureWebPreferences(preload),
   });
   mainState.mainWindow = win;
+  setMainWindowPresence('open');
+  win.on('closed', () => {
+    if (mainState.mainWindow !== win) {
+      return;
+    }
+    mainState.mainWindow = null;
+    mainState.monacoWorkspaceUnsavedPaths = [];
+    disposeBrowserTabs();
+    // A new main window cannot rejoin the terminal dock's shells (only Claude's terminals, which it lists).
+    killUserWorkspacePtySessions();
+    setMainWindowPresence('closed');
+  });
+  guardWindowClose('main', win);
   hardenBrowserWindow(win);
   registerSelectableTextContextMenu(win);
   attachBrowserWindowRevealFallbacks(win);
@@ -99,7 +120,6 @@ export function createMainWindow(): void {
   win.on('maximize', broadcastMaximized);
   win.on('unmaximize', broadcastMaximized);
   win.webContents.on('did-finish-load', broadcastMaximized);
-  guardMainWindowClose(win);
   // Browser tabs live as long as the renderer document that shows them: a full reload restores
   // them lazily from the persisted grid, and their hidden host windows must not outlive the app window.
   let loadedOnce = false;
@@ -108,12 +128,6 @@ export function createMainWindow(): void {
   });
   win.webContents.on('did-start-navigation', (details) => {
     if (loadedOnce && details.isMainFrame && !details.isSameDocument) disposeBrowserTabs();
-  });
-  win.on('closed', () => {
-    disposeBrowserTabs();
-    if (mainState.mainWindow === win) {
-      mainState.mainWindow = null;
-    }
   });
 
   if (DEV_SERVER_URL) {

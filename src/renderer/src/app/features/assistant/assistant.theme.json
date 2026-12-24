@@ -1,0 +1,19 @@
+{
+  "categories": {
+    "assistant": "Assistant"
+  },
+  "groups": {
+    "assistant.window": {
+      "label": "Window",
+      "description": "Assistant window: the one component, its wave, and everything it opens to show.",
+      "styleSources": [
+        "features/assistant/assistant-approval",
+        "features/assistant/assistant-edits",
+        "features/assistant/assistant-memory",
+        "features/assistant/assistant-reply",
+        "features/assistant/assistant-timeline"
+      ],
+      "tokens": ["--t-secondary"]
+    }
+  }
+}

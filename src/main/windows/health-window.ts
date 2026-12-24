@@ -15,6 +15,7 @@ import {
   returnFocusToParentOnClose,
   settingsWindowParentOptions,
 } from '../utils/reveal-browser-window';
+import { focusSatellite, satelliteParent } from './satellite-parent';
 
 function preloadPath(): string {
   return path.join(__dirname, '..', '..', 'preload', 'preload.bundle.js');
@@ -36,18 +37,18 @@ export function createHealthWindow(): void {
   ensureLogsDir();
 
   if (mainState.healthWindow && !mainState.healthWindow.isDestroyed()) {
-    mainState.healthWindow.focus();
+    focusSatellite(mainState.healthWindow);
     return;
   }
 
-  const mainWindow = mainState.mainWindow;
+  const parent = satelliteParent();
   const icon = resolveAppIconPath();
   mainState.healthWindow = new BrowserWindow({
     width: 1400,
     height: 920,
     minWidth: 1100,
     minHeight: 720,
-    ...(mainWindow && !mainWindow.isDestroyed() ? settingsWindowParentOptions(mainWindow) : {}),
+    ...(parent ? settingsWindowParentOptions(parent) : {}),
     frame: false,
     ...framelessWindowShapeOptions(),
     resizable: true,
@@ -63,7 +64,7 @@ export function createHealthWindow(): void {
   hardenBrowserWindow(hw);
   hw.removeMenu();
   attachBrowserWindowRevealFallbacks(hw);
-  returnFocusToParentOnClose(hw, mainWindow);
+  returnFocusToParentOnClose(hw, parent);
 
   if (DEV_SERVER_URL) {
     hw.loadURL(`${DEV_SERVER_URL}/#/health`);

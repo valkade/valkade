@@ -14,7 +14,7 @@
  * Electron windows do. Delete the file to rotate the token; old tabs then get a 401.
  *
  * A tab acts as the app window its route belongs to (`#/settings`, `#/dependencies`, `#/health`, `#/updater`,
- * anything else the main window), named by the `X-Valkade-Bridge-Window` header. Calls run as that
+ * `#/assistant`, anything else the main window), named by the `X-Valkade-Bridge-Window` header. Calls run as that
  * window: handlers see its `webContents` as `event.sender`, so trust checks pass and the tab has
  * that window's full privileges. A satellite tab first opens the real window (`POST /window`) and
  * receives only that window's `webContents.send` pushes. That is the point (end-to-end testing)
@@ -54,6 +54,7 @@ import { DEV_SERVER_URL } from '../constants';
 import { envValkade } from '../env-valkade';
 import { getAppDataDir } from '../paths';
 import { mainState } from '../state';
+import { createAssistantWindow } from '../windows/assistant-window';
 import { createDependenciesWindow } from '../windows/dependencies-window';
 import { createHealthWindow } from '../windows/health-window';
 import { createUpdaterWindow } from '../windows/updater-window';
@@ -232,6 +233,8 @@ function appWindow(win: BrowserBridgeWindow): BrowserWindow | null {
       return mainState.healthWindow;
     case 'updater':
       return mainState.updaterWindow;
+    case 'assistant':
+      return mainState.assistantWindow;
   }
 }
 
@@ -256,6 +259,9 @@ function openAppWindow(win: BrowserBridgeWindow, tab: string | undefined): void 
       break;
     case 'updater':
       createUpdaterWindow();
+      break;
+    case 'assistant':
+      createAssistantWindow();
       break;
   }
   mirrorWindowSends();

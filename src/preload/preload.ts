@@ -12,6 +12,7 @@ import { createWorkspaceApi } from './apis/workspace-api';
 import { createDependenciesApi } from './apis/dependencies-api';
 import { createThemeApi } from './apis/theme-api';
 import { createUpdaterApi } from './apis/updater-api';
+import { createAssistantApi } from './apis/assistant-api';
 import { createBrowserApi } from './apis/browser-api';
 import { installBrowserFramePortRelay } from './apis/browser-frame-port-relay';
 
@@ -27,5 +28,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
   ...createDependenciesApi(ipcRenderer),
   ...createThemeApi(ipcRenderer),
   ...createUpdaterApi(ipcRenderer),
+  ...createAssistantApi(ipcRenderer),
   ...createBrowserApi(ipcRenderer, supportsSharedTexture),
 });

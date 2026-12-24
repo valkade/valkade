@@ -16,6 +16,12 @@ describe('pythonHistoryFromMessages', () => {
     ]);
   });
 
+  it('marks a turn that started from sub-agent reports', () => {
+    expect(
+      pythonHistoryFromMessages([{ role: 'user', text: 'Results from sub-agents: Scout', subagentResults: ['Scout'] }]),
+    ).toEqual([{ role: 'user', message: 'Results from sub-agents: Scout', subagentResults: true }]);
+  });
+
   it('marks a reply that ended early so the model does not read it as finished', () => {
     expect(
       pythonHistoryFromMessages([
