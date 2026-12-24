@@ -1,0 +1,52 @@
+<canvas #canvas aria-hidden="true"></canvas>
+
+@if (nobody(); as words) {
+  <p class="quiet">{{ words }}</p>
+}
+@for (section of sections(); track section.id) {
+  <section [class.past]="section.past">
+    <h2>{{ section.title }}</h2>
+    <ul>
+      @for (row of section.rows; track row.agent.id) {
+        @let agent = row.agent;
+        <li class="agent" [class.agent--member]="row.lead" [class.agent--ended]="row.ended">
+          <button type="button" class="agent__open" [attr.data-row]="agent.id" (click)="choose.emit(agent.id)">
+            <span class="agent__mark" [attr.data-mark]="section.past ? null : agent.id">
+              @if (row.ended) {
+                <lucide-icon [name]="icon(agent)" [size]="14" />
+              }
+            </span>
+            <span class="agent__words">
+              <span class="agent__name">
+                {{ agent.name }}
+                @if (row.members) {
+                  <span class="agent__team">with a team of {{ row.members }}</span>
+                } @else if (row.lead) {
+                  <span class="unseen">, in the team of {{ row.lead }}</span>
+                }
+              </span>
+              <span class="agent__doing">
+                {{ doing(agent) }}
+              </span>
+              @if (section.past && !row.lead) {
+                <span class="agent__where"><span class="unseen">, </span>{{ project(agent) }}</span>
+              }
+            </span>
+          </button>
+          @if (!row.ended) {
+            <button
+              type="button"
+              class="agent__stop"
+              [attr.aria-label]="stopWords(agent)"
+              [title]="stopWords(agent)"
+              [disabled]="stopping().has(agent.id)"
+              (click)="stopAgent.emit(agent.id)"
+            >
+              <lucide-icon name="square" [size]="13" />
+            </button>
+          }
+        </li>
+      }
+    </ul>
+  </section>
+}

@@ -42,7 +42,7 @@ import {
 import { isClaudeCliPlanFile, resetClaudeCliPlanFilesForTests } from './claude-cli-plan-files';
 import { configureClaudeCliStatusForTests } from './claude-cli-status';
 import { createPinnedClaudeCliProvider } from './config/defaults';
-import { closeConversationsDbForTests, openConversationsDbForTests } from './conversations-db';
+import { closeConversationsDbForTests, listConversationFileJournal, openConversationsDbForTests } from './conversations-db';
 
 /**
  * The decision ValkAde wrote back for one `control_request`, in the SDK shape the CLI accepts:
@@ -2177,7 +2177,7 @@ function attachFakeSpawn(
     }
   });
 
-  async function startBackgroundTurn() {
+  async function startBackgroundTurn(extra: Partial<Parameters<typeof runClaudeCliTurnWithSummary>[0]> = {}) {
     const fake = createFakeChildProcess();
     const kill = vi.fn(() => true);
     Object.assign(fake.child, { pid: undefined, kill });
@@ -2201,6 +2201,7 @@ function attachFakeSpawn(
       signal: controller.signal,
       emit: (p) => emitted.push(p),
       relaySubagent: (p) => relayed.push(p),
+      ...extra,
     });
     await spawned;
     const write = (line: Record<string, unknown>): void => void fake.stdout.write(`${JSON.stringify(line)}\n`);
@@ -2212,6 +2213,230 @@ function attachFakeSpawn(
     const result = (text: string) => write({ type: 'result', result: text, is_error: false });
     return { fake, kill, turn, controller, emitted, relayed, write, tasks, result };
   }
+
+  describe('messages into a running agent', () => {
+    const agent = { parentConversationId: 'assistant', parentTurnId: 't', name: 'Scout', role: null, agentKind: 'solo' as const };
+
+    async function startAgent(extra: Parameters<typeof startBackgroundTurn>[0] = {}) {
+      let say!: (messageId: string, text: string) => boolean;
+      const turn = await startBackgroundTurn({ subagent: agent, onInputOpen: (write) => void (say = write), ...extra });
+      const sent = () => turn.fake.stdinLines.map((l) => JSON.parse(l) as { uuid?: string; message?: { content: unknown } });
+      /** Claude Code says it read the line it was sent last. */
+      const read = () => turn.write({ type: 'user', isReplay: true, uuid: sent().at(-1)!.uuid, message: {} });
+      return { ...turn, say, sent, read };
+    }
+
+    it('is part of the reply when Claude Code read it before the reply ended', async () => {
+      const { fake, turn, say, sent, read, result } = await startAgent();
+      expect(say('m1', '  Also *this*\n')).toBe(true);
+      expect(sent().at(-1)).toMatchObject({ type: 'user', message: { role: 'user', content: '  Also *this*\n' } });
+      read();
+      result('Did both.');
+      await vi.waitFor(() => expect(fake.child.stdin!.writableEnded).toBe(true));
+      expect(say('m2', 'Too late')).toBe(false);
+      fake.finish();
+      expect(await turn).toMatchObject({ outcome: 'completed', finalText: 'Did both.', undelivered: [] });
+    });
+
+    it('gets its own reply otherwise, and the run ends only after that, with both', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const { fake, turn, say, read, write, result } = await startAgent();
+        write({ type: 'user', isReplay: true, uuid: 'the-task', message: {} });
+        say('m1', 'Also this');
+        result('The report.');
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(fake.child.stdin!.writableEnded).toBe(false);
+        write({ type: 'system', subtype: 'init', session_id: 's' });
+        read();
+        // Longer than an idle process is left open.
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(fake.child.stdin!.writableEnded).toBe(false);
+        result('And this.');
+        await vi.advanceTimersByTimeAsync(10);
+        expect(fake.child.stdin!.writableEnded).toBe(true);
+        fake.finish();
+        expect(await turn).toMatchObject({ finalText: 'The report.\n\nAnd this.', undelivered: [] });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('comes back when Claude Code never read it: it stalled, was stopped, or died', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const stalled = await startAgent();
+        stalled.write({ type: 'user', isReplay: true, uuid: 'the-task', message: {} });
+        stalled.say('m1', 'Hello?');
+        stalled.result('The report.');
+        await vi.advanceTimersByTimeAsync(21_000);
+        expect(stalled.fake.child.stdin!.writableEnded).toBe(true);
+        stalled.fake.finish();
+        expect(await stalled.turn).toMatchObject({ outcome: 'completed', finalText: 'The report.', undelivered: ['m1'] });
+      } finally {
+        vi.useRealTimers();
+      }
+      const stopped = await startAgent();
+      stopped.say('m2', 'Hello?');
+      stopped.controller.abort();
+      expect(stopped.say('m3', 'Anyone?')).toBe(false);
+      stopped.fake.finish();
+      expect(await stopped.turn).toMatchObject({ outcome: 'aborted', undelivered: ['m2'] });
+      const died = await startAgent();
+      died.say('m4', 'Hello?');
+      died.fake.finish(1);
+      expect(await died.turn).toMatchObject({ outcome: 'error', undelivered: ['m4'] });
+    });
+
+    it('shows what an agent changed while it still works', async () => {
+      const ws = await fs.mkdtemp(path.join(tmpdir(), 'valkade-agent-ws-'));
+      const file = path.join(ws, 'a.txt');
+      await fs.writeFile(file, 'before');
+      const { fake, turn, emitted, write, result } = await startAgent({ workspaceRoot: ws });
+      write({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'e1', name: 'Edit', input: { file_path: file } }] } });
+      await vi.waitFor(() => expect(emitted.some((e) => e.type === 'status')).toBe(true));
+      await fs.writeFile(file, 'after');
+      write({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'e1', content: 'ok' }] } });
+      const journal = () => emitted.flatMap((e) => (e.type === 'file_journal' ? [e.fileJournal] : []));
+      await vi.waitFor(() => expect(journal()).toMatchObject([{ relativePath: 'a.txt', beforeContent: 'before' }]));
+      result('Done.');
+      fake.finish();
+      expect(await turn).toMatchObject({ touchedPaths: ['a.txt'] });
+      expect(journal()).toHaveLength(1);
+      await fs.rm(ws, { recursive: true, force: true });
+    });
+
+    it('lets what an agent asks through once Auto Run is on, but not what a rule or a safety check asks', async () => {
+      const { fake, turn, write, result, emitted } = await startAgent();
+      const ask = (request_id: string, extra = {}) =>
+        write({ type: 'control_request', request_id, request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'ls' }, ...extra } });
+      const cards = () => emitted.flatMap((e) => (e.type === 'accept_command' ? [e.acceptCommand.requestId] : []));
+      try {
+        ask('before');
+        await vi.waitFor(() => expect(cards()).toEqual(['before']));
+        resolveClaudeCliApproval('conv-background', 'before', 'cancel');
+        setClaudeCliLiveAutoApply('assistant', true);
+        ask('after');
+        await vi.waitFor(() => expect(controlDecision(fake.stdinLines, 'after')['behavior']).toBe('allow'));
+        ask('rule', { decision_reason_type: 'rule' });
+        await vi.waitFor(() => expect(cards()).toEqual(['before', 'rule']));
+        resolveClaudeCliApproval('conv-background', 'rule', 'cancel');
+        ask('unsafe', { decision_reason_type: 'safetyCheck' });
+        await vi.waitFor(() => expect(cards()).toEqual(['before', 'rule', 'unsafe']));
+        resolveClaudeCliApproval('conv-background', 'unsafe', 'cancel');
+        await new Promise((resolve) => setImmediate(resolve));
+      } finally {
+        clearClaudeCliConversationState('assistant');
+      }
+      result('Done.');
+      fake.finish();
+      await turn;
+    });
+  });
+
+  it('gives an agent a session of its own to come back to, its prompt and its tools', () => {
+    const args = (subagent: Partial<Parameters<typeof buildClaudeCliArgs>[0]['subagent']> & object, applyMode = true, sessionId: string | null = null) =>
+      buildClaudeCliArgs({
+        modelId: 'claude-sonnet-4-6',
+        effort: 'high',
+        sessionId,
+        applyMode,
+        autoApplyMode: false,
+        composerMode: applyMode ? 'agent' : 'ask',
+        allowWebAccess: true,
+        settings: { ...DEFAULT_CLAUDE_CLI_SETTINGS },
+        workspaceNotes: [],
+        mcpConfigPath: '/tmp/mcp.json',
+        subagent: { parentConversationId: 'p', parentTurnId: 't', name: 'Scout', role: null, ...subagent },
+      });
+    const list = (a: string[], flag: string) => (a[a.indexOf(flag) + 1] ?? '').split(',');
+    const lead = args({ agentKind: 'lead', agentPrompt: 'You lead a team.' }, false, 'sess-9');
+    expect(lead).not.toContain('--no-session-persistence');
+    expect(lead[lead.indexOf('--resume') + 1]).toBe('sess-9');
+    expect(lead).toContain('--replay-user-messages');
+    expect(lead[lead.indexOf('--append-system-prompt') + 1]).toMatch(/^You lead a team\./);
+    expect(lead[lead.indexOf('--append-system-prompt') + 1]).not.toContain('single delegated task');
+    expect(list(lead, '--allowedTools')).toEqual(expect.arrayContaining(['mcp__valkade__start_agent', 'mcp__valkade__wait_for_agents']));
+    expect(list(lead, '--disallowedTools')).toEqual(expect.arrayContaining(['Bash', 'Edit', 'Agent', 'mcp__valkade__spawn_subagent']));
+    const member = args({ agentKind: 'member', agentPrompt: 'You are Scout.' });
+    expect(list(member, '--allowedTools')).toEqual(expect.arrayContaining(['mcp__valkade__message_agent', 'mcp__valkade__list_agents']));
+    expect(list(member, '--allowedTools')).not.toContain('mcp__valkade__start_agent');
+    expect(list(member, '--disallowedTools')).not.toContain('Bash');
+    const ordinary = args({});
+    expect(ordinary).toContain('--no-session-persistence');
+    expect(ordinary).not.toContain('--replay-user-messages');
+    expect(ordinary.join(' ')).not.toContain('message_agent');
+  });
+
+  it('runs the front agent on the least thinking, with tools to look and to hand work on only', async () => {
+    const tmpWs = await fs.mkdtemp(path.join(tmpdir(), 'valkade-front-ws-'));
+    let configFile = '';
+    let argv: string[] = [];
+    const fake = createFakeChildProcess();
+    configureClaudeCliStatusForTests({ resolveExe: async () => '/usr/local/bin/claude' });
+    setClaudeCliBridgeForTests({ sidecarToken: 'token', bridgeUrl: 'http://127.0.0.1/mcp', drainEvents: async () => [], forwardedMcpServers: async () => [{ id: 'l', name: 'Linear', key: 'valkade-linear' }] });
+    setClaudeCliSpawnForTests(((_exe: string, args: string[]) => {
+      argv = args;
+      configFile = readFileSync(args[args.indexOf('--mcp-config') + 1]!, 'utf-8');
+      // An agent changes a file while the front agent talks.
+      void fs.writeFile(path.join(tmpWs, 'by-an-agent.txt'), 'x').then(() => {
+        fake.stdout.write(`${JSON.stringify({ type: 'control_request', request_id: 'start', request: { subtype: 'can_use_tool', tool_name: 'mcp__valkade__start_agent', input: {} } })}\n`);
+        fake.stdout.write(`${JSON.stringify({ type: 'control_request', request_id: 'bash', request: { subtype: 'can_use_tool', tool_name: 'Bash', input: {} } })}\n`);
+        fake.stdout.write(`${JSON.stringify({ type: 'result', result: 'Handed on.', is_error: false })}\n`);
+        fake.finish();
+      });
+      return fake.child;
+    }) as never);
+    const provider = createPinnedClaudeCliProvider();
+    provider.claudeCli = { ...DEFAULT_CLAUDE_CLI_SETTINGS, useValkadeSubagents: true };
+    provider.models[0]!.model = 'claude-sonnet-4-6';
+    provider.models[0]!.reasoningEffort = 'high';
+    const dbDir = await fs.mkdtemp(path.join(tmpdir(), 'valkade-front-db-'));
+    openConversationsDbForTests(path.join(dbDir, 'c.sqlite'));
+    try {
+      const turn = (frontAgent?: { prompt: string }) =>
+        runClaudeCliChatTurn({
+          conversationId: 'valkade-assistant',
+          userMessageId: 'u1',
+          message: 'Fix it',
+          provider,
+          applyMode: true,
+          autoApplyMode: true,
+          composerMode: 'agent',
+          allowWebAccess: true,
+          subagentsEnabled: true,
+          frontAgent,
+          workspaceRoot: tmpWs,
+          workspaceNotes: [],
+          signal: new AbortController().signal,
+          emit: () => undefined,
+        });
+      expect(await turn({ prompt: 'You hand work on.' })).toBe('completed');
+      expect(argv[argv.indexOf('--effort') + 1]).toBe('low');
+      expect(argv[argv.indexOf('--append-system-prompt') + 1]).toMatch(/^You hand work on\./);
+      expect(argv[argv.indexOf('--append-system-prompt') + 1]).not.toMatch(/spawn_subagent|run_in_background|propose_theme/);
+      expect(argv).toContain('--strict-mcp-config');
+      const allowed = argv[argv.indexOf('--allowedTools') + 1]!.split(',');
+      expect(allowed).toEqual(expect.arrayContaining(['mcp__valkade__start_agent', 'mcp__valkade__stop_agent', 'mcp__valkade__search_memory']));
+      expect(allowed).not.toContain('mcp__valkade__wait_for_agents');
+      const disallowed = argv[argv.indexOf('--disallowedTools') + 1]!.split(',');
+      expect(disallowed).toEqual(expect.arrayContaining(['Bash', 'PowerShell', 'Edit', 'Write', 'Agent', 'EnterPlanMode', 'mcp__valkade__spawn_subagent']));
+      for (const tool of ['Read', 'Grep', 'Glob', 'WebSearch', 'WebFetch']) {
+        expect(disallowed).not.toContain(tool);
+      }
+      const { mcpServers } = JSON.parse(configFile) as { mcpServers: Record<string, { headers: Record<string, string> }> };
+      expect(Object.keys(mcpServers)).toEqual(['valkade']);
+      // The agents it starts think as the user set it, not as it does.
+      expect(mcpServers['valkade']!.headers).toMatchObject({ 'X-Valkade-Front-Agent': '1', 'X-Valkade-Effort': 'high', 'X-Valkade-Subagent-Tools': '0' });
+      expect(controlDecision(fake.stdinLines, 'start')['behavior']).toBe('allow');
+      expect(controlDecision(fake.stdinLines, 'bash')['behavior']).toBe('deny');
+      expect(listConversationFileJournal('valkade-assistant')).toEqual([]);
+    } finally {
+      closeConversationsDbForTests();
+      await fs.rm(dbDir, { recursive: true, force: true });
+      await fs.rm(tmpWs, { recursive: true, force: true });
+    }
+  });
 
   it('keeps waiting when an agent approval is identified by its tool call alone', async () => {
     const { fake, turn, emitted, relayed, write, result } = await startBackgroundTurn();

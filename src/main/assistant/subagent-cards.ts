@@ -28,6 +28,11 @@ export function forgetCardsOfSubagent(subagentId: string): void {
   }
 }
 
+/** Sub-agents that wait for the user's answer. */
+export function subagentsWithCards(): Set<string> {
+  return new Set([...cards.values()].map((entry) => entry.subagentId));
+}
+
 export function listSubagentCards(): { conversationId: string; card: WaitingCard }[] {
   return [...cards.values()].map(({ parentConversationId, card }) => ({ conversationId: parentConversationId, card }));
 }

@@ -1,5 +1,6 @@
 import type { ChatTemplateReasoningCaps } from './chat-template-reasoning';
 import type { LlmProviderConfig } from './types/app-config';
+import type { AssistantAgentKind } from './types/assistant';
 
 /** Valid auto-compaction presets for `claude --autocompact <auto|tokens>`. */
 export const CLAUDE_CLI_AUTOCOMPACT_OPTIONS: readonly { id: string; label: string; tokens: number }[] = [
@@ -83,6 +84,25 @@ export const CLAUDE_CLI_BRIDGE_SUBAGENT_TOOLS: readonly string[] = [
   'mcp__valkade__wait_for_subagents',
   'mcp__valkade__stop_subagent',
 ];
+
+/** Tools the assistant (`front`) and its agents have for each other; the bridge offers them by who asks. */
+export const CLAUDE_CLI_BRIDGE_AGENT_TOOLS: Readonly<Record<'front' | AssistantAgentKind, readonly string[]>> = {
+  front: [
+    'mcp__valkade__start_agent',
+    'mcp__valkade__message_agent',
+    'mcp__valkade__stop_agent',
+    'mcp__valkade__list_agents',
+  ],
+  lead: [
+    'mcp__valkade__start_agent',
+    'mcp__valkade__message_agent',
+    'mcp__valkade__stop_agent',
+    'mcp__valkade__list_agents',
+    'mcp__valkade__wait_for_agents',
+  ],
+  member: ['mcp__valkade__message_agent', 'mcp__valkade__list_agents'],
+  solo: ['mcp__valkade__message_agent'],
+};
 
 /** The assistant's memory: bound by the bridge in its own conversation only, and never asked about. */
 export const CLAUDE_CLI_BRIDGE_MEMORY_TOOLS: readonly string[] = [

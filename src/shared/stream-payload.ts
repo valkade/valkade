@@ -19,6 +19,7 @@ import { normalizePlanConfirmFilesToChange } from './types/plan-confirm';
 import type { ThemeProposalPayload } from './types/theme-proposal';
 import { isThemeProposalPayload } from './types/theme-proposal';
 import type { AppendConversationFileJournalRequest } from './types/conversation-timeline';
+import type { AssistantAgentKind } from './types/assistant';
 import type { SubagentOutcome, SubagentRef } from './types/subagent';
 import { parseFileJournalSsePayload } from './conversation-timeline';
 
@@ -105,6 +106,35 @@ export type ParsedAgentStreamPayload =
       statusId?: string;
       /** Started with `background: true`: the parent agent did not wait for its report. */
       background?: boolean;
+      /** Set on the assistant's agents only, not on an ordinary sub-agent. */
+      agentKind?: AssistantAgentKind;
+      /** `member`: its lead's conversation id. */
+      leadId?: string;
+      /** The workspace it works in, which need not be its parent's; '' for none. */
+      workspaceId?: string;
+    }
+  | {
+      /** An agent that had ended runs again; its events and another `subagent_finished` follow. */
+      type: 'subagent_continued';
+      conversationId: string;
+    }
+  | {
+      /** Words between the assistant and its agents, sent once. A task is in `subagent_started` instead. */
+      type: 'agent_message';
+      parentConversationId: string;
+      messageId: string;
+      /** A sub-agent's conversation id, or `assistant`. */
+      from: string;
+      to: string;
+      kind: 'message' | 'report';
+      text: string;
+      /** The receiver drops the step it is in for it; `agent_interrupted` tells when that has wound down. */
+      interrupts?: true;
+    }
+  | {
+      /** What an agent sends from here on belongs to its next step, not to the one it was interrupted in. */
+      type: 'agent_interrupted';
+      conversationId: string;
     }
   | {
       type: 'subagent_event';
@@ -114,7 +144,7 @@ export type ParsedAgentStreamPayload =
     }
   | { type: 'subagent_finished'; conversationId: string; outcome: SubagentOutcome }
   | {
-      /** Reports of sub-agents wait for a parent with no turn running: start one to hand them over. */
+      /** Reports (or messages) of sub-agents wait for a parent with no turn running: start one to hand them over. */
       type: 'subagent_results_ready';
       parentConversationId: string;
       names: string[];
@@ -142,6 +172,18 @@ export type ParsedAgentStreamPayload =
         tools: string[];
         instructions: string;
       } | null;
+      agentKind?: AssistantAgentKind;
+      /** For the system prompt: who the agent is, its team, how to send messages. */
+      agentPrompt?: string;
+      /** Continue the stored Claude session of this child; `task` is then the new message. */
+      resume?: boolean;
+    }
+  | {
+      /** A user message for a `claude-cli` sub-agent's running process. */
+      type: 'subagent_claude_cli_message';
+      conversationId: string;
+      messageId: string;
+      text: string;
     }
   | {
       /** Python requests Electron to abort a running `claude-cli` sub-agent process. */
@@ -217,6 +259,17 @@ type RawAgentStreamPayload = {
   workspace_root?: unknown;
   workspace_id?: unknown;
   role?: unknown;
+  /** The assistant's agents (`subagent_started`, `subagent_claude_cli_run`) and their messages. */
+  agent_kind?: unknown;
+  agent_prompt?: unknown;
+  resume?: unknown;
+  lead_id?: unknown;
+  message_id?: unknown;
+  from?: unknown;
+  to?: unknown;
+  kind?: unknown;
+  text?: unknown;
+  interrupts?: unknown;
 };
 
 const SUBAGENT_OUTCOMES: ReadonlySet<string> = new Set(['completed', 'aborted', 'error']);
@@ -237,12 +290,20 @@ function optionalSubagentRef(value: unknown): SubagentRef | undefined {
 function isSubagentPayload(payload: ParsedAgentStreamPayload): boolean {
   return (
     payload.type === 'subagent_started' ||
+    payload.type === 'subagent_continued' ||
+    payload.type === 'agent_message' ||
+    payload.type === 'agent_interrupted' ||
     payload.type === 'subagent_event' ||
     payload.type === 'subagent_finished' ||
     payload.type === 'subagent_results_ready' ||
     payload.type === 'subagent_claude_cli_run' ||
+    payload.type === 'subagent_claude_cli_message' ||
     payload.type === 'subagent_claude_cli_abort'
   );
+}
+
+function optionalAgentKind(value: unknown): AssistantAgentKind | undefined {
+  return value === 'solo' || value === 'lead' || value === 'member' ? value : undefined;
 }
 
 /** Returns the trimmed string if non-empty after trimming, else `undefined`. Empty/whitespace values are dropped so consumers can rely on truthy checks. */
@@ -333,6 +394,8 @@ export function parseAgentStreamValue(value: unknown): ParsedAgentStreamPayload 
         const parentConversationId = optionalTrimmedString(parsed.parent_conversation_id);
         const parentTurnId = optionalTrimmedString(parsed.parent_turn_id);
         const statusId = optionalTrimmedString(parsed.status_id);
+        const agentKind = optionalAgentKind(parsed.agent_kind);
+        const leadId = optionalTrimmedString(parsed.lead_id);
         return {
           type: 'subagent_started',
           conversationId,
@@ -342,7 +405,37 @@ export function parseAgentStreamValue(value: unknown): ParsedAgentStreamPayload 
           ...(parentTurnId ? { parentTurnId } : {}),
           ...(statusId ? { statusId } : {}),
           ...(parsed.background === true ? { background: true } : {}),
+          ...(agentKind ? { agentKind } : {}),
+          ...(leadId ? { leadId } : {}),
+          ...(typeof parsed.workspace_id === 'string' ? { workspaceId: parsed.workspace_id.trim() } : {}),
         };
+      }
+    }
+
+    if (parsed.type === 'subagent_continued') {
+      const conversationId = optionalTrimmedString(parsed.conversation_id);
+      if (conversationId) {
+        return { type: 'subagent_continued', conversationId };
+      }
+    }
+
+    if (parsed.type === 'agent_message') {
+      const parentConversationId = optionalTrimmedString(parsed.parent_conversation_id);
+      const messageId = optionalTrimmedString(parsed.message_id);
+      const from = optionalTrimmedString(parsed.from);
+      const to = optionalTrimmedString(parsed.to);
+      if (parentConversationId && messageId && from && to && typeof parsed.text === 'string') {
+        const kind = parsed.kind === 'report' ? 'report' : 'message';
+        // The user can read exactly what was sent, so the text is not touched.
+        const interrupts = parsed.interrupts === true ? { interrupts: true as const } : {};
+        return { type: 'agent_message', parentConversationId, messageId, from, to, kind, text: parsed.text, ...interrupts };
+      }
+    }
+
+    if (parsed.type === 'agent_interrupted') {
+      const conversationId = optionalTrimmedString(parsed.conversation_id);
+      if (conversationId) {
+        return { type: 'agent_interrupted', conversationId };
       }
     }
 
@@ -385,6 +478,8 @@ export function parseAgentStreamValue(value: unknown): ParsedAgentStreamPayload 
         const thinkingMode = optionalTrimmedString(parsed.thinking_mode);
         const workspaceRoot = optionalTrimmedString(parsed.workspace_root);
         const workspaceId = optionalTrimmedString(parsed.workspace_id);
+        const agentKind = optionalAgentKind(parsed.agent_kind);
+        const agentPrompt = optionalTrimmedString(parsed.agent_prompt);
         let role: { name: string; readOnly: boolean; tools: string[]; instructions: string } | null = null;
         if (parsed.role && typeof parsed.role === 'object' && !Array.isArray(parsed.role)) {
           const r = parsed.role as Record<string, unknown>;
@@ -413,7 +508,18 @@ export function parseAgentStreamValue(value: unknown): ParsedAgentStreamPayload 
           ...(workspaceRoot ? { workspaceRoot } : {}),
           ...(workspaceId ? { workspaceId } : {}),
           role,
+          ...(agentKind ? { agentKind } : {}),
+          ...(agentPrompt ? { agentPrompt } : {}),
+          ...(parsed.resume === true ? { resume: true } : {}),
         };
+      }
+    }
+
+    if (parsed.type === 'subagent_claude_cli_message') {
+      const conversationId = optionalTrimmedString(parsed.conversation_id);
+      const messageId = optionalTrimmedString(parsed.message_id);
+      if (conversationId && messageId && typeof parsed.text === 'string') {
+        return { type: 'subagent_claude_cli_message', conversationId, messageId, text: parsed.text };
       }
     }
 

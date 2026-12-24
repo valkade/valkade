@@ -78,6 +78,8 @@ describe('approvalText', () => {
   it('names the conversation and the sub-agent that ask', () => {
     const asked = command({ subagent: { conversationId: 's', name: 'Reviewer' } });
     expect(approvalText({ ...asked, fromTitle: 'Fix login' }).from).toBe('Reviewer, in Fix login');
+    expect(approvalText({ ...asked, fromTitle: 'Reviewer', fromProject: 'notes' }).from).toBe('Reviewer, in notes');
+    expect(approvalText({ ...asked, fromTitle: 'Reviewer' }).from).toBe('Reviewer');
     expect(approvalText(command()).from).toBe('');
   });
 });

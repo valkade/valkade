@@ -1,0 +1,45 @@
+@if (status(); as now) {
+  <p class="status">
+    <span class="status__doing">{{ now.doing }}</span>
+    <span>{{ now.where }}</span>
+    @if (canSkip()) {
+      <button type="button" class="link" (click)="skip()">Skip to the latest</button>
+    }
+  </p>
+}
+
+@if (shown(); as detail) {
+  @for (entry of entries(); track entry.id) {
+    <section class="part part--talk" tabindex="-1" [attr.aria-label]="entry.heading">
+      <header>
+        <h2>{{ entry.heading }}</h2>
+        <span class="part__at">{{ entry.at }}</span>
+        @if (entry.exact) {
+          <button type="button" class="part__copy" aria-label="Copy" title="Copy" (click)="copy(entry.id, entry.text)">
+            <lucide-icon [name]="copied() === entry.id ? 'check' : 'copy'" [size]="15" />
+          </button>
+        }
+      </header>
+      @if (entry.exact) {
+        <p class="exact">{{ entry.text }}</p>
+      } @else {
+        <app-assistant-reply [markdown]="entry.text" />
+      }
+    </section>
+  }
+  @if (detail.writing.trim()) {
+    <section class="part part--talk" tabindex="-1" aria-label="Writing now">
+      <header><h2>Writing now</h2></header>
+      <app-assistant-reply [markdown]="detail.writing" />
+    </section>
+  }
+  @if (edits(); as files) {
+    <section class="part">
+      <header><h2>What it changed</h2></header>
+      <app-assistant-edits class="part__files" [edits]="files" [load]="loadDiff" />
+    </section>
+  }
+} @else if (missing()) {
+  <p class="quiet" role="status">I don’t have what was said with this one any more.</p>
+}
+<span class="unseen" role="status">{{ copied() ? 'Copied' : '' }}</span>

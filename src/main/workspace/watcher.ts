@@ -14,7 +14,7 @@ import {
 import { getWorkspaceStagingDir } from '../paths';
 import { mainState } from '../state';
 import { loadConfig } from '../config/load-save';
-import { syncWorkspaceContextToPython } from '../python/workspace-sync';
+import { syncWorkspaceContextToPython, workspaceContextBody } from '../python/workspace-sync';
 import { ensureWorkspaceSystemPrompt } from './system-prompt';
 import { pushWorkspaceFilesChangedToRenderer } from './emit-files-changed';
 import {
@@ -408,6 +408,16 @@ export async function syncConversationWorkspaceContext(conv: ConversationFile): 
   await syncSessionWorkspace(conv.id, conv.workspaceId);
 }
 
+function interpreterOf(workspace: Workspace): Pick<WorkspaceContextSyncExtras, 'pythonInterpreterId'> {
+  const pyId = (workspace.pythonInterpreterId ?? '').trim();
+  return pyId ? { pythonInterpreterId: pyId } : {};
+}
+
+/** What {@link syncSessionWorkspace} posts for a session Python opens in `workspace` by itself. */
+export function workspaceSyncBody(workspace: Workspace): Promise<Record<string, unknown>> {
+  return workspaceContextBody(workspace.path, '', { workspaceId: workspace.id, ...interpreterOf(workspace) });
+}
+
 /**
  * Point one Python session at a workspace (none when it is null or unknown). Unlike
  * {@link syncConversationWorkspaceContext} it leaves the main window's active workspace alone.
@@ -417,14 +427,11 @@ export async function syncSessionWorkspace(sessionId: string, workspaceId: strin
     const config = await loadConfig();
     const workspace = config.workspaces.find((item) => item.id === workspaceId);
     if (workspace) {
-      const pyId = (workspace.pythonInterpreterId ?? '').trim();
       await syncWorkspaceContextToPython(
         sessionId,
         workspace.path,
         '',
-        workspaceContextSyncExtras(sessionId, workspace.id, workspace.path, {
-          ...(pyId ? { pythonInterpreterId: pyId } : {}),
-        }),
+        workspaceContextSyncExtras(sessionId, workspace.id, workspace.path, interpreterOf(workspace)),
       );
       return;
     }

@@ -1,0 +1,25 @@
+<canvas #canvas aria-hidden="true"></canvas>
+@if (points().length > 0) {
+  <div
+    class="points"
+    role="group"
+    aria-label="Agents at work"
+    [class.points--named]="named()"
+    [style.--room.px]="room()"
+  >
+    @for (point of points(); track point.id) {
+      <button
+        type="button"
+        class="point"
+        [class.point--lead]="point.lead"
+        [attr.data-agent]="point.id"
+        [attr.aria-label]="point.label"
+        (click)="choose.emit(point.id)"
+      >
+        <span class="point__words">
+          {{ point.name }}<span class="point__doing">, {{ point.doing }}</span>
+        </span>
+      </button>
+    }
+  </div>
+}

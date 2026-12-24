@@ -105,6 +105,11 @@ const TOOL_SPECS: Readonly<Record<string, ToolSpec>> = {
   spawn_subagent: { verb: 'Sub-agent', category: 'other' },
   wait_for_subagents: { verb: 'Waiting for sub-agents', category: 'other' },
   stop_subagent: { verb: 'Stop sub-agent', category: 'other' },
+  start_agent: { verb: 'Start agent', category: 'other' },
+  message_agent: { verb: 'Message agent', category: 'other' },
+  stop_agent: { verb: 'Stop agent', category: 'other' },
+  list_agents: { verb: 'Check agents', category: 'other' },
+  wait_for_agents: { verb: 'Wait for agents', category: 'other' },
   // Claude Code CLI built-in tools
   Read: { verb: 'Read', category: 'read' },
   Glob: { verb: 'List', category: 'list' },

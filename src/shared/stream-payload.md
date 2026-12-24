@@ -57,6 +57,9 @@ narrow the variant.
 | `promote_primary_to_nudge` | _(none)_ | Retags live primary (`agent`) prose as a nudge preview because the graph is jumping back to the model. |
 | `context_compressed` | `tokensBefore`, `tokensAfter`, `toolMessagesCompacted`, `toolRoundsDropped` (all `number`) | Older messages left what the model sees. `tokensBefore` and `tokensAfter` are absolute estimates of the full prompt; the context meter takes `tokensAfter` as its new reading. |
 | `subagent_started` | `conversationId`, `name`, `task`, `parentConversationId?`, `parentTurnId?`, `statusId?`, `background?` | The main agent's `spawn_subagent` call started a sub-agent. Sent before any of its events. Main creates the sub-agent's conversation row from it. |
+| `subagent_continued` | `conversationId` | One of the assistant's agents that had ended runs again. Its events and another `subagent_finished` follow. |
+| `agent_message` | `parentConversationId`, `messageId`, `from`, `to`, `kind: 'message' \| 'report'`, `text`, `interrupts?` | Something the assistant and its agents sent each other, word for word. `from` / `to` are conversation ids or `assistant`. `interrupts`: the receiver drops the step it is in for it. |
+| `agent_interrupted` | `conversationId` | The step an interrupted agent dropped has wound down: its events from here on belong to the next one. |
 | `subagent_event` | `conversationId`, `payload: ParsedAgentStreamPayload \| null` | One event of a sub-agent's own stream, including its `file_journal` rows (journaled under the parent turn). `payload` is `null` (dropped) when the wrapped event is invalid or itself a `subagent_*` event. |
 | `subagent_finished` | `conversationId`, `outcome: 'completed' \| 'aborted' \| 'error'` | The sub-agent's turn ended (sent once, after all its events). Unknown outcomes read as `error`. |
 | `subagent_results_ready` | `parentConversationId`, `names: string[]` | Sub-agent reports wait for a parent with no turn running; the renderer starts one (`continue_with_subagent_results`) to hand them to the main agent. |
@@ -215,7 +218,10 @@ noted) and lists the wire fields each branch reads.
 | `clear_primary_stream` | `clear_primary_stream` | _(none)_ |
 | `promote_primary_to_nudge` | `promote_primary_to_nudge` | _(none)_ |
 | `context_compressed` | `context_compressed` | `tokens_before`/`tokensBefore`, `tokens_after`/`tokensAfter` (absolute full-prompt estimates), `tool_messages_compacted`/`toolMessagesCompacted`, `tool_rounds_dropped`/`toolRoundsDropped` |
-| `subagent_started` | `subagent_started` | `conversation_id`, `parent_conversation_id`, `parent_turn_id`, `name`, `task`, `status_id`, `background` |
+| `subagent_started` | `subagent_started` | `conversation_id`, `parent_conversation_id`, `parent_turn_id`, `name`, `task`, `status_id`, `background`; the assistant's agents also `agent_kind`, `lead_id`, `workspace_id` |
+| `subagent_continued` | `subagent_continued` | `conversation_id` |
+| `agent_message` | `agent_message` | `parent_conversation_id`, `message_id`, `from`, `to`, `kind`, `text`, `interrupts` |
+| `agent_interrupted` | `agent_interrupted` | `conversation_id` |
 | `subagent_event` | `subagent_event` | `conversation_id`, `payload` (object, parsed with `parseAgentStreamValue`) |
 | `subagent_finished` | `subagent_finished` | `conversation_id`, `outcome` |
 | `subagent_results_ready` | `subagent_results_ready` | `parent_conversation_id`, `names` |

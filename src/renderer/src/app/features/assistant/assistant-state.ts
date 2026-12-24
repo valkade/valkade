@@ -10,11 +10,12 @@ import type {
 } from '@shared/types/assistant';
 import { ElectronService } from '../../core/electron.service';
 import { AssistantVoiceService } from './assistant-voice.service';
+import { activeAgents, agentNews } from './assistant-agents';
 import { lineFor, turnRunning } from './assistant-line';
 import { plainText, quoted } from './assistant-text';
 
 /** What the user has open. A question from an agent, or from closing the app, goes in front of it. */
-export type OpenedView = 'none' | 'shown' | 'text' | 'timeline' | 'projects' | 'memory';
+export type OpenedView = 'none' | 'shown' | 'text' | 'timeline' | 'projects' | 'memory' | 'agents';
 
 export type StageView =
   | { kind: 'shown'; item: AssistantShown; other: AssistantShown | null }
@@ -22,12 +23,16 @@ export type StageView =
   | { kind: 'timeline' }
   | { kind: 'projects' }
   | { kind: 'memory' }
+  | { kind: 'agents' }
+  | { kind: 'agent'; id: string }
   | { kind: 'approval'; approval: AssistantApproval }
   | { kind: 'closing'; runningAgents: number };
 
 /** How long what the user said stays on the line while the assistant gets going. */
 export const JUST_SAID_MS = 2600;
 const LOG_PAGE = 60;
+/** Long enough to be read out. */
+const NEWS_MS = 5000;
 const FAILED = 'That didn’t go through. Try again.';
 
 /** Changes come before the reply that describes them. */
@@ -74,6 +79,14 @@ export class AssistantState {
   readonly logProblem = signal(false);
   private readonly selectedId = signal<string | null>(null);
 
+  /** The agent opened up from the list; null shows them all. */
+  readonly agentId = signal<string | null>(null);
+  /** Agents asked to stop that have not ended yet. */
+  readonly stopping = signal<ReadonlySet<string>>(new Set());
+  /** An agent that started or ended just now, for screen readers. */
+  readonly news = signal<readonly { id: number; text: string }[]>([]);
+
+  private newsTimer: ReturnType<typeof setTimeout> | null = null;
   private justSaidTimer: ReturnType<typeof setTimeout> | null = null;
   private shownKey: string | null = null;
   /** The turn seen running in this window. */
@@ -91,6 +104,7 @@ export class AssistantState {
       this.voice.onInterrupt = null;
       this.voice.stop();
       this.clearJustSaid();
+      if (this.newsTimer) clearTimeout(this.newsTimer);
     });
   }
 
@@ -125,6 +139,10 @@ export class AssistantState {
         return { kind: 'projects' };
       case 'memory':
         return { kind: 'memory' };
+      case 'agents': {
+        const id = this.agentId();
+        return id === null ? { kind: 'agents' } : { kind: 'agent', id };
+      }
       case 'text':
         return this.textSource() === null
           ? { kind: 'text', text: this.snapshot()?.reply ?? '', markdown: true }
@@ -138,6 +156,8 @@ export class AssistantState {
 
   /** Changes with every memory the assistant saved or forgot (main names those moments `memory:…`). */
   readonly memoryVersion = computed(() => this.entries().findLast((e) => e.id.startsWith('memory:'))?.id ?? '');
+
+  readonly activeCount = computed(() => activeAgents(this.snapshot()?.agents ?? []).length);
 
   /** The question the component is asking, if any. */
   readonly asking = computed(() => this.closing() !== null || this.approval() !== null);
@@ -196,6 +216,7 @@ export class AssistantState {
     const prev = this.snapshot();
     if (prev && next.revision < prev.revision) return;
     this.snapshot.set(next);
+    this.takeAgents(prev, next);
 
     const running = turnRunning(next);
     if (running) {
@@ -208,6 +229,18 @@ export class AssistantState {
     }
     if (next.phase === 'replying' && next.reply.trim()) this.clearJustSaid();
     this.readOut(next, running);
+  }
+
+  private takeAgents(prev: AssistantSnapshot | null, next: AssistantSnapshot): void {
+    const active = new Set(activeAgents(next.agents).map((a) => a.id));
+    this.stopping.update((ids) => new Set([...ids].filter((id) => active.has(id))));
+    // Agents that were there before this window opened are no news.
+    const text = prev ? agentNews(prev.agents, next.agents) : '';
+    if (!text) return;
+    if (this.newsTimer) clearTimeout(this.newsTimer);
+    // Added to what is still being read out, so nothing is said twice and nothing is cut off.
+    this.news.update((said) => [...said, { id: next.revision, text }]);
+    this.newsTimer = setTimeout(() => this.news.set([]), NEWS_MS);
   }
 
   /** What a turn left to show opens the component if it ended just now; anything older waits shelved. */
@@ -223,7 +256,7 @@ export class AssistantState {
     }
     // A turn the user stopped or talked over left its half reply on the shelf, not in their face.
     const endedJustNow = this.liveTurn !== null && this.liveTurn === next.turnId && next.turnId !== this.silencedTurn;
-    const busy = this.typing() || ['timeline', 'projects', 'memory'].includes(this.opened());
+    const busy = this.typing() || ['timeline', 'projects', 'memory', 'agents'].includes(this.opened());
     if (endedJustNow && !busy) this.opened.set('shown');
   }
 
@@ -386,6 +419,31 @@ export class AssistantState {
     this.electron.openMainWindow();
   }
 
+  /* ---- Agents ----------------------------------------------------------- */
+
+  toggleAgents(): void {
+    if (this.opened() === 'agents') this.shelve();
+    else this.openAgents();
+  }
+
+  openAgents(): void {
+    this.agentId.set(null);
+    this.opened.set('agents');
+  }
+
+  openAgent(id: string): void {
+    this.agentId.set(id);
+    this.opened.set('agents');
+  }
+
+  async stopAgent(id: string): Promise<void> {
+    if (this.stopping().has(id)) return;
+    this.actionProblem.set(null);
+    this.stopping.update((ids) => new Set([...ids, id]));
+    if (await this.attempt(this.electron.assistantAgentStop(id))) return;
+    this.stopping.update((ids) => new Set([...ids].filter((other) => other !== id)));
+  }
+
   /* ---- Questions -------------------------------------------------------- */
 
   async answer(answer: AssistantApprovalAnswer): Promise<void> {
@@ -471,7 +529,9 @@ export class AssistantState {
   escape(): boolean {
     if (this.typing()) this.cancelTyping();
     else if (this.closing()) this.answerClose(false);
-    else if (this.opened() !== 'none' && !this.approval()) this.shelve();
+    else if (this.approval()) return false;
+    else if (this.opened() === 'agents' && this.agentId() !== null) this.openAgents();
+    else if (this.opened() !== 'none') this.shelve();
     else return false;
     return true;
   }

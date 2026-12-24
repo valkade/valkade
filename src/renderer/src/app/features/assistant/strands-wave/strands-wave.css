@@ -1,0 +1,110 @@
+:host {
+  display: block;
+  position: relative;
+  overflow: hidden;
+}
+
+canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+/* The canvas draws the point; the button lies around it, and is moved with it. */
+.point {
+  --reach: min(36px, var(--room));
+  position: absolute;
+  top: calc(var(--reach) / -2);
+  left: calc(var(--reach) / -2);
+  width: var(--reach);
+  height: var(--reach);
+  padding: 0;
+  border: 0;
+  border-radius: 50% !important;
+  background: none;
+  color: var(--t-fg);
+  font: inherit;
+  cursor: pointer;
+}
+
+.point:hover {
+  background: color-mix(in srgb, var(--t-fg) 9%, transparent);
+}
+
+.point:focus-visible {
+  outline: 2px solid var(--t-primary);
+  outline-offset: -7px;
+}
+
+.point__words {
+  position: absolute;
+  top: calc(50% + 10px);
+  left: 50%;
+  display: none;
+  max-width: 18rem;
+  padding: 0 6px;
+  overflow: hidden;
+  border-radius: 6px !important;
+  color: var(--t-text-muted);
+  font-size: 0.86rem;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+  transform: translateX(-50%);
+}
+
+/* A lead's strands go down from it, so its name stands beside it. */
+.point--lead .point__words {
+  top: 50%;
+  left: calc(50% + 14px);
+  transform: translateY(-50%);
+}
+
+.point__doing {
+  display: none;
+}
+
+.points--named .point__words {
+  display: block;
+  max-width: calc(var(--room) - 4px);
+}
+
+.point--lead .point__words {
+  max-width: min(18rem, calc(var(--free, 18rem) - 26px)) !important;
+}
+
+/* Reached for, it says what it does, over whatever is next to it. */
+.point:is(:hover, :focus-visible) {
+  z-index: 1;
+}
+
+.point:is(:hover, :focus-visible) .point__words {
+  display: block;
+  max-width: 18rem;
+  background: var(--one-card, var(--t-bg-surface));
+  color: var(--t-fg);
+}
+
+.point:is(:hover, :focus-visible) .point__doing {
+  display: inline;
+  color: var(--t-text-muted);
+}
+
+/* Near an end that longer text stays inside the component. */
+.point[data-side='start']:not(.point--lead):is(:hover, :focus-visible) .point__words {
+  left: 0;
+  transform: none;
+}
+
+.point[data-side='end']:not(.point--lead):is(:hover, :focus-visible) .point__words {
+  right: 0;
+  left: auto;
+  transform: none;
+}
+
+.point--lead[data-side='end'] .point__words {
+  right: calc(50% + 14px);
+  left: auto;
+}

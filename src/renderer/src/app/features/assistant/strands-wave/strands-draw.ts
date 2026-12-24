@@ -3,7 +3,7 @@
 const TAU = Math.PI * 2;
 /** One full turn of the drawing's slowest motion takes six seconds. */
 const W0 = TAU / 6;
-const STRANDS = 26;
+export const STRANDS = 26;
 const STEP = 4;
 /** Loudness is kept in 60 samples a second, whatever the screen's refresh rate. */
 const SAMPLE_RATE = 60;
@@ -62,14 +62,75 @@ export function parseHexColor(hex: string | null | undefined): Rgb | null {
   return match ? [parseInt(match[1], 16), parseInt(match[2], 16), parseInt(match[3], 16)] : null;
 }
 
-function strandStyle(ctx: CanvasRenderingContext2D, width: number, color: Rgb, alpha: number): CanvasGradient {
+/** A strand that left the wave: from `x` on (to the right, or for `side` -1 to the left) it is gone. */
+export interface PartedStrand {
+  x: number;
+  side: 1 | -1;
+  /** 0 is still whole, 1 has left completely. */
+  amount: number;
+}
+
+/** The wave fades out toward both ends. */
+export function edgeFade(u: number): number {
+  return clamp(Math.min(u, 1 - u) / 0.2);
+}
+
+function strandStyle(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  color: Rgb,
+  alpha: number,
+  parted?: PartedStrand,
+): CanvasGradient {
   const rgb = color.join(',');
   const g = ctx.createLinearGradient(0, 0, width, 0);
-  g.addColorStop(0, `rgba(${rgb},0)`);
-  g.addColorStop(0.2, `rgba(${rgb},${alpha})`);
-  g.addColorStop(0.8, `rgba(${rgb},${alpha})`);
-  g.addColorStop(1, `rgba(${rgb},0)`);
+  if (!parted) {
+    g.addColorStop(0, `rgba(${rgb},0)`);
+    g.addColorStop(0.2, `rgba(${rgb},${alpha})`);
+    g.addColorStop(0.8, `rgba(${rgb},${alpha})`);
+    g.addColorStop(1, `rgba(${rgb},0)`);
+    return g;
+  }
+  const root = clamp(parted.x / width);
+  const end = clamp(root + parted.side * 0.05);
+  const left = (u: number): number => {
+    const gone = root === end ? 1 : clamp((u - root) / (end - root));
+    return 1 - parted.amount * gone;
+  };
+  for (const u of [0, 0.2, 0.8, 1, root, end].sort((a, b) => a - b)) {
+    g.addColorStop(u, `rgba(${rgb},${(alpha * edgeFade(u) * left(u)).toFixed(3)})`);
+  }
   return g;
+}
+
+function reachOf(height: number, loudness: number): number {
+  return height * 0.5 * (0.07 + 0.93 * clamp(loudness));
+}
+
+function strandOffset(i: number): number {
+  return i / (STRANDS - 1) - 0.5;
+}
+
+function isMiddle(i: number): boolean {
+  return Math.abs(strandOffset(i)) < 0.12;
+}
+
+export function strandLook(i: number, colors: WaveColors): { color: Rgb; alpha: number } {
+  return {
+    color: isMiddle(i) ? colors.bright : colors.main,
+    alpha: 0.3 + 0.5 * (1 - Math.abs(strandOffset(i)) * 2),
+  };
+}
+
+/** Where one strand is at `x`: the same curve {@link drawStrands} draws, for what grows out of it. */
+export function strandY(i: number, x: number, width: number, height: number, time: number, loudness: number): number {
+  const u = x / width;
+  const q = strandOffset(i);
+  const envelope = Math.max(0, Math.sin(Math.PI * u)) ** 1.4 * reachOf(height, loudness);
+  const phase = TAU * 1.7 * u - W0 * 3 * time;
+  return (
+    height / 2 + envelope * (0.62 * Math.sin(phase + q * 1.5) + q * 0.8 * Math.cos(TAU * 1.15 * u - W0 * time))
+  );
 }
 
 /** One twisting wave of fine lines. `loudness` 0 leaves a calm, nearly flat line. */
@@ -80,10 +141,11 @@ export function drawStrands(
   time: number,
   loudness: number,
   colors: WaveColors,
+  parted?: ReadonlyMap<number, PartedStrand>,
 ): void {
   ctx.clearRect(0, 0, width, height);
   if (width < 1 || height < 1) return;
-  const reach = height * 0.5 * (0.07 + 0.93 * clamp(loudness));
+  const reach = reachOf(height, loudness);
   const points = Math.floor(width / STEP) + 1;
   // The strands differ only by a phase, so the slow part is worked out once per point.
   const envelope = new Float32Array(points);
@@ -100,7 +162,7 @@ export function drawStrands(
   }
   ctx.lineWidth = 1.1;
   for (let i = 0; i < STRANDS; i++) {
-    const q = i / (STRANDS - 1) - 0.5;
+    const q = strandOffset(i);
     const cq = Math.cos(q * 1.5);
     const sq = Math.sin(q * 1.5);
     ctx.beginPath();
@@ -108,8 +170,8 @@ export function drawStrands(
       const y = envelope[p] * (0.62 * (sine[p] * cq + cosine[p] * sq) + q * 0.8 * twist[p]);
       ctx.lineTo(p * STEP, height / 2 + y);
     }
-    const middle = Math.abs(q) < 0.12;
-    ctx.strokeStyle = strandStyle(ctx, width, middle ? colors.bright : colors.main, 0.3 + 0.5 * (1 - Math.abs(q) * 2));
+    const { color, alpha } = strandLook(i, colors);
+    ctx.strokeStyle = strandStyle(ctx, width, color, alpha, parted?.get(i));
     ctx.stroke();
   }
 }

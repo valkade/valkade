@@ -16,6 +16,7 @@ import type {
   AcceptCommandAction,
   AcceptCommandPayload,
   AgentQuestionPayload,
+  AssistantAgentKind,
   ClaudeCliSettings,
   LlmProviderConfig,
   ParsedAgentStreamPayload,
@@ -27,6 +28,7 @@ import type {
 } from '../shared';
 import { beginClaudeTtyTurn, claudeTtyManager, endClaudeTtyTurn } from './claude-tty';
 import {
+  CLAUDE_CLI_BRIDGE_AGENT_TOOLS,
   CLAUDE_CLI_BRIDGE_LSP_READ_TOOLS,
   CLAUDE_CLI_BRIDGE_READ_TOOLS,
   CLAUDE_CLI_BRIDGE_BROWSER_ACTION_TOOLS,
@@ -79,7 +81,16 @@ export interface ClaudeCliSubagentOptions {
   role: ClaudeCliSubagentRoleOptions | null;
   /** Started while the main agent was in Plan mode (before the user approved its plan): research only. */
   planResearch?: boolean;
+  /** One of the assistant's agents: it keeps its Claude session, to be continued, and has the agent tools. */
+  agentKind?: AssistantAgentKind;
+  /** Agents: goes in the system prompt (who it is, its team, how to send messages). */
+  agentPrompt?: string;
+  /** Agents: continue the session of this conversation. */
+  resume?: boolean;
 }
+
+/** Writes a user message into a running turn. False once the turn no longer takes any. */
+export type ClaudeCliTurnInput = (messageId: string, text: string) => boolean;
 
 export interface ClaudeCliTurnSummary {
   outcome: 'completed' | 'aborted' | 'error';
@@ -87,6 +98,8 @@ export interface ClaudeCliTurnSummary {
   partialText: string;
   errorDetail: string;
   touchedPaths: string[];
+  /** Ids of messages written into the turn (`onInputOpen`) that Claude Code never read. */
+  undelivered?: string[];
 }
 
 export interface ClaudeCliTurnOptions {
@@ -111,6 +124,13 @@ export interface ClaudeCliTurnOptions {
   subagentsEnabled?: boolean;
   /** Present when running an ephemeral ValkAde sub-agent turn (no session persistence, role policy). */
   subagent?: ClaudeCliSubagentOptions;
+  /**
+   * The assistant as a quick front agent: lowest effort, and only tools to read, search, use the web and
+   * its memory, and hand work to agents. Counts only while the bridge (which has the agent tools) is there.
+   */
+  frontAgent?: { prompt: string };
+  /** The turn takes messages while it runs: called once, with how to write them. */
+  onInputOpen?: (write: ClaudeCliTurnInput) => void;
   /**
    * Main turns: shows Claude Code's own sub-agents (`Agent`) as ValkAde sub-agent conversations
    * (`subagent_started` / `subagent_event` / `subagent_finished` through the sub-agent relay).
@@ -206,6 +226,32 @@ export function setClaudeCliBridgeForTests(overrides: ClaudeCliBridgeTestOverrid
 const READ_ONLY_BRIDGE_TOOL_SET = new Set<string>([...CLAUDE_CLI_BRIDGE_READ_TOOLS, ...CLAUDE_CLI_BRIDGE_BROWSER_READ_TOOLS]);
 const BROWSER_BRIDGE_TOOLS: readonly string[] = [...CLAUDE_CLI_BRIDGE_BROWSER_READ_TOOLS, ...CLAUDE_CLI_BRIDGE_BROWSER_ACTION_TOOLS];
 const SUBAGENT_BRIDGE_TOOL_SET = new Set<string>(CLAUDE_CLI_BRIDGE_SUBAGENT_TOOLS);
+const AGENT_BRIDGE_TOOL_SET = new Set<string>(Object.values(CLAUDE_CLI_BRIDGE_AGENT_TOOLS).flat());
+
+/** What the front agent leaves to the agents it starts. */
+const NOT_FOR_FRONT_AGENT: readonly string[] = [
+  'Agent',
+  'Task',
+  'Bash',
+  'PowerShell',
+  'Edit',
+  'MultiEdit',
+  'Write',
+  'NotebookEdit',
+  'EnterPlanMode',
+  'ExitPlanMode',
+  'EnterWorktree',
+  'mcp__valkade__lsp_rename_symbol',
+  'mcp__valkade__check_user_terminals',
+  'mcp__valkade__propose_theme',
+  ...CLAUDE_CLI_BRIDGE_SUBAGENT_TOOLS,
+];
+const NOT_FOR_FRONT_AGENT_SET = new Set<string>(NOT_FOR_FRONT_AGENT);
+
+/** The least thinking a model offers. */
+export function lowestClaudeCliEffort(modelId: string): string {
+  return findClaudeCliModel(modelId, getCachedClaudeCliModels())?.effortLevels[0] ?? 'low';
+}
 
 export function isReadOnlyValkadeBridgeTool(toolName: string): boolean {
   return READ_ONLY_BRIDGE_TOOL_SET.has(toolName.trim());
@@ -236,6 +282,8 @@ export function buildValkadeMcpConfig(opts: {
   allowedToolGroups?: readonly string[];
   /** Sub-agent researching for a planning main agent: may read the user's terminals. */
   planResearch?: boolean;
+  /** The assistant's front turn: the bridge offers it the agent tools and nothing that changes things. */
+  frontAgent?: boolean;
   /** Settings → MCP servers to attach, each under its own Claude Code server name. */
   forwardedServers?: readonly { key: string; url: string }[];
 }): { mcpServers: Record<string, { type: 'http'; url: string; headers: Record<string, string> }> } {
@@ -266,6 +314,9 @@ export function buildValkadeMcpConfig(opts: {
         opts.allowedToolGroups.length > 0 ? opts.allowedToolGroups.join(',') : '__none__';
     }
   } else {
+    if (opts.frontAgent) {
+      headers['X-Valkade-Front-Agent'] = '1';
+    }
     if (opts.allowBrowserControl) {
       headers['X-Valkade-Allow-Browser'] = '1';
     }
@@ -430,6 +481,7 @@ async function writeTurnMcpConfigFile(opts: {
   isSubagent?: boolean;
   allowedToolGroups?: readonly string[];
   planResearch?: boolean;
+  frontAgent?: boolean;
   forwardedServers?: readonly ForwardedMcpServer[];
 }): Promise<string | null> {
   const token = (bridgeTestOverrides?.sidecarToken ?? getPythonSidecarToken()).trim();
@@ -456,6 +508,7 @@ async function writeTurnMcpConfigFile(opts: {
     isSubagent: opts.isSubagent,
     allowedToolGroups: opts.allowedToolGroups,
     planResearch: opts.planResearch,
+    frontAgent: opts.frontAgent,
     forwardedServers: (opts.forwardedServers ?? []).map((server) => ({
       key: server.key,
       url: `${bridgeRoot}/servers/${encodeURIComponent(server.id)}/mcp`,
@@ -774,6 +827,8 @@ export function buildClaudeCliArgs(opts: {
   subagentsEnabled?: boolean;
   /** Present when running an ephemeral sub-agent turn (enforces role tools & strict isolation). */
   subagent?: ClaudeCliSubagentOptions;
+  /** The assistant's front turn (see {@link ClaudeCliTurnOptions.frontAgent}); needs the bridge. */
+  frontAgent?: { prompt: string };
   /** Claude Code server names of the Settings → MCP servers attached through the bridge. */
   forwardedMcpServerKeys?: readonly string[];
   /** Approved Bash / PowerShell commands run in ValkAde terminal tabs this turn (Settings → Claude Code). */
@@ -790,6 +845,12 @@ export function buildClaudeCliArgs(opts: {
   ];
 
   const isSubagent = Boolean(opts.subagent);
+  const agentKind = opts.subagent?.agentKind;
+  const front = isSubagent ? undefined : opts.frontAgent;
+  if (agentKind) {
+    // Claude Code says when it has read a message, so the turn does not end with one still unread.
+    args.push('--replay-user-messages');
+  }
   if (!isSubagent) {
     // In `-p` mode Claude Code only enables `AskUserQuestion` and `ExitPlanMode` when a prompt tool is named;
     // `--permission-prompts host` alone leaves both out, so plan mode could never hand its plan over.
@@ -853,7 +914,7 @@ export function buildClaudeCliArgs(opts: {
     args.push('--settings', JSON.stringify(cliSettings));
   }
 
-  if (isSubagent) {
+  if (isSubagent && !agentKind) {
     args.push('--no-session-persistence');
   } else if (opts.sessionId?.trim()) {
     args.push('--resume', opts.sessionId.trim());
@@ -863,7 +924,7 @@ export function buildClaudeCliArgs(opts: {
   // A main Plan-mode turn starts read-only and may change files once the user approves its plan.
   const planTurn = !isSubagent && !readOnly && opts.composerMode === 'plan';
   const researchShell = isSubagent && allowsResearchShell(opts.subagent, readOnly);
-  const strictMcp = isSubagent && (readOnly || !groupAllowed('mcp'));
+  const strictMcp = Boolean(front) || (isSubagent && (readOnly || !groupAllowed('mcp')));
 
   // Attach ValkAde's local MCP bridge alongside Claude Code's own `~/.claude` MCP servers
   // (or exclusively via `--strict-mcp-config` when a sub-agent role disallows user MCP servers).
@@ -871,7 +932,7 @@ export function buildClaudeCliArgs(opts: {
   const bridgeActive = hasMcpConfigPath && opts.mcpBridgeAttached !== false;
   // Claude Code's native `Agent` (Explore, Plan, general-purpose) unless Settings swaps in ValkAde sub-agents.
   const valkadeSubagents =
-    !isSubagent && bridgeActive && opts.subagentsEnabled === true && opts.settings.useValkadeSubagents === true;
+    !isSubagent && !front && bridgeActive && opts.subagentsEnabled === true && opts.settings.useValkadeSubagents === true;
   // The integrated browser is shared with the user and signed in as them: main turns only.
   const browserBridge = !isSubagent && bridgeActive && opts.allowBrowserControl === true;
   if (hasMcpConfigPath && opts.mcpConfigPath) {
@@ -886,7 +947,7 @@ export function buildClaudeCliArgs(opts: {
     if (groupAllowed('lsp')) {
       allowedBridge.push(...CLAUDE_CLI_BRIDGE_LSP_READ_TOOLS);
     }
-    if (groupAllowed('commands') && (!isSubagent || !readOnly || researchShell)) {
+    if (!front && groupAllowed('commands') && (!isSubagent || !readOnly || researchShell)) {
       allowedBridge.push('mcp__valkade__check_user_terminals');
     }
     if (groupAllowed('search')) {
@@ -900,6 +961,9 @@ export function buildClaudeCliArgs(opts: {
     }
     if (!isSubagent && opts.memoryTools) {
       allowedBridge.push(...CLAUDE_CLI_BRIDGE_MEMORY_TOOLS);
+    }
+    if (front || agentKind) {
+      allowedBridge.push(...CLAUDE_CLI_BRIDGE_AGENT_TOOLS[agentKind ?? 'front']);
     }
     if (allowedBridge.length > 0) {
       args.push('--allowedTools', allowedBridge.join(','));
@@ -964,6 +1028,8 @@ export function buildClaudeCliArgs(opts: {
         disallowed.add('mcp__valkade__lsp_rename_symbol');
       }
     }
+  } else if (front) {
+    for (const tool of NOT_FOR_FRONT_AGENT) disallowed.add(tool);
   } else if (valkadeSubagents) {
     // Settings → Claude Code: ValkAde's bridged `spawn_subagent` replaces native `Agent`.
     disallowed.add('Agent');
@@ -1013,11 +1079,17 @@ export function buildClaudeCliArgs(opts: {
   }
 
   const promptSections: string[] = [];
+  const agentPrompt = (front?.prompt ?? opts.subagent?.agentPrompt ?? '').trim();
+  if (agentPrompt) {
+    promptSections.push(agentPrompt);
+  }
   if (isSubagent) {
-    promptSections.push(
-      'You are a ValkAde sub-agent executing a single delegated task from the main agent. ' +
-        'Work independently with your allowed tools, do not ask the user questions, and conclude with a concise, factual report for the main agent.',
-    );
+    if (!agentPrompt) {
+      promptSections.push(
+        'You are a ValkAde sub-agent executing a single delegated task from the main agent. ' +
+          'Work independently with your allowed tools, do not ask the user questions, and conclude with a concise, factual report for the main agent.',
+      );
+    }
     if (role?.instructions?.trim()) {
       const heading = role.name.trim() ? `Role instructions (${role.name.trim()}):` : 'Role instructions:';
       promptSections.push(`${heading}\n${role.instructions.trim()}`);
@@ -1038,7 +1110,7 @@ export function buildClaudeCliArgs(opts: {
     if (groupAllowed('lsp')) {
       bridgeLines.push(
         '- Use `lsp_get_diagnostics`, `lsp_find_definition`, `lsp_find_references`, `lsp_hover`, `lsp_get_document_symbols`, `lsp_workspace_symbols`, `lsp_navigate`' +
-          (!readOnly && groupAllowed('edit')
+          (!readOnly && !front && groupAllowed('edit')
             ? planTurn
               ? ', and `lsp_rename_symbol` (once the user approves your plan)'
               : ', and `lsp_rename_symbol`'
@@ -1046,13 +1118,13 @@ export function buildClaudeCliArgs(opts: {
           ' for live language-server intelligence.',
       );
     }
-    if (groupAllowed('commands') && (!isSubagent || !readOnly || researchShell)) {
+    if (!front && groupAllowed('commands') && (!isSubagent || !readOnly || researchShell)) {
       bridgeLines.push('- Use `check_user_terminals` to inspect output from the user\'s open ValkAde terminal tabs.');
     }
     if (groupAllowed('search')) {
       bridgeLines.push('- Use `retrieve_workspace_semantic` for conceptual / topic search across the indexed workspace.');
     }
-    if (!isSubagent) {
+    if (!isSubagent && !front) {
       bridgeLines.push('- Use `propose_theme` when the user asks to design or restyle a ValkAde UI theme.');
       if (valkadeSubagents) {
         bridgeLines.push(
@@ -1083,7 +1155,7 @@ export function buildClaudeCliArgs(opts: {
       );
     }
   }
-  if (groupAllowed('commands') && (!readOnly || researchShell)) {
+  if (!front && groupAllowed('commands') && (!readOnly || researchShell)) {
     promptSections.push(
       'You can use run_in_background for long commands. When only background work remains, end your reply. ' +
         'Claude Code will notify you when a task finishes so you can continue without polling.',
@@ -1184,6 +1256,8 @@ export function formatClaudeToolLabel(toolName: string): string {
       return 'Wait for sub-agents';
     case 'mcp__valkade__stop_subagent':
       return 'Stop sub-agent';
+    case 'mcp__valkade__wait_for_agents':
+      return 'Wait for agents';
     default:
       if (toolName.startsWith('mcp__valkade__')) {
         return toolName.slice('mcp__valkade__'.length).replace(/_/g, ' ');
@@ -1320,7 +1394,7 @@ function summarizeToolInput(toolName: string, input: unknown, workspaceRoot: str
       return (role ? `${name} (${role})` : name).slice(0, 140);
     }
   }
-  if (toolName === 'mcp__valkade__wait_for_subagents') {
+  if (toolName === 'mcp__valkade__wait_for_subagents' || toolName === 'mcp__valkade__wait_for_agents') {
     const names = Array.isArray(rec['names'])
       ? rec['names'].filter((n): n is string => typeof n === 'string' && n.trim().length > 0).map((n) => n.trim())
       : [];
@@ -1328,7 +1402,7 @@ function summarizeToolInput(toolName: string, input: unknown, workspaceRoot: str
       return names.join(', ').slice(0, 140);
     }
   }
-  if (toolName === 'mcp__valkade__stop_subagent') {
+  if (toolName === 'mcp__valkade__stop_subagent' || AGENT_BRIDGE_TOOL_SET.has(toolName)) {
     const name = typeof rec['name'] === 'string' ? rec['name'].trim() : '';
     if (name) {
       return name.slice(0, 140);
@@ -1893,14 +1967,17 @@ export async function suggestClaudeCliConversationTitle(opts: {
   });
 }
 
-function writeJsonLine(child: ChildProcess, obj: Record<string, unknown>): void {
+/** False when the process no longer takes input. */
+function writeJsonLine(child: ChildProcess, obj: Record<string, unknown>): boolean {
   if (!child.stdin || child.stdin.destroyed || !child.stdin.writable) {
-    return;
+    return false;
   }
   try {
     child.stdin.write(`${JSON.stringify(obj)}\n`);
+    return true;
   } catch (err) {
     console.warn('[claude-cli] Failed to write stdin line:', err);
+    return false;
   }
 }
 
@@ -2054,6 +2131,10 @@ function createSubagentFileTracker(workspaceRoot: string) {
   };
 
   return {
+    edits(toolName: string): boolean {
+      return /^(?:edit|write|multiedit|notebookedit)$/i.test(toolName);
+    },
+
     async captureBeforeToolEdit(toolName: string, input: unknown): Promise<void> {
       const targets = extractEditTargetPaths(toolName, input);
       for (const raw of targets) {
@@ -2227,7 +2308,12 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
   const profile = opts.provider.models[0];
   const modelId = (opts.modelOverride ?? profile?.model ?? DEFAULT_CLAUDE_CLI_MODEL_ID).trim();
   const effort = (opts.effortOverride ?? profile?.reasoningEffort ?? 'high').trim();
-  const existingSessionId = isSubagent ? null : getClaudeCliSessionId(opts.conversationId);
+  const agentKind = opts.subagent?.agentKind;
+  const keepsSession = !isSubagent || Boolean(agentKind);
+  const existingSessionId =
+    !isSubagent || (agentKind && opts.subagent?.resume) ? getClaudeCliSessionId(opts.conversationId) : null;
+  // Only the bridge has the agent tools: without it the assistant works as an ordinary agent.
+  let front = !isSubagent && settings.bridgeWorkspaceTools ? opts.frontAgent : undefined;
 
   const effectiveReadOnly = !opts.applyMode || opts.composerMode === 'ask' || role?.readOnly === true;
   const planTurn = !isSubagent && !effectiveReadOnly && opts.composerMode === 'plan';
@@ -2251,7 +2337,8 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
   const progressTracker = isSubagent
     ? null
     : new ClaudeCliPlanTracker(opts.emit, { mode: planTurn ? 'plan' : 'tasks', conversationId: opts.conversationId });
-  const needsStrictMcp = isSubagent && (effectiveReadOnly || (role !== null && !role.tools.includes('mcp')));
+  const needsStrictMcp =
+    Boolean(front) || (isSubagent && (effectiveReadOnly || (role !== null && !role.tools.includes('mcp'))));
 
   let mcpConfigPath: string | null = null;
   let mcpBridgeAttached = false;
@@ -2267,14 +2354,16 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
         workspaceId: opts.workspaceId,
         userMessageId: opts.userMessageId,
         modelId,
+        // The user's own, also on a front turn: the agents it starts think as the user set it.
         effort,
         applyMode: !effectiveReadOnly,
         autoApplyMode: opts.autoApplyMode,
         planMode: planTurn,
         ...(isSubagent
           ? {}
-          : { subagentTools: opts.subagentsEnabled === true && settings.useValkadeSubagents === true }),
+          : { subagentTools: !front && opts.subagentsEnabled === true && settings.useValkadeSubagents === true }),
         ...(!isSubagent && opts.allowBrowserControl ? { allowBrowserControl: true } : {}),
+        ...(front ? { frontAgent: true } : {}),
         isSubagent,
         ...(isSubagent && role ? { allowedToolGroups: role.tools } : {}),
         ...(researchShell ? { planResearch: true } : {}),
@@ -2285,7 +2374,10 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
       console.warn('[claude-cli] Failed to prepare ValkAde MCP bridge config:', err);
     }
   }
-  if (!mcpConfigPath && needsStrictMcp) {
+  if (!mcpBridgeAttached) {
+    front = undefined;
+  }
+  if (!mcpConfigPath && isSubagent && needsStrictMcp) {
     try {
       mcpConfigPath = await writeEmptyMcpConfigFile();
       mcpBridgeAttached = false;
@@ -2304,7 +2396,7 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
   };
 
   // Claude terminals: approved Bash / PowerShell commands run in a ValkAde terminal tab the user can type into.
-  const shellToolsAllowed = (!effectiveReadOnly || researchShell) && (role === null || role.tools.includes('commands'));
+  const shellToolsAllowed = !front && (!effectiveReadOnly || researchShell) && (role === null || role.tools.includes('commands'));
   const ttyTurn =
     settings.interactiveTerminal !== 'off' && opts.workspaceRoot?.trim() && shellToolsAllowed
       ? await beginClaudeTtyTurn({
@@ -2316,7 +2408,7 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
 
   const args = buildClaudeCliArgs({
     modelId,
-    effort,
+    effort: front ? lowestClaudeCliEffort(modelId) : effort,
     sessionId: existingSessionId,
     applyMode: opts.applyMode,
     autoApplyMode: opts.autoApplyMode,
@@ -2330,6 +2422,7 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
     memoryTools: opts.conversationId === ASSISTANT_CONVERSATION_ID && getAssistantSetting('memory') !== 'off',
     subagentsEnabled: opts.subagentsEnabled,
     subagent: opts.subagent,
+    frontAgent: front,
     forwardedMcpServerKeys: mcpBridgeAttached ? forwardedMcpServers.map((server) => server.key) : [],
     interactiveTerminal: Boolean(ttyTurn),
   });
@@ -2348,7 +2441,7 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
     ...buildClaudeCliEnv(settings.configDir),
     ...(ttyTurn?.env ?? {}),
     // The assistant remembers in one place, which the user can see and clear, not in Claude Code's own files.
-    ...(opts.conversationId === ASSISTANT_CONVERSATION_ID ? { CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' } : {}),
+    ...(opts.conversationId === ASSISTANT_CONVERSATION_ID || agentKind ? { CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' } : {}),
   };
   const cwd = opts.workspaceRoot?.trim() || homedir();
 
@@ -2367,10 +2460,18 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
   let lastResultText = '';
   let errorDetail = '';
   let touchedPaths: string[] = [];
+  /** Messages written into the turn that Claude Code has not read yet: line uuid to message id. */
+  const unreadMessages = new Map<string, string>();
+  /** It says which messages it read, so one it says nothing about was not. */
+  let confirmsMessages = false;
+  /** Results before the last one that a message came after: part of what the turn reports. */
+  const earlierResults: string[] = [];
 
   try {
     if (
       !isSubagent &&
+      // It changes no files; its agents do, meanwhile, and they keep account of that themselves.
+      !front &&
       settings.captureTurnDiffs &&
       opts.workspaceRoot?.trim() &&
       opts.applyMode &&
@@ -2657,6 +2758,14 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
         return;
       }
 
+      if (front && NOT_FOR_FRONT_AGENT_SET.has(toolName)) {
+        writeControlResponse(spawnedChild, requestId, {
+          behavior: 'deny',
+          message: `${toolName} is not yours to use: hand the work to an agent with start_agent.`,
+        });
+        return;
+      }
+
       // `ExitPlanMode` maps to ValkAde's plan approval card; approving it unlocks edits for the rest of the turn.
       if (!isSubagent && toolName === 'ExitPlanMode') {
         if (effectiveReadOnly) {
@@ -2885,7 +2994,11 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
       }
 
       // Read-only ValkAde MCP bridge tools (and main-turn sub-agent orchestration tools) are always auto-allowed.
-      if (isReadOnlyValkadeBridgeTool(toolName) || (!isSubagent && isSubagentValkadeBridgeTool(toolName))) {
+      if (
+        isReadOnlyValkadeBridgeTool(toolName) ||
+        (!isSubagent && isSubagentValkadeBridgeTool(toolName)) ||
+        ((front || agentKind) && AGENT_BRIDGE_TOOL_SET.has(toolName))
+      ) {
         writeControlResponse(spawnedChild, requestId, { behavior: 'allow', updatedInput: input ?? {} });
         return;
       }
@@ -2893,6 +3006,19 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
       // Session-remembered tool approvals pass straight through (forwarded MCP tools follow the stored trust).
       const allowedSet = sessionAllowedTools.get(opts.conversationId);
       if (!forwardedMcp && allowedSet?.has(toolName)) {
+        writeControlResponse(spawnedChild, requestId, { behavior: 'allow', updatedInput: await allowedInput() });
+        return;
+      }
+
+      // Auto Run was turned on after this agent started. What a rule or a safety check asks still asks.
+      if (
+        agentKind &&
+        !forwardedMcp &&
+        liveAutoApply.get(opts.subagent?.parentConversationId ?? '') === true &&
+        req['decision_reason_type'] !== 'rule' &&
+        req['decision_reason_type'] !== 'safetyCheck' &&
+        req['default_to_no'] !== true
+      ) {
         writeControlResponse(spawnedChild, requestId, { behavior: 'allow', updatedInput: await allowedInput() });
         return;
       }
@@ -2964,7 +3090,7 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
       if (type === 'system' && msg['subtype'] === 'init') {
         beginFollowUp();
         const sid = typeof msg['session_id'] === 'string' ? msg['session_id'].trim() : '';
-        if (sid && !isSubagent) {
+        if (sid && keepsSession) {
           setClaudeCliSessionId(opts.conversationId, sid);
         }
         return;
@@ -3257,6 +3383,12 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
         return;
       }
 
+      if (type === 'user' && msg['isReplay'] === true) {
+        confirmsMessages = true;
+        unreadMessages.delete(typeof msg['uuid'] === 'string' ? msg['uuid'] : '');
+        return;
+      }
+
       if (type === 'user') {
         const message =
           msg['message'] && typeof msg['message'] === 'object' && !Array.isArray(msg['message'])
@@ -3323,6 +3455,10 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
                 subagentRef = claimSpawnedSubagentRef(pendingSpawnedSubagents, resultText);
               }
             }
+            if (agentKind && opts.subagent && subagentTracker?.edits(info?.name ?? '')) {
+              // Its changes can be looked at while it works.
+              await subagentTracker.emitJournals(opts.subagent.parentTurnId, opts.emit);
+            }
             opts.emit({
               type: 'status',
               status: {
@@ -3345,7 +3481,7 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
 
       if (type === 'result') {
         const sid = typeof msg['session_id'] === 'string' ? msg['session_id'].trim() : '';
-        if (sid && !isSubagent) {
+        if (sid && keepsSession) {
           setClaudeCliSessionId(opts.conversationId, sid);
         }
         const resultUsage = parseUsageTokens(msg['usage']);
@@ -3405,10 +3541,16 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
           }
         }
 
+        const unread = !isError && unreadMessages.size > 0;
+        if (unread && lastResultText) {
+          earlierResults.push(lastResultText);
+          lastResultText = '';
+        }
         if (!isError && backgroundTaskIds.size) {
           cancelIdleClose();
           setWaitingForTasks(true);
-        } else if (!isError && notificationDuringReply) {
+        } else if (unread || (!isError && notificationDuringReply)) {
+          // Something it has not read yet starts its next reply.
           waitForFollowUp();
         } else {
           setWaitingForTasks(false);
@@ -3451,6 +3593,21 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
       type: 'user',
       message: { role: 'user', content: userContent },
     });
+    opts.onInputOpen?.((messageId, text) => {
+      if (replyDone || childSettled || exitedCode !== undefined || opts.signal.aborted) {
+        return false;
+      }
+      const uuid = randomUUID();
+      if (!writeJsonLine(spawnedChild, { type: 'user', uuid, message: { role: 'user', content: text } })) {
+        return false;
+      }
+      unreadMessages.set(uuid, messageId);
+      if (idleCloseTimer) {
+        cancelIdleClose();
+        waitForFollowUp();
+      }
+      return true;
+    });
 
     const exitCode = await exitCodePromise;
 
@@ -3482,6 +3639,10 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
       }
     }
 
+    // Without any word of what it read, a turn that ended by itself has answered all it was sent.
+    const undelivered =
+      confirmsMessages || interrupted || turnFailed || !replyDone ? [...unreadMessages.values()] : [];
+
     if (interrupted) {
       return {
         outcome: 'aborted',
@@ -3489,6 +3650,7 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
         partialText: accumulatedText.trim(),
         errorDetail: '',
         touchedPaths,
+        undelivered,
       };
     }
 
@@ -3526,17 +3688,19 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
         partialText: accumulatedText.trim(),
         errorDetail: errorDetail || 'Claude Code failed.',
         touchedPaths,
+        undelivered,
       };
     }
 
     progressTracker?.finish('completed');
-    const finalText = (lastResultText || accumulatedText).trim();
+    const finalText = ([...earlierResults, lastResultText].filter(Boolean).join('\n\n') || accumulatedText).trim();
     return {
       outcome: 'completed',
       finalText,
       partialText: accumulatedText.trim(),
       errorDetail: '',
       touchedPaths,
+      undelivered,
     };
   } finally {
     if (idleCloseTimer) {
@@ -3551,7 +3715,7 @@ export async function runClaudeCliTurnWithSummary(opts: ClaudeCliTurnOptions): P
     if (child && activeChildren.get(opts.conversationId) === child) {
       activeChildren.delete(opts.conversationId);
     }
-    if (isSubagent) {
+    if (isSubagent && !agentKind) {
       sessionAllowedTools.delete(opts.conversationId);
     }
     finishNativeAgents(opts.signal.aborted && !replyDone ? 'aborted' : errorDetail ? 'error' : 'completed');

@@ -9,16 +9,69 @@
  * back to `POST /subagents/claude-cli/complete`.
  */
 import type { ParsedAgentStreamPayload } from '../shared';
-import { DEFAULT_CLAUDE_CLI_MODEL_ID, findClaudeCliModel } from '../shared';
-import { runClaudeCliTurnWithSummary } from './claude-cli-runner';
-import { getCachedClaudeCliModels } from './claude-cli-status';
+import { DEFAULT_CLAUDE_CLI_MODEL_ID } from '../shared';
+import { lowestClaudeCliEffort, runClaudeCliTurnWithSummary, type ClaudeCliTurnInput } from './claude-cli-runner';
 import { loadConfig } from './config/load-save';
+import { getClaudeCliSessionId, getConversationById } from './conversations-db';
+import { conversationRecord } from './engine-handoff';
 import type { SubagentRelay } from './ipc/handlers/chat-subagent-relay';
 import { pythonControlFetch } from './python/http-client';
 
 export type ClaudeCliSubagentRunRequest = Extract<ParsedAgentStreamPayload, { type: 'subagent_claude_cli_run' }>;
 
+type ClaudeCliSubagentMessage = Extract<ParsedAgentStreamPayload, { type: 'subagent_claude_cli_message' }>;
+
 const activeSubagentControllers = new Map<string, AbortController>();
+
+/** One of the assistant's agents while its process runs, up to and including its completion report. */
+interface AgentProcess {
+  parentConversationId: string;
+  autoApplyMode: boolean;
+  /** Null until the process reads its input. */
+  write: ClaudeCliTurnInput | null;
+  /** Messages that came before that. */
+  early: ClaudeCliSubagentMessage[];
+  /** The next run of the agent was asked for already: Python no longer waits for this one. */
+  superseded: boolean;
+  done: Promise<void>;
+}
+
+const agentProcesses = new Map<string, AgentProcess>();
+/** Where each agent's Claude session was started: Claude Code finds it only from there. */
+const agentFolders = new Map<string, string>();
+
+/** An agent of `parentConversationId` was started to run everything without asking, and still runs. */
+export function hasUnaskedClaudeCliAgent(parentConversationId: string): boolean {
+  return [...agentProcesses.values()].some((p) => p.autoApplyMode && p.parentConversationId === parentConversationId);
+}
+
+async function reportUndelivered(conversationId: string, messageId: string): Promise<void> {
+  try {
+    await pythonControlFetch('/subagents/claude-cli/undelivered', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ conversation_id: conversationId, message_id: messageId }),
+    });
+  } catch (err) {
+    console.warn('[claude-cli-subagent] Failed to return a message to Python:', err);
+  }
+}
+
+/** Hand a message to the agent's running process; Python gets it back when there is none to take it. */
+export function deliverClaudeCliAgentMessage(message: ClaudeCliSubagentMessage): void {
+  const id = message.conversationId.trim();
+  const run = agentProcesses.get(id);
+  if (run && activeSubagentControllers.has(id)) {
+    if (!run.write) {
+      run.early.push(message);
+      return;
+    }
+    if (run.write(message.messageId, message.text)) {
+      return;
+    }
+  }
+  void reportUndelivered(id, message.messageId);
+}
 
 /** Abort one running Electron-hosted Claude CLI sub-agent, if active. */
 export function abortClaudeCliSubagent(conversationId: string): boolean {
@@ -38,6 +91,7 @@ export function abortAllClaudeCliSubagents(): void {
     controller.abort();
   }
   activeSubagentControllers.clear();
+  agentFolders.clear();
 }
 
 /** Number of currently executing Electron-hosted Claude CLI sub-agents (diagnostics/tests). */
@@ -51,8 +105,7 @@ function resolveSubagentEffort(
   thinkingMode: string | undefined,
   defaultEffort: string | undefined,
 ): string {
-  const modelMeta = findClaudeCliModel(modelId, getCachedClaudeCliModels());
-  const lowestEffort = modelMeta && modelMeta.effortLevels.length > 0 ? modelMeta.effortLevels[0]! : 'low';
+  const lowestEffort = lowestClaudeCliEffort(modelId);
   if ((thinkingMode ?? '').trim().toLowerCase() === 'off') {
     return lowestEffort;
   }
@@ -97,15 +150,35 @@ export function startClaudeCliSubagent(request: ClaudeCliSubagentRunRequest, rel
   }
   const controller = new AbortController();
   activeSubagentControllers.set(childId, controller);
+  const { agentKind } = request;
+  // The process before this one may still be shutting down (it was stopped): one at a time per session.
+  const before = agentProcesses.get(childId);
+  if (before) {
+    before.superseded = true;
+  }
+  const run: AgentProcess = {
+    parentConversationId: request.parentConversationId,
+    // A lead changes nothing itself, so there is nothing it would ask about.
+    autoApplyMode: request.autoApplyMode && agentKind !== 'lead',
+    write: null,
+    early: [],
+    superseded: false,
+    done: Promise.resolve(),
+  };
+  if (agentKind) {
+    agentProcesses.set(childId, run);
+  }
 
-  void (async () => {
+  run.done = (async () => {
     let outcome: 'completed' | 'aborted' | 'error' = 'error';
     let finalText = '';
     let partialText = '';
     let errorDetail = '';
     let touchedPaths: string[] = [];
+    let undelivered: string[] = [];
 
     try {
+      await before?.done;
       const config = await loadConfig();
       if (controller.signal.aborted) {
         outcome = 'aborted';
@@ -134,30 +207,72 @@ export function startClaudeCliSubagent(request: ClaudeCliSubagentRunRequest, rel
           }
         : null;
 
+      const applyMode = request.applyMode && role?.readOnly !== true && agentKind !== 'lead';
+      let workspaceRoot = request.workspaceRoot?.trim() || null;
+      // Without its session (Claude Code deletes old ones) a continued agent is told what was said so far.
+      let conversationSoFar = '';
+      if (agentKind && request.resume) {
+        workspaceRoot = (agentFolders.get(childId) ?? workspaceRoot) || null;
+        if (!getClaudeCliSessionId(childId)) {
+          const messages = getConversationById(childId)?.messages ?? [];
+          const last = messages[messages.length - 1];
+          conversationSoFar = conversationRecord(last?.role === 'user' ? messages.slice(0, -1) : messages);
+        }
+      } else if (agentKind) {
+        agentFolders.set(childId, workspaceRoot ?? '');
+      }
+      if (agentKind) {
+        // It has its slot: from here on it works, before Claude Code says anything.
+        relay.handle({
+          type: 'subagent_event',
+          conversationId: childId,
+          payload: { type: 'background_wait', waiting: false },
+        });
+      }
+      let wroteText = false;
+
       const summary = await runClaudeCliTurnWithSummary({
         conversationId: childId,
         userMessageId: request.parentTurnId ?? '',
-        message: `Task from the main agent:\n${request.task}`,
+        message: request.resume ? request.task : `Task from the main agent:\n${request.task}`,
+        ...(conversationSoFar ? { conversationRecord: conversationSoFar } : {}),
         provider,
         modelOverride: modelId,
         effortOverride: effort,
-        applyMode: request.applyMode && !(role?.readOnly === true),
+        applyMode,
         autoApplyMode: request.autoApplyMode,
-        composerMode: request.applyMode && !(role?.readOnly === true) ? 'agent' : 'ask',
+        composerMode: applyMode ? 'agent' : 'ask',
         allowWebAccess: config.workspaceTools?.allowWebAccess === true,
         subagentsEnabled: false,
         subagent: {
           parentConversationId: request.parentConversationId,
-          parentTurnId: request.parentTurnId ?? '',
+          // An agent's edits are kept under itself; the id only has to be there for them to be kept.
+          parentTurnId: request.parentTurnId ?? (agentKind ? childId : ''),
           name: request.name,
           role,
           ...(request.planResearch ? { planResearch: true } : {}),
+          ...(agentKind
+            ? { agentKind, agentPrompt: request.agentPrompt ?? '', resume: request.resume === true }
+            : {}),
         },
+        ...(agentKind
+          ? {
+              onInputOpen: (write: ClaudeCliTurnInput) => {
+                run.write = write;
+                run.early.splice(0).forEach(deliverClaudeCliAgentMessage);
+              },
+            }
+          : {}),
         workspaceId: request.workspaceId ?? null,
-        workspaceRoot: request.workspaceRoot?.trim() || null,
+        workspaceRoot,
         workspaceNotes: [],
         signal: controller.signal,
         emit: (payload) => {
+          if (agentKind && request.resume && !wroteText && payload.type === 'chunk' && !payload.streamTag) {
+            // A lead's next process goes on in the same reply.
+            wroteText = true;
+            payload = { ...payload, delta: `\n\n${payload.delta}` };
+          }
           relay.handle({ type: 'subagent_event', conversationId: childId, payload });
         },
       });
@@ -167,6 +282,7 @@ export function startClaudeCliSubagent(request: ClaudeCliSubagentRunRequest, rel
       partialText = summary.partialText;
       errorDetail = summary.errorDetail;
       touchedPaths = summary.touchedPaths;
+      undelivered = summary.undelivered ?? [];
     } catch (err) {
       if (controller.signal.aborted) {
         outcome = 'aborted';
@@ -178,14 +294,22 @@ export function startClaudeCliSubagent(request: ClaudeCliSubagentRunRequest, rel
       if (activeSubagentControllers.get(childId) === controller) {
         activeSubagentControllers.delete(childId);
       }
-      await reportSubagentCompletion({
-        conversationId: childId,
-        outcome,
-        finalText,
-        partialText,
-        errorDetail,
-        touchedPaths,
-      });
+      for (const messageId of [...undelivered, ...run.early.map((m) => m.messageId)]) {
+        await reportUndelivered(childId, messageId);
+      }
+      if (!run.superseded) {
+        await reportSubagentCompletion({
+          conversationId: childId,
+          outcome,
+          finalText,
+          partialText,
+          errorDetail,
+          touchedPaths,
+        });
+      }
+      if (agentProcesses.get(childId) === run) {
+        agentProcesses.delete(childId);
+      }
     }
   })();
 }

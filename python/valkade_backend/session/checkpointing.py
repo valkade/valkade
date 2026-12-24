@@ -288,6 +288,14 @@ async def _prune_thread(thread_id: str) -> None:
     )
 
 
+async def prune_outer_thread(session_id: str, thread_kind: str, *, apply_mode: bool) -> None:
+    """Drop the older checkpoints of a thread that is kept without being settled (an agent of the assistant)."""
+    if _conn is None:
+        return
+    await _prune_thread(outer_agent_thread_id(session_id, thread_kind, apply_mode=apply_mode))
+    await _conn.commit()
+
+
 def _rows_of_turns(history: list[dict[str, Any]], user_turns: int) -> int:
     """How many rows the first ``user_turns`` turns of ``history`` take."""
     seen = 0

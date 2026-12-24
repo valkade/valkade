@@ -4,6 +4,7 @@ const claudeSubagentMocks = vi.hoisted(() => ({
   startClaudeCliSubagent: vi.fn(),
   abortClaudeCliSubagent: vi.fn(),
   abortAllClaudeCliSubagents: vi.fn(),
+  deliverClaudeCliAgentMessage: vi.fn(),
 }));
 
 vi.mock('../../claude-cli-subagent', () => claudeSubagentMocks);
@@ -67,6 +68,7 @@ describe('handleSubagentEventBlock', () => {
       [
         'data: {"type":"subagent_claude_cli_run","conversation_id":"child-cli-1","parent_conversation_id":"parent-1","parent_turn_id":"turn-1","name":"Reviewer","task":"Check diff","model":"claude-sonnet-5-5","apply_mode":false,"auto_apply_mode":false,"role":{"name":"Reviewer","read_only":true,"tools":["read","search"],"instructions":"Be brief"}}',
         'data: {"type":"subagent_claude_cli_abort","conversation_id":"child-cli-1"}',
+        'data: {"type":"subagent_claude_cli_message","conversation_id":"child-cli-1","message_id":"m1","text":" hi "}',
       ].join('\n'),
       relay,
     );
@@ -85,5 +87,11 @@ describe('handleSubagentEventBlock', () => {
       relay,
     );
     expect(claudeSubagentMocks.abortClaudeCliSubagent).toHaveBeenCalledWith('child-cli-1');
+    expect(claudeSubagentMocks.deliverClaudeCliAgentMessage).toHaveBeenCalledWith({
+      type: 'subagent_claude_cli_message',
+      conversationId: 'child-cli-1',
+      messageId: 'm1',
+      text: ' hi ',
+    });
   });
 });

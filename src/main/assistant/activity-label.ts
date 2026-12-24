@@ -31,13 +31,24 @@ const PRESENT: Readonly<Record<string, string>> = {
   References: 'Finding references in',
   Verification: 'Checking the changes',
   'Sub-agent': 'Starting sub-agent',
+  'Start agent': 'Starting',
+  'Message agent': 'Messaging',
+  'Stop agent': 'Stopping',
+  'Check agents': 'Checking on the agents',
   'Search memory': 'Remembering',
   Remember: 'Making a note',
   Forget: 'Forgetting something',
 };
 
+/** A lead with nothing to do itself. */
+export const WAITING_FOR_TEAM = 'Waiting for its team';
+
 /** "Reading src/format.ts" for a running tool status. */
 export function activityLabel(status: LlmStatus): string {
+  if (/^(?:mcp__valkade__)?wait_for_agents$/i.test(status.label) || status.label === 'Wait for agents') {
+    // Not whom: the names it started waiting for go out of date as they finish.
+    return WAITING_FOR_TEAM;
+  }
   const { verb, target } = toolPillLabel(
     {
       streamTag: toolTrailStatusStreamTag(status.id),

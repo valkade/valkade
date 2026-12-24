@@ -1,0 +1,119 @@
+:host {
+  display: block;
+}
+
+button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+button:focus-visible {
+  outline: 2px solid var(--t-primary);
+  outline-offset: 2px;
+}
+
+.status {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.1rem 1rem;
+  margin: 0;
+  color: var(--t-text-muted);
+  font-size: 0.95rem;
+  line-height: 1.5;
+}
+
+.status__doing {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--t-fg);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.link {
+  margin-left: auto;
+  border-radius: 6px !important;
+  color: var(--t-primary);
+}
+
+.link:hover {
+  text-decoration: underline;
+}
+
+.part {
+  margin-top: 1.3rem;
+}
+
+.part:focus {
+  outline: none;
+}
+
+.part header {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  min-height: 1.9rem;
+}
+
+.part h2 {
+  margin: 0;
+  color: var(--t-fg);
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+
+.part__at {
+  flex: 1;
+  color: var(--t-text-muted);
+  font-size: 0.88rem;
+}
+
+.part__copy {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50% !important;
+  color: var(--t-text-muted);
+}
+
+.part__copy:hover {
+  background: color-mix(in srgb, var(--t-fg) 9%, transparent);
+  color: var(--t-fg);
+}
+
+/* Word for word: line breaks and marks as they were sent. */
+.exact {
+  margin: 0.25rem 0 0;
+  padding: 0.8rem 1.1rem;
+  border-radius: 14px !important;
+  background: color-mix(in srgb, var(--t-fg) 5%, transparent);
+  font-size: 0.95rem;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.part__files {
+  display: block;
+  margin-inline: -0.5rem;
+}
+
+.quiet {
+  margin: 1.2rem 0 0;
+  color: var(--t-text-muted);
+  font-size: 0.95rem;
+}
+
+.unseen {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}

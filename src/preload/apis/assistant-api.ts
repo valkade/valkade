@@ -1,5 +1,6 @@
 import type { PreloadIpc } from '../preload-ipc';
 import type {
+  AssistantAgentDetail,
   AssistantApprovalAnswer,
   AssistantLogEntry,
   AssistantMemories,
@@ -30,6 +31,15 @@ export const createAssistantApi = (ipcRenderer: PreloadIpc) => ({
   /** Unified diff of one file a turn changed; empty when it is no longer available. */
   assistantEditDiff: (turnId: string, relativePath: string) =>
     ipcRenderer.invoke('assistant-edit-diff', turnId, relativePath) as Promise<string>,
+  /** One agent with every word sent to and by it; null when it is not known (any more). */
+  assistantAgent: (agentId: string) =>
+    ipcRenderer.invoke('assistant-agent', agentId) as Promise<AssistantAgentDetail | null>,
+  /** Stops an agent; a lead's whole team with it. */
+  assistantAgentStop: (agentId: string) =>
+    ipcRenderer.invoke('assistant-agent-stop', agentId) as Promise<AssistantResult>,
+  /** Unified diff of one file an agent changed; empty when it is no longer available. */
+  assistantAgentDiff: (agentId: string, relativePath: string) =>
+    ipcRenderer.invoke('assistant-agent-diff', agentId, relativePath) as Promise<string>,
   /** What the assistant remembers, and whether memory is on. */
   assistantMemories: () => ipcRenderer.invoke('assistant-memories') as Promise<AssistantMemories>,
   assistantMemoryEdit: (id: string, text: string) =>

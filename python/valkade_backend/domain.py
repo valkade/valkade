@@ -230,6 +230,25 @@ class SessionAgentState:
     subagent_cancel_requested: bool = False
     #: The turn's final answer when the harness ended it itself instead of the model.
     harness_final_text: str = ''
+    #: Session whose language servers this sub-agent uses; empty: its parent's (the same workspace).
+    subagent_lsp_owner: str = ''
+
+    # The durable assistant's agents (see :mod:`valkade_backend.lang_agent.assistant_agents`).
+    #: The conversation's turns run as the front agent: they talk and start agents, which do the work.
+    front_agent: bool = False
+    #: The project it is in, and the only one it starts agents in: ``{id, name, context}`` from Electron.
+    front_project: dict[str, Any] | None = None
+    #: The connection its agents run on: the user's settings, without the front turn's lowest thinking.
+    front_connection: Any = None
+    #: What the user said last, word for word, and whether the turn now running is the answer to it.
+    front_user_text: str = ''
+    front_user_turn: bool = False
+    #: Every agent of this conversation that can still be reached (working, or ended and kept), by id.
+    assistant_agents: dict[str, Any] = field(default_factory=dict)
+    #: On an agent's own session: its :class:`~valkade_backend.lang_agent.assistant_agents.Agent`.
+    assistant_agent: Any = None
+    #: On a session that only holds a project's language servers for agents: the conversation they belong to.
+    agent_workspace_of: str = ''
 
 
 def _nest_prop(nest: str, attr: str):

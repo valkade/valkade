@@ -54,6 +54,12 @@ describe('ReplyAccumulator', () => {
     expect(reply.finish('completed').text).toBe('Now it is done');
   });
 
+  it('does not name whom a lead waits for: that goes out of date', () => {
+    const reply = new ReplyAccumulator();
+    reply.handle('message-status', [tool('t1', 'running', 'anna, ben', 'wait_for_agents')]);
+    expect(reply.activity).toBe('Waiting for its team');
+  });
+
   it('keeps what a stopped turn had, down to the prose before its last tool call', () => {
     const cut = new ReplyAccumulator();
     chunk(cut, 'Half a sen');

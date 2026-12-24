@@ -30,7 +30,9 @@ let arrivals = 0;
 function approvalOf({ conversationId, card }: OwnedCard): AssistantApproval | null {
   const requestId = card.payload.requestId ?? '';
   const fromTitle =
-    conversationId === ASSISTANT_CONVERSATION_ID ? undefined : getConversationMetaById(conversationId)?.title;
+    conversationId === ASSISTANT_CONVERSATION_ID
+      ? (card.payload as AcceptCommandPayload).subagent?.name
+      : getConversationMetaById(conversationId)?.title;
   const base = { conversationId, requestId, ...(fromTitle ? { fromTitle } : {}) };
   switch (card.channel) {
     case 'message-accept-command':

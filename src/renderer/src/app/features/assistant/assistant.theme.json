@@ -7,11 +7,14 @@
       "label": "Window",
       "description": "Assistant window: the one component, its wave, and everything it opens to show.",
       "styleSources": [
+        "features/assistant/agent-detail",
+        "features/assistant/agents-list",
         "features/assistant/assistant-approval",
         "features/assistant/assistant-edits",
         "features/assistant/assistant-memory",
         "features/assistant/assistant-reply",
-        "features/assistant/assistant-timeline"
+        "features/assistant/assistant-timeline",
+        "features/assistant/strands-wave"
       ],
       "tokens": ["--t-secondary"]
     }

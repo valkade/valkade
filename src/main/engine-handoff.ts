@@ -241,6 +241,9 @@ export async function claudeCliHandoff(
 function userText(message: Extract<ConversationFileMessage, { role: 'user' }>): string {
   if (message.subagentResults) {
     const names = message.subagentResults.join(', ');
+    if (/\bmessages\b/.test(message.text)) {
+      return `(Not typed by the user: reports and messages of agents${names ? ` ${names}` : ''} went to the assistant.)`;
+    }
     return `(Not typed by the user: the reports of finished sub-agents${names ? ` ${names}` : ''} went to the assistant.)`;
   }
   const parts = [message.text.trim()];

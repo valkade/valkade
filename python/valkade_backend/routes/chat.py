@@ -86,6 +86,8 @@ async def chat_stream(request: ChatRequest) -> StreamingResponse:
             reasoning_effort=request.reasoning_effort,
             connection_id=request.connection_id,
             model=request.model,
+            front_agent=request.front_agent,
+            project=request.project,
         )
 
     def on_superseded() -> None:
@@ -116,7 +118,8 @@ async def chat_abort(request: AbortRequest) -> dict[str, bool]:
     """Stop the in-flight stream and disconnect llama-server token generation.
 
     A main session's id stops only its own turn: its sub-agents keep running. A sub-agent id stops
-    only that sub-agent (its partial report is delivered to the main agent).
+    only that sub-agent (its partial report is delivered to the main agent); the id of an agent of the
+    assistant that leads a team stops the team with it.
     """
     sid = request.session_id
     if is_subagent_session_id(sid):

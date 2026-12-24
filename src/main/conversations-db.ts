@@ -725,6 +725,20 @@ export function listConversationFileJournalForTurn(
   return rows.map(rowToJournalEntry);
 }
 
+/** When a turn first wrote each path: numbers that grow across every conversation. */
+export function firstJournalWrites(conversationId: string, userMessageId: string): Map<string, number> {
+  const rows = getDb()
+    .prepare(
+      `SELECT CASE WHEN op = 'copy' THEN COALESCE(dest_relative_path, relative_path) ELSE relative_path END AS path,
+              MIN(id) AS at
+       FROM conversation_file_journal
+       WHERE conversation_id = ? AND user_message_id = ?
+       GROUP BY path`,
+    )
+    .all(conversationId, userMessageId) as { path: string; at: number }[];
+  return new Map(rows.map((row) => [row.path, row.at]));
+}
+
 /** One path a user turn wrote: before/after snapshots for end-of-turn review and reset. */
 export interface ConversationTurnFileRecord {
   conversationId: string;
