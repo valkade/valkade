@@ -1,6 +1,6 @@
 /**
  * Claude Code (Subscription) source IPC: CLI status probe, model/effort selection,
- * `CLAUDE_CONFIG_DIR` & bridge toggles, and launching `claude auth login`.
+ * `CLAUDE_CONFIG_DIR` & bridge toggles, launching `claude auth login`, and CLI updates.
  */
 import { ipcMain, type BrowserWindow } from 'electron';
 import type {
@@ -8,6 +8,7 @@ import type {
   ClaudeCliMutationResult,
   ClaudeCliSettings,
   ClaudeCliStatusResult,
+  ClaudeCliUpdateState,
   LlmReasoningEffort,
 } from '../../../shared';
 import {
@@ -21,6 +22,8 @@ import {
   launchClaudeCliLogin,
   resetClaudeCliStatusCache,
 } from '../../claude-cli-status';
+import { checkClaudeCliUpdate, runClaudeCliUpdate, setClaudeCliUpdateListener } from '../../claude-cli-update';
+import { hasActiveClaudeCliTurns } from '../../claude-cli-runner';
 import { loadConfig, updateConfig } from '../../config/load-save';
 import { getLlamaManagedRuntimeOverrides } from '../../llama-server-manager';
 import { syncRuntimeConfigToPython } from '../../python/workspace-sync';
@@ -60,6 +63,26 @@ async function currentClaudeCliSettings(): Promise<ClaudeCliSettings> {
 }
 
 export function registerClaudeCliIpc(): void {
+  setClaudeCliUpdateListener((state) => {
+    sendIfAlive(mainState.mainWindow, 'claude-cli:update-state', state);
+    sendIfAlive(mainState.settingsWindow, 'claude-cli:update-state', state);
+  });
+
+  ipcMain.handle(
+    'claude-cli:check-update',
+    async (event, payload?: { refresh?: boolean }): Promise<ClaudeCliUpdateState> => {
+      assertTrustedAppRenderer(event);
+      const { configDir } = await currentClaudeCliSettings();
+      return checkClaudeCliUpdate({ configDir, refresh: payload?.refresh === true });
+    },
+  );
+
+  ipcMain.handle('claude-cli:run-update', async (event): Promise<ClaudeCliUpdateState> => {
+    assertTrustedAppRenderer(event);
+    const { configDir } = await currentClaudeCliSettings();
+    return runClaudeCliUpdate({ configDir, isBusy: hasActiveClaudeCliTurns });
+  });
+
   ipcMain.handle(
     'claude-cli:status',
     async (event, payload?: { refresh?: boolean }): Promise<ClaudeCliStatusResult> => {

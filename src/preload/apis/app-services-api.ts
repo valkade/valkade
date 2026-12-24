@@ -117,6 +117,10 @@ export const createAppServicesApi = (ipcRenderer: PreloadIpc) => ({
   claudeCliUpdateSettings: (payload: { settings: Record<string, unknown> }) =>
     ipcRenderer.invoke('claude-cli:update-settings', payload),
   claudeCliLogin: () => ipcRenderer.invoke('claude-cli:login'),
+  claudeCliCheckUpdate: (payload?: { refresh?: boolean }) => ipcRenderer.invoke('claude-cli:check-update', payload),
+  claudeCliRunUpdate: () => ipcRenderer.invoke('claude-cli:run-update'),
+  onClaudeCliUpdateState: (callback: (event: unknown, state: unknown) => void) =>
+    ipcRenderer.on('claude-cli:update-state', callback),
   lmStudioListModels: (payload: { baseUrl: string; apiKey?: string }) => ipcRenderer.invoke('lm-studio:list-models', payload),
   lmStudioLoadModel: (payload: { baseUrl: string; model: string; apiKey?: string; options?: Record<string, unknown> }) =>
     ipcRenderer.invoke('lm-studio:load-model', payload),

@@ -64,17 +64,18 @@ type ExecFn = (file: string, args: string[], env: NodeJS.ProcessEnv, timeoutMs: 
 type ResolveExeFn = () => Promise<string | null>;
 type InitProbeFn = (cliPath: string, env: NodeJS.ProcessEnv) => Promise<ClaudeCliInitProbeResult | null>;
 
-function defaultExecFile(
+export function defaultExecFile(
   file: string,
   args: string[],
   env: NodeJS.ProcessEnv,
   timeoutMs: number,
+  maxBuffer = 1024 * 1024,
 ): Promise<ExecResult> {
   return new Promise((resolve) => {
     execFile(
       file,
       args,
-      { env, timeout: timeoutMs, windowsHide: true, maxBuffer: 1024 * 1024 },
+      { env, timeout: timeoutMs, windowsHide: true, maxBuffer },
       (err, stdout, stderr) => {
         if (!err) {
           resolve({ stdout: String(stdout ?? ''), stderr: String(stderr ?? ''), exitCode: 0 });

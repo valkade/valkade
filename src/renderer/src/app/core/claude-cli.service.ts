@@ -4,6 +4,7 @@ import {
   type ClaudeCliModelOption,
   type ClaudeCliSettings,
   type ClaudeCliStatus,
+  type ClaudeCliUpdateState,
 } from '@shared/index';
 import { ElectronService } from './electron.service';
 
@@ -45,7 +46,15 @@ export class ClaudeCliService {
     return false;
   });
 
+  readonly update = signal<ClaudeCliUpdateState | null>(null);
+  readonly updateAvailable = computed(() => this.update()?.updateAvailable === true);
+  readonly updating = computed(() => this.update()?.phase === 'updating');
+
   private loadGen = 0;
+
+  constructor() {
+    this.electron.onClaudeCliUpdateState?.((next) => this.applyUpdateState(next));
+  }
 
   async ensureLoaded(): Promise<void> {
     if (!this.status() && !this.loading()) {
@@ -56,6 +65,7 @@ export class ClaudeCliService {
   async refresh(refresh = true): Promise<void> {
     const gen = ++this.loadGen;
     this.loading.set(true);
+    void this.checkForUpdate(refresh);
     try {
       const res = await this.electron.claudeCliStatus({ refresh });
       if (gen !== this.loadGen) {
@@ -101,6 +111,38 @@ export class ClaudeCliService {
       return res.ok;
     } finally {
       this.saving.set(false);
+    }
+  }
+
+  /** Downloads and installs the newest Claude Code. Progress and the result arrive in {@link update}. */
+  async runUpdate(): Promise<void> {
+    if (this.updating()) {
+      return;
+    }
+    try {
+      await this.electron.claudeCliRunUpdate();
+    } catch (err) {
+      this.error.set(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  private async checkForUpdate(refresh: boolean): Promise<void> {
+    try {
+      const next = await this.electron.claudeCliCheckUpdate({ refresh });
+      if (next) {
+        this.applyUpdateState(next);
+      }
+    } catch {
+      /* keep the last known state */
+    }
+  }
+
+  private applyUpdateState(next: ClaudeCliUpdateState): void {
+    const finished = this.updating() && next.phase === 'idle' && !next.error;
+    this.update.set(next);
+    // A new CLI can bring a new version, path and model list.
+    if (finished && this.status()) {
+      void this.refresh(true);
     }
   }
 

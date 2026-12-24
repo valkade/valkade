@@ -58,6 +58,7 @@ import type {
   ClaudeCliSettings,
   ClaudeCliStatus,
   ClaudeCliStatusResult,
+  ClaudeCliUpdateState,
   ChatTemplateReasoningCaps,
   LlmSourcePingResult,
   LmStudioListModelsResult,
@@ -1981,6 +1982,19 @@ export class ElectronService {
 
   claudeCliLogin(): Promise<ClaudeCliMutationResult> {
     return this.api?.claudeCliLogin() ?? Promise.resolve({ ok: false, error: 'API not available' });
+  }
+
+  claudeCliCheckUpdate(payload?: { refresh?: boolean }): Promise<ClaudeCliUpdateState | null> {
+    return this.api?.claudeCliCheckUpdate(payload) ?? Promise.resolve(null);
+  }
+
+  claudeCliRunUpdate(): Promise<ClaudeCliUpdateState | null> {
+    return this.api?.claudeCliRunUpdate() ?? Promise.resolve(null);
+  }
+
+  /** Update progress and results from main; subscribed once, for the life of the window. */
+  onClaudeCliUpdateState(callback: (state: ClaudeCliUpdateState) => void): void {
+    this.api?.onClaudeCliUpdateState?.((_event, state) => this.zone.run(() => callback(state)));
   }
 
   lmStudioListModels(payload: { baseUrl: string; apiKey?: string }): Promise<LmStudioListModelsResult> {
