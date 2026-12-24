@@ -2,11 +2,17 @@ import { ipcMain } from 'electron';
 import { assertTrustedMainRenderer, assertTrustedMainRendererOrThrow } from '../assert-trusted-renderer';
 import { randomUUID } from 'crypto';
 import { promises as fs } from 'fs';
-import { findLlmModelLocation, normalizeConversationComposer, type ConversationFile } from '../../../shared';
+import {
+  ASSISTANT_CONVERSATION_ID,
+  findLlmModelLocation,
+  normalizeConversationComposer,
+  type ConversationFile,
+} from '../../../shared';
 import { endBrowserAgentSession } from '../../browser';
 import { clearClaudeCliConversationState, suggestClaudeCliConversationTitle } from '../../claude-cli-runner';
 import { loadConfig } from '../../config/load-save';
 import { FIRST_THEME_ID } from '../../constants';
+import { forgetEngineState, notePythonHas } from '../../engine-handoff';
 import { mainState } from '../../state';
 import {
   getMainWindowView,
@@ -127,14 +133,17 @@ export function registerConversationsIpc(): void {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             // The transcript is unchanged since its last turn (a restore goes through its own
-            // resync), so Python keeps a checkpoint that still matches it: the model gets the
-            // turn's tool calls and results back, not only the text.
+            // resync), so Python keeps a checkpoint that still matches it, or how it begins: the
+            // model gets the turns' tool calls and results back, not only the text.
             body: JSON.stringify({
               session_id: id,
               messages: pythonHistoryFromMessages(conv.messages),
               keep_matching_checkpoint: true,
             }),
           });
+          if (res.ok) {
+            notePythonHas(id, conv.messages);
+          }
           const contextTokens = res.ok ? keptCheckpointContextTokens(await res.json()) : 0;
           if (contextTokens > 0) {
             conv.contextTokens = contextTokens;
@@ -154,6 +163,10 @@ export function registerConversationsIpc(): void {
     } catch {
       return;
     }
+    if (conv.id === ASSISTANT_CONVERSATION_ID) {
+      // Main writes the assistant's conversation itself.
+      return;
+    }
     if (conv.workspaceId) {
       await fs.mkdir(getWorkspaceConversationsDir(conv.workspaceId), { recursive: true });
     }
@@ -165,6 +178,9 @@ export function registerConversationsIpc(): void {
     try {
       assertTrustedMainRenderer(event);
     } catch {
+      return;
+    }
+    if (id === ASSISTANT_CONVERSATION_ID) {
       return;
     }
     // Its sub-agent conversations go with it. Tombstone first so a save or a sub-agent row the
@@ -189,6 +205,7 @@ export function registerConversationsIpc(): void {
     deleteConversationById(id);
     for (const deletedId of ids) {
       forgetConversationRenderer(deletedId);
+      forgetEngineState(deletedId);
       clearClaudeCliConversationState(deletedId);
       endBrowserAgentSession(deletedId);
     }

@@ -42,6 +42,7 @@ import {
 import { isClaudeCliPlanFile, resetClaudeCliPlanFilesForTests } from './claude-cli-plan-files';
 import { configureClaudeCliStatusForTests } from './claude-cli-status';
 import { createPinnedClaudeCliProvider } from './config/defaults';
+import { closeConversationsDbForTests, openConversationsDbForTests } from './conversations-db';
 
 /**
  * The decision ValkAde wrote back for one `control_request`, in the SDK shape the CLI accepts:
@@ -158,6 +159,28 @@ describe('claude-cli-runner', () => {
       workspaceNotes: [],
     });
     expect(args).not.toContain('--effort');
+  });
+
+  it('lets the assistant use its memory tools without a card, and nobody else', () => {
+    const argsFor = (memoryTools: boolean, subagent = false): string =>
+      buildClaudeCliArgs({
+        modelId: 'claude-opus-5-5',
+        effort: 'high',
+        sessionId: null,
+        applyMode: true,
+        autoApplyMode: false,
+        composerMode: 'agent',
+        allowWebAccess: false,
+        settings: { ...DEFAULT_CLAUDE_CLI_SETTINGS },
+        workspaceNotes: [],
+        mcpConfigPath: '/tmp/mcp.json',
+        memoryTools,
+        ...(subagent ? { subagent: { role: null } as never } : {}),
+      }).join(' ');
+    expect(argsFor(true)).toMatch(/--allowedTools \S*mcp__valkade__save_memory/);
+    expect(argsFor(true)).toContain('Your memory of this user');
+    expect(argsFor(false)).not.toContain('_memory');
+    expect(argsFor(true, true)).not.toContain('_memory');
   });
 
   it('includes claude-cli as a selectable subagent source', () => {
@@ -916,6 +939,49 @@ describe('claude-cli-runner', () => {
     expect(capturedArgs[capturedArgs.indexOf('--tools') + 1]).toBe('');
     expect(capturedArgs[capturedArgs.indexOf('--output-format') + 1]).toBe('text');
     expect(capturedEnv?.['ANTHROPIC_API_KEY']).toBeUndefined();
+  });
+
+  it('keeps Claude Code from remembering in its own files in the assistant, and only there', async () => {
+    const dir = await fs.mkdtemp(path.join(tmpdir(), 'claude-memory-'));
+    openConversationsDbForTests(path.join(dir, 'conversations.sqlite'));
+    const memoryFlagFor = async (conversationId: string): Promise<string | undefined> => {
+      const fake = createFakeChildProcess();
+      let env: NodeJS.ProcessEnv | undefined;
+      configureClaudeCliStatusForTests({ resolveExe: async () => '/usr/local/bin/claude' });
+      const spawned = attachFakeSpawn(fake, (_args, opts) => {
+        env = opts?.env;
+      });
+      const controller = new AbortController();
+      const provider = createPinnedClaudeCliProvider();
+      provider.claudeCli = { ...DEFAULT_CLAUDE_CLI_SETTINGS, captureTurnDiffs: false };
+      const turn = runClaudeCliChatTurn({
+        conversationId,
+        userMessageId: 'msg-memory',
+        message: 'Hello',
+        provider,
+        applyMode: true,
+        autoApplyMode: false,
+        composerMode: 'agent',
+        allowWebAccess: false,
+        workspaceId: null,
+        workspaceRoot: null,
+        workspaceNotes: [],
+        signal: controller.signal,
+        emit: () => undefined,
+      });
+      await spawned;
+      controller.abort();
+      fake.finish(0);
+      await turn;
+      return env?.['CLAUDE_CODE_DISABLE_AUTO_MEMORY'];
+    };
+    try {
+      expect(await memoryFlagFor('valkade-assistant')).toBe('1');
+      expect(await memoryFlagFor('conv-1')).toBeUndefined();
+    } finally {
+      closeConversationsDbForTests();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 
   it('aborts cleanly without deadlocking when a pending approval card is unanswered and removes temp MCP config', async () => {

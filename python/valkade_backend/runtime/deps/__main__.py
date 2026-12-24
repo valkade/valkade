@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import threading
 from pathlib import Path
@@ -24,9 +25,16 @@ def _listen_for_cancel(dep_id: str) -> None:
 
     from valkade_backend.runtime.deps.cancel import request_cancel
 
+    # Programs the install starts inherit fd 0. On Windows they would hang at startup on a pipe
+    # this thread is reading, so keep the pipe on a private descriptor and give them an empty one.
+    pipe = os.fdopen(os.dup(0), encoding='utf-8', errors='replace')
+    empty = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(empty, 0)
+    os.close(empty)
+
     def _read() -> None:
         try:
-            for line in sys.stdin:
+            for line in pipe:
                 if line.strip().lower() == 'cancel':
                     request_cancel(dep_id)
                     return

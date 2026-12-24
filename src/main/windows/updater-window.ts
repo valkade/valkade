@@ -13,6 +13,7 @@ import {
   returnFocusToParentOnClose,
   settingsWindowParentOptions,
 } from '../utils/reveal-browser-window';
+import { focusSatellite, satelliteParent } from './satellite-parent';
 
 function preloadPath(): string {
   return path.join(__dirname, '..', '..', 'preload', 'preload.bundle.js');
@@ -27,10 +28,10 @@ function rendererIndexHtml(): string {
  * update / downgrade / reinstall of a verified installer.
  */
 export function createUpdaterWindow(): void {
-  const mainWindow = mainState.mainWindow;
+  const parent = satelliteParent();
 
   if (mainState.updaterWindow && !mainState.updaterWindow.isDestroyed()) {
-    mainState.updaterWindow.focus();
+    focusSatellite(mainState.updaterWindow);
     return;
   }
 
@@ -40,7 +41,7 @@ export function createUpdaterWindow(): void {
     height: 620,
     minWidth: 700,
     minHeight: 440,
-    ...(mainWindow && !mainWindow.isDestroyed() ? settingsWindowParentOptions(mainWindow) : {}),
+    ...(parent ? settingsWindowParentOptions(parent) : {}),
     frame: false,
     ...framelessWindowShapeOptions(),
     resizable: true,
@@ -56,7 +57,7 @@ export function createUpdaterWindow(): void {
   hardenBrowserWindow(uw);
   uw.removeMenu();
   attachBrowserWindowRevealFallbacks(uw);
-  returnFocusToParentOnClose(uw, mainWindow);
+  returnFocusToParentOnClose(uw, parent);
 
   if (DEV_SERVER_URL) {
     uw.loadURL(`${DEV_SERVER_URL}/#/updater`);

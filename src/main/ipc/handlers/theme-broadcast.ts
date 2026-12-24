@@ -9,9 +9,13 @@ import type { ValkAdeThemeDocument } from '../../../shared/theme/theme-document'
 import { THEME_IPC } from '../../../shared/theme/theme-ipc';
 
 export function allAppWindows(): BrowserWindow[] {
-  return [mainState.mainWindow, mainState.settingsWindow, mainState.healthWindow, mainState.dependenciesWindow].filter(
-    (w): w is BrowserWindow => !!w && !w.isDestroyed(),
-  );
+  return [
+    mainState.mainWindow,
+    mainState.settingsWindow,
+    mainState.healthWindow,
+    mainState.dependenciesWindow,
+    mainState.assistantWindow,
+  ].filter((w): w is BrowserWindow => !!w && !w.isDestroyed());
 }
 
 export function broadcastToAppWindows(channel: string, payload: unknown): void {

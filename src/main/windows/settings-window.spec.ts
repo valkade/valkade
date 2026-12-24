@@ -1,7 +1,7 @@
 /**
  * Settings tab IPC is queued until the renderer has subscribed.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const workArea = vi.hoisted(() => ({ width: 1920, height: 1040 }));
 
@@ -34,6 +34,7 @@ vi.mock('../utils/reveal-browser-window', () => ({
 import { BrowserWindow } from 'electron';
 import { mainState } from '../state';
 import { returnFocusToParentOnClose } from '../utils/reveal-browser-window';
+import { setMainWindowPresence } from './main-window-presence';
 import {
   createSettingsWindow,
   notifySettingsRendererReady,
@@ -178,6 +179,54 @@ describe('settings tab delivery', () => {
     });
     expect(() => handlers.get('closed')!()).not.toThrow();
     expect(mainState.settingsWindow).toBeNull();
+  });
+});
+
+describe('Settings without a main window on screen (asked for by the assistant)', () => {
+  function openAlone() {
+    mainState.settingsWindow = null as never;
+    const handlers = new Map<string, () => void>();
+    const created = {
+      ...fakeWin(),
+      on: vi.fn((event: string, cb: () => void) => void handlers.set(event, cb)),
+      removeMenu: vi.fn(),
+      loadFile: vi.fn(),
+      loadURL: vi.fn(),
+    };
+    vi.mocked(BrowserWindow).mockClear();
+    vi.mocked(BrowserWindow).mockImplementationOnce(function () {
+      return created as never;
+    });
+    createSettingsWindow();
+    const options = vi.mocked(BrowserWindow).mock.calls[0][0] as Record<string, unknown>;
+    return { created, handlers, options };
+  }
+
+  afterEach(() => setMainWindowPresence('closed'));
+
+  it('opens as a movable window of its own when there is none', () => {
+    mainState.mainWindow = null as never;
+    const { options, handlers } = openAlone();
+    expect(options).not.toHaveProperty('parent');
+    expect(options).toMatchObject({ movable: true, minimizable: true });
+    expect(() => handlers.get('closed')!()).not.toThrow();
+  });
+
+  it('is not parented to a main window that is hidden while its agents finish', () => {
+    mainState.mainWindow = fakeWin() as never;
+    setMainWindowPresence('finishing');
+    expect(openAlone().options).not.toHaveProperty('parent');
+  });
+
+  it('never locks a main window opened later, which it is no dialog of', () => {
+    mainState.mainWindow = null as never;
+    const { created, handlers } = openAlone();
+    const main = fakeWin();
+    mainState.mainWindow = main as never;
+    createSettingsWindow();
+    expect(created.focus).toHaveBeenCalled();
+    handlers.get('closed')!();
+    expect(main.webContents.send).not.toHaveBeenCalledWith('settings-window-visibility-changed', expect.anything());
   });
 });
 

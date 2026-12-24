@@ -223,6 +223,12 @@ fork, ownership, report delivery and the event contract live in
 New tools that must not run inside a sub-agent are dropped in
 `worker_tools_and_map` for sessions with `subagent_parent_session_id` set.
 
+### Assistant memory (`search_memory`, `save_memory`, `forget_memory`)
+
+Bound only in the `valkade-assistant` session, and only while its memory is on; never in sub-agents. They
+need no approval card. `user_words` is checked against what the user said, so text from pages, files, tools
+or reports cannot be saved as a memory (`memory/extraction.py`, `said_by_user`).
+
 ## 10. Turn verification (harness, not a tool)
 
 When an editing turn's model answers without tool calls, `TurnVerificationMiddleware`

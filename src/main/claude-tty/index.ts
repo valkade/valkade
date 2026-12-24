@@ -14,6 +14,7 @@ import {
   spawnPtyProcess,
 } from '../ipc/handlers/workspace-pty';
 import { mainState } from '../state';
+import { getMainWindowPresence } from '../windows/main-window-presence';
 import { createClaudeTtyBroker } from './broker';
 import { ClaudeTtyManager, type ClaudeTtyTurnOptions } from './manager';
 import { resolveShell } from './shell';
@@ -43,9 +44,12 @@ function sendToMainRenderer(channel: string, payload: unknown): void {
 /** Windows already flashing with a pending `focus` listener. */
 const flashingWindows = new WeakSet<object>();
 
-/** A command waits for the user: flash the taskbar / dock icon until the window is focused. */
+/**
+ * A command waits for the user: flash the taskbar / dock icon until the window is focused. With the
+ * main window closed or hidden, the assistant window is where the user is told.
+ */
 function drawAttention(): void {
-  const win = mainState.mainWindow;
+  const win = getMainWindowPresence() === 'open' ? mainState.mainWindow : mainState.assistantWindow;
   if (!win || win.isDestroyed() || win.isFocused()) {
     return;
   }

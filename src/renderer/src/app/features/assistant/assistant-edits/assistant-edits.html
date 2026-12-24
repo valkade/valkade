@@ -1,0 +1,31 @@
+<ul class="files">
+  @for (file of edits().files; track file.relativePath) {
+    @let open = openPath() === file.relativePath;
+    <li>
+      <button type="button" class="file" [attr.aria-expanded]="open" [title]="file.relativePath" (click)="toggle(file)">
+        <lucide-icon name="chevron-right" [size]="15" class="file__chevron" [class.file__chevron--open]="open" />
+        <span class="file__path">
+          <span class="file__folder">{{ folder(file.relativePath) }}</span><span class="file__name">{{ name(file.relativePath) }}</span>
+        </span>
+        <span class="file__counts">
+          @if (file.additions) {
+            <span class="file__added" [attr.aria-label]="file.additions + ' lines added'">+{{ file.additions }}</span>
+          }
+          @if (file.deletions) {
+            <span class="file__removed" [attr.aria-label]="file.deletions + ' lines removed'">−{{ file.deletions }}</span>
+          }
+        </span>
+      </button>
+      @if (open) {
+        @let state = diffs()[file.relativePath];
+        @if (state?.status === 'ready') {
+          <app-tool-edit-diff [diff]="$any(state).diff" />
+        } @else {
+          <p class="file__note" role="status">
+            {{ state?.status === 'missing' ? 'This change can’t be shown any more.' : 'Opening' }}
+          </p>
+        }
+      }
+    </li>
+  }
+</ul>

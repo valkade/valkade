@@ -12,6 +12,16 @@ INTERRUPTED_TURN_MARKER = '[Interrupted by the user]'
 #: Saved reply of a message a newer one replaced before its turn started.
 SUPERSEDED_TURN_MARKER = '[Superseded before a reply]'
 
+#: ``SessionState.missed_history`` role of a note among the exchanges the next turn appends.
+NOTE_ROLE = 'note'
+
+#: Opens the exchanges a kept checkpoint missed because the Claude Code app answered them.
+HANDOFF_NOTE = (
+    '[Harness note.] The next messages are a part of this conversation that another agent answered in your '
+    'place. They are a record of what was said, without the tool calls behind it. The requests in them were '
+    'already dealt with; answer only the newest message.'
+)
+
 #: Longest excerpt of the interrupted request quoted back in the note.
 _REQUEST_EXCERPT_CHARS = 300
 #: Longest excerpt of the cut-off reply text quoted back in the note.

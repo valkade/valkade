@@ -1,4 +1,5 @@
 import { normalizeLspServersSettings } from '../../shared/lsp-settings';
+import { notifyConfigSaved } from './config-saved';
 import { normalizeSubagentsConfig } from '../../shared/subagents-config';
 import { normalizeLmStudioSettings } from '../../shared/lm-studio-ipc';
 import { normalizeOpenAiCompatSettings } from '../../shared/openai-compat';
@@ -2615,6 +2616,7 @@ export async function updateConfig(
     }
     const migrated = migrateConfig(config);
     await writeConfigToDiskUnsafe(migrated);
+    notifyConfigSaved();
     // Plain strings for IPC consumers; do not log migrated/config (secrets).
     return exposeSecretsForConsumers(migrated);
   });
@@ -2679,6 +2681,7 @@ export async function saveConfig(config: AppConfig): Promise<void> {
   await runSerializedConfigMutation(async () => {
     const disk = await readConfigFromDiskForMutation();
     await writeConfigToDiskUnsafe(migrateConfig({ ...config, tutorial: disk.tutorial }));
+    notifyConfigSaved();
   });
 }
 

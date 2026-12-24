@@ -6,7 +6,7 @@
  * The `<port>.<token>` pair arrives once in the `valkadeBridge` query parameter, is removed from the
  * address bar immediately, and is kept in sessionStorage so reloads of this tab stay connected.
  *
- * A tab on `#/settings`, `#/dependencies`, `#/health` or `#/updater` acts as that satellite window: loading it
+ * A tab on `#/settings`, `#/dependencies`, `#/health`, `#/updater` or `#/assistant` acts as that window: loading it
  * opens the real window first. Opening a satellite from the app logs the URL of a tab acting as it.
  */
 import {
@@ -26,6 +26,7 @@ import {
   type BrowserBridgeInvokeResponse,
   type BrowserBridgeWindow,
 } from '@shared/dev/browser-bridge-protocol';
+import { createAssistantApi } from '../../../../../preload/apis/assistant-api';
 import { createAppServicesApi } from '../../../../../preload/apis/app-services-api';
 import { createChatApi } from '../../../../../preload/apis/chat-api';
 import { createConversationApi } from '../../../../../preload/apis/conversation-api';
@@ -50,6 +51,7 @@ const OPEN_WINDOW_CHANNELS: Readonly<Record<string, BrowserBridgeWindow>> = {
   'open-dependencies-window': 'dependencies',
   'open-health-window': 'health',
   'open-updater-window': 'updater',
+  'open-assistant-window': 'assistant',
 };
 
 type Listener = (event: unknown, ...args: unknown[]) => void;
@@ -91,6 +93,7 @@ export function installBrowserBridgeFromLocation(): boolean {
     ...createDependenciesApi(ipc),
     ...createThemeApi(ipc),
     ...createUpdaterApi(ipc),
+    ...createAssistantApi(ipc),
     // No frame-port relay over the bridge: browser tabs fall back to preview polling.
     ...createBrowserApi(ipc),
   };

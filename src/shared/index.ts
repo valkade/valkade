@@ -56,6 +56,7 @@ export {
   APP_BACKEND_INTERPRETER_ID,
   RUNTIME_VENV_INTERPRETER_ID,
 } from './python-interpreter-ids';
+export * from './types/assistant';
 export type { ComposerBackendMode, ComposerRunMode } from './types/composer-mode';
 export {
   COMPOSER_RUN_MODES,
@@ -418,6 +419,7 @@ export {
   CLAUDE_CLI_BRIDGE_BROWSER_READ_TOOLS,
   CLAUDE_CLI_BRIDGE_MUTATING_TOOLS,
   CLAUDE_CLI_BRIDGE_READ_TOOLS,
+  CLAUDE_CLI_BRIDGE_MEMORY_TOOLS,
   CLAUDE_CLI_BRIDGE_SUBAGENT_TOOLS,
   CLAUDE_CLI_INTERACTIVE_TERMINAL_OPTIONS,
   CLAUDE_CLI_MODELS,

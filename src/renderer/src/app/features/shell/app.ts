@@ -72,6 +72,7 @@ import {
   ConversationSessionService,
   firstTopLevelConversation,
   pickTtsFlushText,
+  ANSWERED_IN_ASSISTANT,
 } from './conversation-session.service';
 import { conversationRestorePrompt } from '../../shared/themed-confirm-dialog/format-restore-prompt';
 
@@ -167,7 +168,7 @@ import { isBrowserBridgeTab } from '../../core/dev-bridge/bridge-tab';
 import { AppUpdateStatusService } from '../../core/app-update-status.service';
 import { CoreDependenciesStatusService, coreDependenciesNeeded } from '../../core/core-dependencies-status.service';
 import { SidecarStatusService } from '../../core/sidecar-status.service';
-import { ElectronService, type MainWindowView } from '../../core/electron.service';
+import { ElectronService, type HitlAnsweredElsewhere, type MainWindowView } from '../../core/electron.service';
 import { TtsPlaybackService } from '../../core/tts-playback.service';
 import { ThemedConfirmDialogService } from '../../shared/themed-confirm-dialog/themed-confirm-dialog.service';
 import { ThemedConfirmDialogComponent } from '../../shared/themed-confirm-dialog/themed-confirm-dialog';
@@ -1112,6 +1113,11 @@ export class App implements OnInit, OnDestroy {
       },
     });
 
+    // Turning talk off also turns the spoken replies off.
+    this.electron.voiceClaimedElsewhere$.pipe(takeUntilDestroyed()).subscribe(() => this.talkEnabled.set(false));
+
+    this.electron.hitlAnsweredElsewhere$.pipe(takeUntilDestroyed()).subscribe((answer) => this.settleAnsweredCard(answer));
+
     // Sub-agents outlive the turn that started them: when their reports land with no turn running,
     // start one so the main agent takes them in (a live turn picks them up itself).
     this.electron.subagentResultsReady$.pipe(takeUntilDestroyed()).subscribe((ready) => {
@@ -2029,6 +2035,42 @@ export class App implements OnInit, OnDestroy {
 
   onSendResponse(text: string): void {
     void this.onMessageSent(text);
+  }
+
+  /** The assistant window answered a card while this window was hidden: settle it as its buttons would. */
+  private settleAnsweredCard({ conversationId, requestId, action }: HitlAnsweredElsewhere): void {
+    const cancelled = action === 'cancel';
+    if (conversationId !== this.activeConversationId()) {
+      void this.conversationSession.settleBackgroundCard(conversationId, requestId, cancelled);
+      return;
+    }
+    const card = this.messages().find((m) => 'payload' in m && 'requestId' in m.payload && m.payload.requestId === requestId);
+    const event = {
+      requestId,
+      status: cancelled ? ('cancelled' as const) : ('complete' as const),
+      summary: ANSWERED_IN_ASSISTANT,
+    };
+    switch (card?.role) {
+      case 'accept_command':
+        this.onAcceptCommandFinished({
+          ...event,
+          action: action as AcceptCommandFinishedEvent['action'],
+          kind: card.payload.kind,
+          ...(card.payload.subagent ? { subagentConversationId: card.payload.subagent.conversationId } : {}),
+        });
+        return;
+      case 'delete_confirm':
+        this.onDeleteReviewFinished(event);
+        return;
+      case 'plan_confirm':
+        this.onPlanConfirmFinished(event);
+        return;
+      case 'agent_question':
+        this.onAgentQuestionFinished(event);
+        return;
+      default:
+        return;
+    }
   }
 
   onDeleteReviewFinished(event: {
@@ -3137,6 +3179,10 @@ export class App implements OnInit, OnDestroy {
     this.electron.openDependenciesWindow();
   }
 
+  protected onOpenAssistant(): void {
+    this.electron.openAssistantWindow();
+  }
+
   protected onChromeHealth(): void {
     this.closeChromeMenu();
     this.electron.openHealthWindow();
@@ -3692,6 +3738,9 @@ export class App implements OnInit, OnDestroy {
     const next = !on;
     this.talkEnabled.set(next);
     this.speechEnabled.set(next);
+    if (next) {
+      this.electron.claimVoice();
+    }
   }
 
   protected onTalkRecordingBegan(): void {

@@ -42,6 +42,7 @@ from valkade_backend.routes.deps import router as deps_router
 from valkade_backend.routes.log import router as log_router
 from valkade_backend.routes.lsp import router as lsp_router
 from valkade_backend.routes.mcp import router as mcp_router
+from valkade_backend.routes.memory import router as memory_router
 from valkade_backend.routes.runtime import router as runtime_router
 from valkade_backend.routes.session import router as session_router
 from valkade_backend.routes.subagents import router as subagents_router
@@ -182,6 +183,12 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
         await shutdown_mcp()
     except Exception:
         _logger.exception('MCP manager shutdown failed during app lifespan cleanup')
+    try:
+        from valkade_backend.memory.service import memory_service
+
+        await memory_service.close()
+    except Exception:
+        _logger.exception('Closing the memory failed during app lifespan cleanup')
     await shutdown_graph_checkpointing()
 
 
@@ -208,3 +215,4 @@ app.include_router(lsp_router)
 app.include_router(log_router)
 app.include_router(checkpoint_router)
 app.include_router(build_plan_router)
+app.include_router(memory_router)

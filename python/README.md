@@ -122,6 +122,8 @@ Staged code review does not run pytest; use `run_command` on the outer agent whe
 | `valkade_backend/mcp/`                            | MCP server manager, OAuth, trust, and tool adapters.                        |
 | `valkade_backend/context_packs/`                  | Activatable context packs and their registry.                               |
 | `valkade_backend/theme/`                          | Theme group registry (`registry.json`, generated) for `propose_theme`.      |
+| **Assistant memory**                              |                                                                             |
+| `valkade_backend/memory/`                         | What the durable assistant remembers: local Mem0 (Qdrant files, fastembed), extraction, service. |
 | **Logging**                                       |                                                                             |
 | `valkade_backend/logging/`                        | App log, LLM interaction log, tool-call log (package, not stdlib).          |
 | **Audio / TTS**                                   |                                                                             |
@@ -152,6 +154,7 @@ Staged code review does not run pytest; use `run_command` on the outer agent whe
 | `VALKADE_SIDECAR_TOKEN`        | Bearer token every route except `/health` requires. Set by Electron; unset means 401 unless auth is optional.                                       |
 | `VALKADE_SIDECAR_AUTH_OPTIONAL` | `1` disables token auth when `VALKADE_SIDECAR_TOKEN` is unset (local/test runs only).                                                               |
 | `VALKADE_PYTHON_PORT`          | Port `server.py` binds on 127.0.0.1 (default `5123`; the app passes `5124` under `npm run dev`).                                                    |
+| `VALKADE_MEMORY_DIR`           | Folder of the assistant's memory. Set by Electron; without it there is no memory.                                                                   |
 | `VALKADE_FASTEMBED_MODEL`      | In-process embedding model for the workspace index (default `BAAI/bge-small-en-v1.5`).                                                              |
 | `VALKADE_FASTEMBED_THREADS`    | ONNX Runtime CPU threads for fastembed (`0` = auto).                                                                                                |
 | `VALKADE_EMBEDDINGS_BASE_URL` / `VALKADE_EMBEDDINGS_MODEL` / `VALKADE_EMBEDDINGS_API_KEY` | Optional OpenAI-compatible embeddings endpoint instead of fastembed (model default `text-embedding-3-small`). |
@@ -161,7 +164,7 @@ Staged code review does not run pytest; use `run_command` on the outer agent whe
 
 ## Dependencies
 
-- `requirements.txt` (runtime): FastAPI, uvicorn, OpenAI SDK, LangChain, LangGraph (+ SQLite checkpointer), langchain-openai, LlamaIndex core + OpenAI embeddings, fastembed, onnxruntime, MCP SDK, soundfile, diff-match-patch, pypdf, pillow, Black, basedpyright.
+- `requirements.txt` (runtime): FastAPI, uvicorn, OpenAI SDK, LangChain, LangGraph (+ SQLite checkpointer), langchain-openai, LlamaIndex core + OpenAI embeddings, fastembed, onnxruntime, Mem0 + qdrant-client (local files only), MCP SDK, soundfile, diff-match-patch, pypdf, pillow, Black, basedpyright.
 - `requirements-kokoro-pypi.txt` / `requirements-whisper-pypi.txt`: optional Kokoro TTS and faster-whisper, installed by `setup:python` (Kokoro + PyTorch) or the Dependencies window.
 - `requirements-dev.txt`: test and lint tooling (pytest, pytest-asyncio, pytest-cov, httpx, deptry).
 - `requirements.lock`: pins resolved from the bundled interpreter (`npm run bundle:python -- --force --write-lock`).

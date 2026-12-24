@@ -1,0 +1,161 @@
+:host {
+  display: block;
+}
+
+section + section {
+  margin-top: 1.1rem;
+}
+
+h2 {
+  margin: 0 0 0.2rem;
+  padding: 0 0.9rem;
+  color: var(--t-text-muted);
+  font-size: 0.92rem;
+  font-weight: 500;
+}
+
+ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+button:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--t-primary);
+  outline-offset: 2px;
+}
+
+.memory {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 2.6rem;
+  padding: 0.3rem 0.35rem 0.3rem 0.9rem;
+  border-radius: 14px !important;
+}
+
+.memory:hover,
+.memory:focus-within {
+  background: color-mix(in srgb, var(--t-fg) 7%, transparent);
+}
+
+.memory--open {
+  flex-wrap: wrap;
+  gap: 0.4rem 0.8rem;
+}
+
+.memory__text {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.memory--open .memory__text,
+textarea {
+  flex: 1 1 18rem;
+}
+
+textarea {
+  min-width: 0;
+  padding: 0.3rem 0.6rem;
+  border: 0;
+  border-radius: 10px !important;
+  background: color-mix(in srgb, var(--t-fg) 9%, transparent);
+  color: var(--t-fg);
+  font: inherit;
+  line-height: 1.45;
+  field-sizing: content;
+  resize: none;
+}
+
+.memory__choice {
+  display: flex;
+  gap: 0.4rem;
+}
+
+.choice {
+  min-height: 2rem;
+  padding: 0.2rem 0.9rem;
+  border-radius: 1rem !important;
+  background: color-mix(in srgb, var(--t-fg) 10%, transparent);
+}
+
+.choice:hover {
+  background: color-mix(in srgb, var(--t-fg) 17%, transparent);
+}
+
+.choice--delete {
+  background: var(--t-danger);
+  color: var(--t-bg-deep);
+}
+
+.choice--delete:hover {
+  background: color-mix(in srgb, var(--t-danger) 86%, var(--t-fg));
+}
+
+/* There when the row is reached for, so a list of memories reads as plain sentences. */
+.tool {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50% !important;
+  color: var(--t-text-muted);
+  opacity: 0;
+}
+
+.memory:hover .tool,
+.memory:focus-within .tool {
+  opacity: 1;
+}
+
+.tool:hover {
+  background: color-mix(in srgb, var(--t-fg) 9%, transparent);
+  color: var(--t-fg);
+}
+
+@media (hover: none) {
+  .tool {
+    opacity: 1;
+  }
+}
+
+.quiet,
+.problem {
+  margin: 0;
+  padding: 0 0.9rem;
+  color: var(--t-text-muted);
+  font-size: 0.95rem;
+  line-height: 1.5;
+}
+
+.problem {
+  margin-top: 0.8rem;
+  color: var(--t-warn);
+}
+
+.foot {
+  margin-top: 1rem;
+  font-size: 0.88rem;
+}
+
+.link {
+  border-radius: 6px !important;
+  color: var(--t-primary);
+}
+
+.link:hover {
+  text-decoration: underline;
+}

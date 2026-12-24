@@ -4,6 +4,7 @@ import path = require('path');
 import DatabaseConstructor = require('better-sqlite3');
 import type {
   AppendConversationFileJournalRequest,
+  AssistantLogEntry,
   ConversationFile,
   ConversationFileJournalEntry,
   ConversationFileJournalOp,
@@ -11,7 +12,12 @@ import type {
   ConversationSummary,
   TurnEditedFileStatus,
 } from '../shared';
-import { isConversationFileJournalOp, normalizeConversationComposer, type ConversationComposerState } from '../shared';
+import {
+  ASSISTANT_CONVERSATION_ID,
+  isConversationFileJournalOp,
+  normalizeConversationComposer,
+  type ConversationComposerState,
+} from '../shared';
 import { FIRST_THEME_ID } from './constants';
 import {
   getAppDataDir,
@@ -162,7 +168,31 @@ function migrateClaudeCliSessionsTable(database: SqliteDatabase): void {
     CREATE TABLE IF NOT EXISTS claude_cli_sessions (
       conversation_id TEXT PRIMARY KEY NOT NULL,
       session_id TEXT NOT NULL,
-      updated_at TEXT NOT NULL
+      updated_at TEXT NOT NULL,
+      covered_user_message_id TEXT
+    );
+  `);
+  const cols = database.prepare('PRAGMA table_info(claude_cli_sessions)').all() as { name: string }[];
+  if (!cols.some((c) => c.name === 'covered_user_message_id')) {
+    database.exec('ALTER TABLE claude_cli_sessions ADD COLUMN covered_user_message_id TEXT');
+  }
+}
+
+/**
+ * The assistant's rolling log. Its conversation row keeps only what the model is given; this keeps
+ * every moment, with the time messages do not have.
+ */
+function migrateAssistantLogTable(database: SqliteDatabase): void {
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS assistant_log (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT,
+      id TEXT NOT NULL UNIQUE,
+      at TEXT NOT NULL,
+      who TEXT NOT NULL,
+      text TEXT NOT NULL,
+      turn_id TEXT NOT NULL,
+      project_name TEXT,
+      shown_json TEXT
     );
   `);
 }
@@ -298,6 +328,7 @@ export function openConversationsDb(): void {
   migrateFileJournalTable(database);
   migrateTurnFilesTable(database);
   migrateClaudeCliSessionsTable(database);
+  migrateAssistantLogTable(database);
   importLegacyJsonIfNeeded(database);
   db = database;
 }
@@ -322,6 +353,10 @@ export function rowToConversationMeta(r: ConversationMetaRow): ConversationMeta 
   };
 }
 
+/** Leaves out the assistant's conversation and its sub-agents': they belong to its own window. */
+const NOT_THE_ASSISTANT = `id != '${ASSISTANT_CONVERSATION_ID}'
+  AND (parent_conversation_id IS NULL OR parent_conversation_id != '${ASSISTANT_CONVERSATION_ID}')`;
+
 /** `workspaceId === null` lists conversations with no workspace (legacy general bucket). */
 export function getConversationMetas(workspaceId: string | null): ConversationMeta[] {
   const database = getDb();
@@ -331,7 +366,7 @@ export function getConversationMetas(workspaceId: string | null): ConversationMe
           .prepare(
             `SELECT ${META_COLUMNS}
              FROM conversations
-             WHERE workspace_id IS NULL
+             WHERE workspace_id IS NULL AND ${NOT_THE_ASSISTANT}
              ORDER BY updated_at DESC`,
           )
           .all() as ConversationMetaRow[])
@@ -874,6 +909,7 @@ export function openConversationsDbForTests(dbPath: string): void {
   migrateFileJournalTable(database);
   migrateTurnFilesTable(database);
   migrateClaudeCliSessionsTable(database);
+  migrateAssistantLogTable(database);
   db = database;
 }
 
@@ -903,7 +939,34 @@ export function setClaudeCliSessionId(conversationId: string, sessionId: string)
   ).run(id, sid, new Date().toISOString());
 }
 
-/** Forget a stored Claude Code CLI session id (e.g. when starting fresh). */
+/**
+ * The user message whose turn is the last one the conversation's Claude Code session knows. Null when
+ * there is no session, it knows none yet, or it is older than this record.
+ */
+export function getClaudeCliCoverage(conversationId: string): string | null {
+  const id = conversationId.trim();
+  if (!id || !db) {
+    return null;
+  }
+  const row = db
+    .prepare('SELECT covered_user_message_id AS covered FROM claude_cli_sessions WHERE conversation_id = ?')
+    .get(id) as { covered: string | null } | undefined;
+  return row?.covered || null;
+}
+
+/** Goes with the session: a conversation without one keeps no record. */
+export function setClaudeCliCoverage(conversationId: string, userMessageId: string): void {
+  const id = conversationId.trim();
+  if (!id || !db) {
+    return;
+  }
+  db.prepare('UPDATE claude_cli_sessions SET covered_user_message_id = ? WHERE conversation_id = ?').run(
+    userMessageId || null,
+    id,
+  );
+}
+
+/** Forget a stored Claude Code CLI session id (e.g. when starting fresh) and what that session knew. */
 export function deleteClaudeCliSessionId(conversationId: string): void {
   const id = conversationId.trim();
   if (!id || !db) {
@@ -917,9 +980,102 @@ export function getRecentConversationSummaries(limit: number): ConversationSumma
   const rows = getDb()
     .prepare(
       `SELECT id, title, updated_at FROM conversations
-       WHERE parent_conversation_id IS NULL
+       WHERE parent_conversation_id IS NULL AND ${NOT_THE_ASSISTANT}
        ORDER BY updated_at DESC LIMIT ?`,
     )
     .all(limit) as SummaryRow[];
   return rows.map((r) => ({ id: r.id, title: r.title, updatedAt: r.updated_at }));
+}
+
+interface AssistantLogRow {
+  id: string;
+  at: string;
+  who: string;
+  text: string;
+  turn_id: string;
+  project_name: string | null;
+  shown_json: string | null;
+}
+
+function rowToAssistantLogEntry(row: AssistantLogRow): AssistantLogEntry {
+  let shown: AssistantLogEntry['shown'];
+  try {
+    shown = row.shown_json ? (JSON.parse(row.shown_json) as AssistantLogEntry['shown']) : undefined;
+  } catch {
+    shown = undefined;
+  }
+  return {
+    id: row.id,
+    at: row.at,
+    who: row.who === 'you' || row.who === 'work' ? row.who : 'assistant',
+    text: row.text,
+    turnId: row.turn_id,
+    ...(row.project_name ? { projectName: row.project_name } : {}),
+    // The long reply is the entry's own text, so it is stored once.
+    ...(shown?.length ? { shown: shown.map((s) => (s.kind === 'reply' ? { ...s, markdown: row.text } : s)) } : {}),
+  };
+}
+
+export function appendAssistantLog(entry: AssistantLogEntry): void {
+  const shown = entry.shown?.map((s) => (s.kind === 'reply' ? { ...s, markdown: '' } : s));
+  getDb()
+    .prepare(
+      `INSERT INTO assistant_log (id, at, who, text, turn_id, project_name, shown_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      entry.id,
+      entry.at,
+      entry.who,
+      entry.text,
+      entry.turnId,
+      entry.projectName ?? null,
+      shown?.length ? JSON.stringify(shown) : null,
+    );
+}
+
+/** The newest `limit` entries before entry `before` (the newest of all without it), oldest first. */
+export function listAssistantLog(limit: number, before?: string): AssistantLogEntry[] {
+  const rows = getDb()
+    .prepare(
+      `SELECT id, at, who, text, turn_id, project_name, shown_json FROM assistant_log
+       WHERE @before IS NULL OR seq < (SELECT seq FROM assistant_log WHERE id = @before)
+       ORDER BY seq DESC LIMIT @limit`,
+    )
+    .all({ limit, before: before ?? null }) as AssistantLogRow[];
+  return rows.reverse().map(rowToAssistantLogEntry);
+}
+
+/** Replace the text of every entry whose id starts with `idPrefix`. Returns them as they are now. */
+export function redactAssistantLog(idPrefix: string, text: string): AssistantLogEntry[] {
+  const rows = getDb()
+    .prepare(
+      `UPDATE assistant_log SET text = @text WHERE substr(id, 1, length(@idPrefix)) = @idPrefix AND text != @text
+       RETURNING id, at, who, text, turn_id, project_name, shown_json`,
+    )
+    .all({ idPrefix, text }) as AssistantLogRow[];
+  return rows.map(rowToAssistantLogEntry);
+}
+
+/** The newest entry of one kind, or null. */
+export function lastAssistantLogEntry(who: AssistantLogEntry['who']): AssistantLogEntry | null {
+  const row = getDb()
+    .prepare(
+      `SELECT id, at, who, text, turn_id, project_name, shown_json FROM assistant_log
+       WHERE who = ? ORDER BY seq DESC LIMIT 1`,
+    )
+    .get(who) as AssistantLogRow | undefined;
+  return row ? rowToAssistantLogEntry(row) : null;
+}
+
+/** A remembered setting of the assistant (e.g. its project); null when never set. */
+export function getAssistantSetting(name: string): string | null {
+  const row = getDb().prepare('SELECT value FROM schema_meta WHERE key = ?').get(`assistant:${name}`) as
+    | { value: string }
+    | undefined;
+  return row?.value ?? null;
+}
+
+export function setAssistantSetting(name: string, value: string): void {
+  getDb().prepare('INSERT OR REPLACE INTO schema_meta (key, value) VALUES (?, ?)').run(`assistant:${name}`, value);
 }

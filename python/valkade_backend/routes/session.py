@@ -27,7 +27,7 @@ from valkade_backend.runtime.python_interpreter_select import (
     find_interpreter_entry_by_id,
 )
 from valkade_backend.session.chat_input import effective_user_message_content
-from valkade_backend.session.checkpointing import delete_outer_threads_for_session
+from valkade_backend.session.checkpointing import SUBAGENT_RESULTS_KEY, delete_outer_threads_for_session
 from valkade_backend.lang_agent.subagents import (
     is_subagent_session_id,
     live_subagent_runs,
@@ -38,6 +38,7 @@ from valkade_backend.lang_agent.subagents import (
 )
 from valkade_backend.session.lifecycle import clear_session_hitl_fields, teardown_session
 from valkade_backend.session.turns import forget_session_turns, stop_session_turn
+from valkade_backend.session.user_events import HANDOFF_NOTE, NOTE_ROLE
 from valkade_backend.session.schemas import (
     ClearRequest,
     LoadRequest,
@@ -175,12 +176,15 @@ async def load_session(request: LoadRequest) -> dict[str, Any]:
 
     Replaces slim history from Electron SQLite and clears outer LangGraph checkpoints so the
     next model turn rebuilds from loaded history (SQLite is authoritative after resync). With
-    ``keep_matching_checkpoint``, a checkpoint that covers exactly this history stays, and the
+    ``keep_matching_checkpoint``, a checkpoint that covers this history stays, and the
     next turn continues from it (tool calls and results included); the response then carries
-    ``kept_checkpoint`` and the context meter's last reading, ``context_tokens``.
+    ``kept_checkpoint`` and the context meter's last reading, ``context_tokens``. One that covers only
+    the turns the history begins with stays too: the rest (turns the Claude Code app answered) waits in
+    ``missed_history`` for the next turn to append, never rewriting what the thread holds.
     Live HITL/pause fields are abandoned; workspace/LSP attachment is preserved. A running
     turn is stopped first; the conversation's sub-agents keep running and their waiting reports
-    stay (``subagent_results_ready`` goes out if some wait). Sub-agent conversations are never loaded.
+    stay (``subagent_results_ready`` goes out if some wait, unless ``turn_follows``: that turn takes
+    them). Sub-agent conversations are never loaded.
     """
     if is_subagent_session_id(request.session_id):
         return {'ok': True}
@@ -192,16 +196,32 @@ async def load_session(request: LoadRequest) -> dict[str, Any]:
         content = _load_message_content(item, role)
         if content is None:
             continue
-        restored.append({'role': role, 'content': content})
-    kept_context = await delete_outer_threads_for_session(
+        row: dict[str, Any] = {'role': role, 'content': content}
+        if role == 'user' and item.get('subagentResults'):
+            row[SUBAGENT_RESULTS_KEY] = True
+        restored.append(row)
+    kept = await delete_outer_threads_for_session(
         request.session_id,
         keep_matching=restored if request.keep_matching_checkpoint else None,
     )
+    # The turn about to start still has to hear these; a conversation that is only opened does not.
+    notes = [row['content'] for row in sess.missed_history if row['role'] == NOTE_ROLE and row['content'] != HANDOFF_NOTE]
+    notes = [*notes, *sess.pending_user_event_notes] if request.turn_follows else []
     clear_session_hitl_fields(sess)
-    if kept_context is None:
+    if kept is None:
         # Results for spawn calls of a checkpoint that is gone now.
         sess.subagent_interrupted_reports.clear()
     sess.history = restored
+    missed = restored[kept.rows :] if kept is not None else []
+    sess.missed_history = []
+    if missed:
+        # The notes are about the time before them.
+        sess.missed_history = [
+            *({'role': NOTE_ROLE, 'content': note} for note in [*notes, HANDOFF_NOTE]),
+            *missed,
+        ]
+    else:
+        sess.pending_user_event_notes.extend(notes)
     if live_subagent_runs(sess) or sess.subagent_pending_reports:
         logger.info(
             'load kept %d running sub-agent(s) and %d waiting report(s) session=%s',
@@ -209,11 +229,13 @@ async def load_session(request: LoadRequest) -> dict[str, Any]:
             len(sess.subagent_pending_reports),
             request.session_id,
         )
-    maybe_publish_results_ready(request.session_id)
-    if kept_context is None:
+    if not request.turn_follows:
+        maybe_publish_results_ready(request.session_id)
+    if kept is None:
         return {'ok': True}
-    # The meter's last reading for the kept checkpoint (0 when the model reported no usage).
-    return {'ok': True, 'kept_checkpoint': True, 'context_tokens': kept_context}
+    # The meter's last reading for the kept checkpoint (0 when the model reported no usage, or when
+    # more came after it).
+    return {'ok': True, 'kept_checkpoint': True, 'context_tokens': 0 if missed else kept.context_tokens}
 
 
 @router.post('/workspace-system-prompt')

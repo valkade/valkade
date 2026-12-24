@@ -4,6 +4,7 @@ import type { MenuFileCommand, MenuFileCommandAction } from '../../shared';
 import { createSettingsWindow, SETTINGS_WINDOW_TABS } from '../windows/settings-window';
 import { createHealthWindow } from '../windows/health-window';
 import { createDependenciesWindow } from '../windows/dependencies-window';
+import { isMainWindowFinishing, revealMainWindow } from '../windows/main-window-finishing';
 import { mainState } from '../state';
 import { getRecentWorkspaces } from './recent-workspaces';
 import { loadConfigSync } from '../config/load-save';
@@ -45,6 +46,9 @@ function sendFileMenuCommand(action: MenuFileCommandAction, workspaceId?: string
   const win = mainState.mainWindow;
   if (!win || win.isDestroyed()) {
     return;
+  }
+  if (isMainWindowFinishing(win)) {
+    revealMainWindow();
   }
   const payload: MenuFileCommand = workspaceId ? { action, workspaceId } : { action };
   try {

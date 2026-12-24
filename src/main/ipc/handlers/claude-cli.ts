@@ -48,6 +48,7 @@ function broadcastConfig(config: AppConfig): void {
   sendIfAlive(mainState.settingsWindow, 'config-updated', config);
   sendIfAlive(mainState.healthWindow, 'config-updated', config);
   sendIfAlive(mainState.dependenciesWindow, 'config-updated', config);
+  sendIfAlive(mainState.assistantWindow, 'config-updated', config);
 }
 
 async function publish(config: AppConfig): Promise<void> {

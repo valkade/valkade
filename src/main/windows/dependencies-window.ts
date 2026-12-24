@@ -13,6 +13,7 @@ import {
   returnFocusToParentOnClose,
   settingsWindowParentOptions,
 } from '../utils/reveal-browser-window';
+import { focusSatellite, satelliteParent } from './satellite-parent';
 
 function preloadPath(): string {
   return path.join(__dirname, '..', '..', 'preload', 'preload.bundle.js');
@@ -27,10 +28,10 @@ function rendererIndexHtml(): string {
  * llama-server, Java LSP, Kokoro, and Whisper.
  */
 export function createDependenciesWindow(): void {
-  const mainWindow = mainState.mainWindow;
+  const parent = satelliteParent();
 
   if (mainState.dependenciesWindow && !mainState.dependenciesWindow.isDestroyed()) {
-    mainState.dependenciesWindow.focus();
+    focusSatellite(mainState.dependenciesWindow);
     return;
   }
 
@@ -40,7 +41,7 @@ export function createDependenciesWindow(): void {
     height: 600,
     minWidth: 680,
     minHeight: 480,
-    ...(mainWindow && !mainWindow.isDestroyed() ? settingsWindowParentOptions(mainWindow) : {}),
+    ...(parent ? settingsWindowParentOptions(parent) : {}),
     frame: false,
     ...framelessWindowShapeOptions(),
     resizable: true,
@@ -56,7 +57,7 @@ export function createDependenciesWindow(): void {
   hardenBrowserWindow(dw);
   dw.removeMenu();
   attachBrowserWindowRevealFallbacks(dw);
-  returnFocusToParentOnClose(dw, mainWindow);
+  returnFocusToParentOnClose(dw, parent);
 
   if (DEV_SERVER_URL) {
     dw.loadURL(`${DEV_SERVER_URL}/#/dependencies`);

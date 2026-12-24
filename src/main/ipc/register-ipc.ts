@@ -1,3 +1,4 @@
+import { registerAssistantIpc } from './handlers/assistant';
 import { registerChatIpc } from './handlers/chat';
 import { registerConfigWorkspacesIpc } from './handlers/config-workspaces';
 import { registerAudioTtsIpc } from './handlers/audio-tts';
@@ -37,6 +38,7 @@ import { registerBrowserIpc } from './handlers/browser';
 export function registerAllIpc(): void {
   openConversationsDb();
   registerChatIpc();
+  registerAssistantIpc();
   registerLlamaServerIpc();
   registerLmStudioIpc();
   registerOpenAiCompatIpc();

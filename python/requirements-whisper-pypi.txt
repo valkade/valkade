@@ -1,2 +1,4 @@
 # Optional STT install (Dependencies → Whisper STT). CPU CTranslate2 wheels.
 faster-whisper>=1.1,<2
+# faster-whisper 1.2.1 opens audio with an argument PyAV 19 dropped, and does not cap it itself.
+av<19

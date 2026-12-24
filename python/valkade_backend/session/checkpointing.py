@@ -6,8 +6,9 @@ that path; intended for dev/tests without the desktop shell).
 
 Each settled outer ``single`` thread has a sync row (:data:`SYNC_TABLE`): the history it
 covers, as a user-turn count and a digest of the last user message. ``/load`` keeps a thread
-whose row matches the loaded history, so a reopened conversation continues with its tool
-calls and results instead of a text-only rebuild. Threads keep only their latest checkpoint
+whose row matches the loaded history, or how it begins, so a reopened conversation continues with
+its tool calls and results instead of a text-only rebuild. What came after (turns the Claude Code
+app answered) is appended by the next turn. Threads keep only their latest checkpoint
 (resume needs nothing older); startup prunes the rest and reclaims the space once.
 """
 
@@ -23,7 +24,7 @@ import sqlite3
 import tempfile
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import aiosqlite
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
@@ -181,11 +182,25 @@ OUTER_AGENT_THREAD_KINDS: tuple[str, ...] = ('single', 'moe', 'plan')
 PLAN_PHASE_THREAD_KINDS: tuple[str, ...] = ('plan_exec', 'plan_discover', 'plan_answer_lookup', 'plan_discover_followup')
 
 
+#: Set on a history row whose user message is the sub-agent reports a turn started from.
+SUBAGENT_RESULTS_KEY = 'subagent_results'
+
+
+class KeptThread(NamedTuple):
+    """A checkpoint ``/load`` kept."""
+
+    #: Recorded context tokens (0 when unknown).
+    context_tokens: int
+    #: How many rows of the loaded history it covers, from the first.
+    rows: int
+
+
 def history_fingerprint(history: list[dict[str, Any]]) -> tuple[int, str]:
     """``(user turns, digest of the last user message's text)`` of a session history.
 
     The same for Python's own history and one ``/load`` rebuilt from Electron SQLite, which keep
-    the same user rows. A turn the two record differently (sub-agent report turns) only costs a
+    the same user rows. A turn on sub-agent reports counts as such, whatever its text: Python has the
+    reports there, Electron a marker with the names. A turn the two record differently only costs a
     text-only rebuild.
     """
     from valkade_backend.llm.messages import stringify_content
@@ -193,7 +208,11 @@ def history_fingerprint(history: list[dict[str, Any]]) -> tuple[int, str]:
     users = [item for item in history if item.get('role') == 'user']
     if not users:
         return 0, ''
-    text = stringify_content(users[-1].get('content', '')).strip()
+    text = (
+        SUBAGENT_RESULTS_KEY
+        if users[-1].get(SUBAGENT_RESULTS_KEY)
+        else stringify_content(users[-1].get('content', '')).strip()
+    )
     return len(users), hashlib.sha256(text.encode('utf-8')).hexdigest()
 
 
@@ -269,8 +288,19 @@ async def _prune_thread(thread_id: str) -> None:
     )
 
 
-async def _matching_thread_context(thread_id: str, history: list[dict[str, Any]]) -> int | None:
-    """The thread's recorded context tokens (0 when unknown) if it covers ``history``, else None."""
+def _rows_of_turns(history: list[dict[str, Any]], user_turns: int) -> int:
+    """How many rows the first ``user_turns`` turns of ``history`` take."""
+    seen = 0
+    for index, item in enumerate(history):
+        if item.get('role') == 'user':
+            seen += 1
+            if seen > user_turns:
+                return index
+    return len(history)
+
+
+async def _matching_thread(thread_id: str, history: list[dict[str, Any]]) -> KeptThread | None:
+    """The thread if it covers ``history`` or the turns it begins with, else None."""
     if _conn is None:
         return None
     async with _conn.execute(
@@ -280,10 +310,11 @@ async def _matching_thread_context(thread_id: str, history: list[dict[str, Any]]
         row = await cur.fetchone()
     if row is None:
         return None
-    user_turns, digest = history_fingerprint(history)
-    if user_turns == 0 or (int(row[0]), str(row[1])) != (user_turns, digest):
+    covered = (int(row[0]), str(row[1]))
+    rows = _rows_of_turns(history, covered[0])
+    if covered[0] == 0 or history_fingerprint(history[:rows]) != covered:
         return None
-    return int(row[2] or 0)
+    return KeptThread(int(row[2] or 0), rows)
 
 
 async def _delete_thread(thread_id: str) -> None:
@@ -299,15 +330,15 @@ async def delete_outer_threads_for_session(
     thread_kind: str | None = None,
     *,
     keep_matching: list[dict[str, Any]] | None = None,
-) -> int | None:
+) -> KeptThread | None:
     """Remove LangGraph checkpoints for outer threads (conversation reset or resync).
 
     Called from ``/clear``, ``/dispose``, and ``/load`` so Electron SQLite history is the
     source of truth for the next model turn.
 
     ``keep_matching`` (``/load`` of a reopened conversation): a ``single`` thread whose sync row
-    matches this history is kept, so the next turn continues from its checkpoint. Returns its
-    recorded context tokens (0 when unknown) when one was kept, else None.
+    matches this history, or the turns it begins with, is kept, so the next turn continues from its
+    checkpoint. Returns it when one was kept, else None.
 
     When ``thread_kind`` is None, clears every known outer graph kind (see ``OUTER_AGENT_THREAD_KINDS``)
     and the plan phases' threads (see ``PLAN_PHASE_THREAD_KINDS``).
@@ -315,15 +346,15 @@ async def delete_outer_threads_for_session(
     """
     if _checkpointer is None:
         return None
-    kept: int | None = None
+    kept: KeptThread | None = None
     kinds: tuple[str, ...] = (thread_kind,) if thread_kind else OUTER_AGENT_THREAD_KINDS
     for kind in kinds:
         for apply_mode in (True, False):
             tid = outer_agent_thread_id(session_id, kind, apply_mode=apply_mode)
             if keep_matching is not None and kind == 'single':
-                context = await _matching_thread_context(tid, keep_matching)
-                if context is not None:
-                    kept = context
+                matching = await _matching_thread(tid, keep_matching)
+                if matching is not None:
+                    kept = matching
                     continue
             await delete_outer_thread(session_id, kind, apply_mode=apply_mode)
     if not thread_kind:

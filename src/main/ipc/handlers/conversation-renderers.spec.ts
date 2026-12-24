@@ -7,7 +7,7 @@ const { mainState } = vi.hoisted(() => ({
 
 vi.mock('../../state', () => ({ mainState }));
 
-import { replyToTurnRenderer } from './conversation-renderers';
+import { conversationRenderer, onConversationEvent, registerConversationRenderer, replyToTurnRenderer } from './conversation-renderers';
 
 function fakeTurn() {
   const wc = Object.assign(new EventEmitter(), { send: vi.fn(), isDestroyed: vi.fn(() => false) });
@@ -59,5 +59,34 @@ describe('replyToTurnRenderer', () => {
     expect(mainSend).toHaveBeenCalledWith('message-done', 'conv');
     expect(reply).not.toHaveBeenCalled();
     mainState.mainWindow = null;
+  });
+});
+
+describe('registerConversationRenderer', () => {
+  it('delivers to a send that is no window, and lets main watch every conversation', () => {
+    const send = vi.fn();
+    const seen = vi.fn();
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const stop = onConversationEvent(seen);
+    const stopBroken = onConversationEvent(() => {
+      throw new Error('watcher');
+    });
+    registerConversationRenderer('assistant', send);
+
+    conversationRenderer('assistant')('message-done', 'child', 'completed');
+    conversationRenderer('unknown')('message-done', 'unknown', 'completed');
+    stop();
+    stopBroken();
+    conversationRenderer('assistant')('message-done', 'later');
+
+    expect(send.mock.calls).toEqual([
+      ['message-done', 'child', 'completed'],
+      ['message-done', 'later'],
+    ]);
+    expect(seen.mock.calls).toEqual([
+      ['assistant', 'message-done', ['child', 'completed']],
+      ['unknown', 'message-done', ['unknown', 'completed']],
+    ]);
+    error.mockRestore();
   });
 });

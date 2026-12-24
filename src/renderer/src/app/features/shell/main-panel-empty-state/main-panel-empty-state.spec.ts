@@ -301,6 +301,20 @@ describe('MainPanelEmptyStateComponent', () => {
     expect(events).toEqual(['add', 'sources', 'models', 'deps']);
   });
 
+  it('opens the assistant from an icon button outside the page lists', () => {
+    const fixture = TestBed.createComponent(MainPanelEmptyStateComponent);
+    let opened = 0;
+    fixture.componentInstance.openAssistant.subscribe(() => opened++);
+    fixture.detectChanges();
+
+    const button = (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('.home-assistant')!;
+    expect(button.getAttribute('aria-label')).toBe('Open assistant');
+    expect(button.title).toBe('Open assistant');
+    expect(button.closest('.home')).toBeNull();
+    button.click();
+    expect(opened).toBe(1);
+  });
+
   it('exposes unique, interactive Home tutorial targets without opening a workspace', () => {
     const fixture = TestBed.createComponent(MainPanelEmptyStateComponent);
     const events: string[] = [];

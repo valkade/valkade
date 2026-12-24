@@ -1,10 +1,10 @@
 import { app, BrowserWindow, ipcMain } from 'electron';
-import { assertTrustedAppRenderer, isTrustedMainRenderer } from '../assert-trusted-renderer';
+import { assertTrustedAppRenderer } from '../assert-trusted-renderer';
 import { openDocumentation } from '../../menu/application-menu';
 import {
-  answerMainWindowCloseConfirm,
+  answerCloseConfirm,
   APP_CLOSE_CONFIRM_ANSWER_CHANNEL,
-} from '../../windows/main-window-close-guard';
+} from '../../windows/window-close-guard';
 
 /**
  * Frameless window controls (minimize / maximize / close).
@@ -53,12 +53,15 @@ export function registerWindowChromeIpc(): void {
     BrowserWindow.fromWebContents(event.sender)?.close();
   });
 
-  // Answer to the "an agent is still running" dialog a held close of the main window raised.
+  // Answer to the "an agent is still running" dialog a held close raised; only the window that was
+  // asked (main or assistant) can answer it.
   ipcMain.on(APP_CLOSE_CONFIRM_ANSWER_CHANNEL, (event, proceed: unknown) => {
-    if (!isTrustedMainRenderer(event.sender)) {
+    try {
+      assertTrustedAppRenderer(event);
+    } catch {
       return;
     }
-    answerMainWindowCloseConfirm(proceed === true);
+    answerCloseConfirm(event.sender, proceed === true);
   });
 
   ipcMain.on('app-quit', (event) => {

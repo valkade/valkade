@@ -187,3 +187,20 @@ async def test_timings_reach_the_message_once_from_the_usage_chunk() -> None:
 )
 def test_output_was_truncated(metadata: dict[str, str], truncated: bool) -> None:
     assert output_was_truncated(AIMessage(content='partial', response_metadata=metadata)) is truncated
+
+
+def _wire(message: AIMessage, base_url: str) -> dict[str, Any]:
+    llm = ChatOpenAI(model='m', api_key='k', base_url=base_url)
+    return llm._get_request_payload([message])['messages'][0]
+
+
+def test_a_claude_reply_with_redacted_thinking_goes_to_other_servers_without_it() -> None:
+    content = [{'type': 'redacted_thinking', 'data': 'x'}, {'type': 'text', 'text': 'done'}]
+    assert _wire(AIMessage(content=content), 'http://localhost/v1')['content'] == [{'type': 'text', 'text': 'done'}]
+
+
+def test_reasoning_details_of_an_openrouter_thread_do_not_go_to_openai() -> None:
+    details = [{'type': 'reasoning.text', 'text': 'hm', 'index': 0}]
+    message = AIMessage(content='hi', additional_kwargs={'reasoning_details': details})
+    assert 'reasoning_details' in _wire(message, 'https://openrouter.ai/api/v1')
+    assert 'reasoning_details' not in _wire(message, 'https://api.openai.com/v1')

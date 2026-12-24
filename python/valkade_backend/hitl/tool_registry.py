@@ -10,6 +10,7 @@
 - With Editor on: background ``run_command`` jobs and MCP tools.
 - Agent-mode chat turns of a main session: ``spawn_subagent``, ``wait_for_subagents``, ``stop_subagent``.
   Sub-agents get none of them, nor ``propose_theme``.
+- The durable assistant's conversation only: ``search_memory``, ``save_memory``, ``forget_memory``.
 
 Edits, copies and deletes land on disk immediately and are journaled per turn. The user reviews and resets
 them after the reply. There is no staging, transfer step or diff card.
@@ -103,7 +104,9 @@ def worker_tools_and_map(
     them or ``propose_theme``.
     The bound set never depends on Auto Run: that toggle only skips command approval cards.
     """
-    from valkade_backend.session.state import get_main_connection
+    from valkade_backend.memory import ASSISTANT_SESSION_ID
+    from valkade_backend.memory.service import memory_service
+    from valkade_backend.session.state import get_main_connection, sessions
     from valkade_backend.theme.propose_theme import propose_theme_tool
     from valkade_backend.tools.user_terminals import check_user_terminals_tool, has_active_user_pty_terminals
     from valkade_backend.tools.workspace_image import READ_WORKSPACE_IMAGE_NAME, _server_reports_no_vision
@@ -146,6 +149,10 @@ def worker_tools_and_map(
         from valkade_backend.tools.subagent_control import stop_subagent_tool, wait_for_subagents_tool
 
         tools.extend([bound_spawn_subagent_tool(), wait_for_subagents_tool, stop_subagent_tool])
+    if session is not None and session is sessions.get(ASSISTANT_SESSION_ID) and memory_service.enabled:
+        from valkade_backend.tools.memory_tools import MEMORY_TOOLS
+
+        tools.extend(MEMORY_TOOLS)
     if getattr(runtime_config.tools, 'allow_web_access', False):
         from valkade_backend.tools.fetch_url import fetch_url_tool
         from valkade_backend.tools.web_search import web_search_tool
@@ -266,6 +273,7 @@ TOOL_FAMILIES: list[tuple[str, tuple[str, ...]]] = [
     ),
     ('Build plan', ('read_build_plan', 'mark_build_plan_steps_complete')),
     ('Sub-agents', ('spawn_subagent', 'wait_for_subagents', 'stop_subagent')),
+    ('Memory', ('search_memory', 'save_memory', 'forget_memory')),
     ('App theme', ('propose_theme',)),
     ('Other', ()),
 ]

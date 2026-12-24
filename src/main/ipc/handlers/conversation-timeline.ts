@@ -22,6 +22,7 @@ import {
 import { loadConfigSync } from '../../config/load-save';
 import { clearClaudeCliConversationState } from '../../claude-cli-runner';
 import { applyTimelineInvertActions } from '../../conversation-timeline';
+import { forgetEngineState, notePythonHas } from '../../engine-handoff';
 import {
   appendConversationFileJournal,
   deleteClaudeCliSessionId,
@@ -41,13 +42,17 @@ import { getTurnFileDiff, listTurnFiles, resetTurnFiles } from '../../turn-edits
 import { assertTrustedMainRenderer } from '../assert-trusted-renderer';
 
 async function resyncPythonHistory(conversationId: string, messages: ConversationFile['messages']): Promise<void> {
+  forgetEngineState(conversationId);
   try {
     await ensurePythonReady();
-    await pythonControlFetch('/load', {
+    const res = await pythonControlFetch('/load', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ session_id: conversationId, messages: pythonHistoryFromMessages(messages) }),
     });
+    if (res.ok) {
+      notePythonHas(conversationId, messages);
+    }
   } catch (err) {
     console.error('[ConversationTimeline] Failed to sync history with Python:', err);
   }

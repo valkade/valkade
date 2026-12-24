@@ -32,7 +32,6 @@ describe('groupDependencies', () => {
       ['Language servers', ['java-lsp', 'gdls', 'rust-analyzer', 'vtsls']],
       ['Voice', ['kokoro', 'whisper']],
     ]);
-    expect(groups.find((g) => g.id === 'voice')?.comingSoon).toBe(true);
   });
 
   it('drops empty groups and keeps unknown ids under Other', () => {

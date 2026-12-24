@@ -11,15 +11,40 @@ from typing import AsyncIterator
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
-from valkade_backend.audio.transcribe import get_openai_client, transcribe_whisper
-from valkade_backend.tts.kokoro import synthesize_wav_bytes, validate_voice_name
-from valkade_backend.session.schemas import TtsRequest
+from valkade_backend.audio.transcribe import get_openai_client, preload_whisper, transcribe_whisper
+from valkade_backend.tts.kokoro import preload_kokoro, synthesize_wav_bytes, validate_voice_name
+from valkade_backend.session.schemas import TtsRequest, VoiceWarmRequest
 from valkade_backend.session import state
 logger = logging.getLogger('valkade.http.routes.audio')
 
 router = APIRouter()
 
 _TTS_SYNTHESIS_LOCK = asyncio.Lock()
+_warm_task: asyncio.Task[None] | None = None
+
+
+async def _warm(request: VoiceWarmRequest) -> None:
+    steps = []
+    if request.transcribe:
+        steps.append(('Whisper', preload_whisper))
+    if request.voice:
+        voice = request.voice
+        steps.append(('Kokoro', lambda: preload_kokoro(voice)))
+    for name, load in steps:
+        try:
+            await asyncio.to_thread(load)
+        except Exception as exc:
+            # Not installed, or broken: the first real use reports it to the user.
+            logger.info('%s not preloaded: %s', name, exc)
+
+
+@router.post('/voice/warm')
+async def warm_voice(request: VoiceWarmRequest) -> dict[str, bool]:
+    """Start loading the local speech engines and return at once."""
+    global _warm_task
+    if _warm_task is None or _warm_task.done():
+        _warm_task = asyncio.create_task(_warm(request))
+    return {'ok': True}
 
 
 @router.post('/transcribe')

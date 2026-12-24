@@ -39,6 +39,7 @@ describe('parseBrowserBridgeWindow', () => {
 describe('browserBridgeWindowForHash', () => {
   it('maps satellite routes to their window', () => {
     expect(browserBridgeWindowForHash('#/settings')).toBe('settings');
+    expect(browserBridgeWindowForHash('#/assistant')).toBe('assistant');
     expect(browserBridgeWindowForHash('#/settings?tab=models')).toBe('settings');
     expect(browserBridgeWindowForHash('#/dependencies')).toBe('dependencies');
     expect(browserBridgeWindowForHash('#/health')).toBe('health');

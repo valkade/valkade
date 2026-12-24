@@ -16,7 +16,12 @@ export function isSettingsRenderer(sender: WebContents): boolean {
   return isOwnedAppWindow(sender, mainState.settingsWindow);
 }
 
-/** Main, settings, health, dependencies, or updater window — trusted app-owned UI surfaces. */
+/** True when the IPC sender is the assistant window. */
+export function isAssistantRenderer(sender: WebContents): boolean {
+  return isOwnedAppWindow(sender, mainState.assistantWindow);
+}
+
+/** Main, settings, health, dependencies, updater, or assistant window — trusted app-owned UI surfaces. */
 export function isTrustedAppRenderer(sender: WebContents): boolean {
   if (isTrustedMainRenderer(sender)) {
     return true;
@@ -25,7 +30,8 @@ export function isTrustedAppRenderer(sender: WebContents): boolean {
     isOwnedAppWindow(sender, mainState.settingsWindow) ||
     isOwnedAppWindow(sender, mainState.healthWindow) ||
     isOwnedAppWindow(sender, mainState.dependenciesWindow) ||
-    isOwnedAppWindow(sender, mainState.updaterWindow)
+    isOwnedAppWindow(sender, mainState.updaterWindow) ||
+    isAssistantRenderer(sender)
   );
 }
 
@@ -37,6 +43,20 @@ export function assertTrustedMainRenderer(event: IpcMainEvent | IpcMainInvokeEve
 
 export function assertTrustedAppRenderer(event: IpcMainEvent | IpcMainInvokeEvent): void {
   if (!isTrustedAppRenderer(event.sender)) {
+    throw new Error('Untrusted IPC sender');
+  }
+}
+
+/** Assistant window only (its conversation, log and approvals). */
+export function assertAssistantRenderer(event: IpcMainEvent | IpcMainInvokeEvent): void {
+  if (!isAssistantRenderer(event.sender)) {
+    throw new Error('Untrusted IPC sender');
+  }
+}
+
+/** The windows with a voice: main and assistant. */
+export function assertTrustedVoiceRenderer(event: IpcMainEvent | IpcMainInvokeEvent): void {
+  if (!isTrustedMainRenderer(event.sender) && !isAssistantRenderer(event.sender)) {
     throw new Error('Untrusted IPC sender');
   }
 }

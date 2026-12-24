@@ -405,17 +405,24 @@ function workspaceContextSyncExtras(
 
 export async function syncConversationWorkspaceContext(conv: ConversationFile): Promise<void> {
   mainState.activeConversationWorkspaceId = conv.workspaceId;
+  await syncSessionWorkspace(conv.id, conv.workspaceId);
+}
 
-  if (conv.workspaceId) {
+/**
+ * Point one Python session at a workspace (none when it is null or unknown). Unlike
+ * {@link syncConversationWorkspaceContext} it leaves the main window's active workspace alone.
+ */
+export async function syncSessionWorkspace(sessionId: string, workspaceId: string | null): Promise<void> {
+  if (workspaceId) {
     const config = await loadConfig();
-    const workspace = config.workspaces.find((item) => item.id === conv.workspaceId);
+    const workspace = config.workspaces.find((item) => item.id === workspaceId);
     if (workspace) {
       const pyId = (workspace.pythonInterpreterId ?? '').trim();
       await syncWorkspaceContextToPython(
-        conv.id,
+        sessionId,
         workspace.path,
         '',
-        workspaceContextSyncExtras(conv.id, workspace.id, workspace.path, {
+        workspaceContextSyncExtras(sessionId, workspace.id, workspace.path, {
           ...(pyId ? { pythonInterpreterId: pyId } : {}),
         }),
       );
@@ -423,6 +430,6 @@ export async function syncConversationWorkspaceContext(conv: ConversationFile): 
     }
   }
 
-  mainState.sessionWorkspaceContextSync.delete(conv.id);
-  await syncWorkspaceContextToPython(conv.id, '', '');
+  mainState.sessionWorkspaceContextSync.delete(sessionId);
+  await syncWorkspaceContextToPython(sessionId, '', '');
 }

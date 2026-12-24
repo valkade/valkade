@@ -19,7 +19,11 @@ import { getLlamaManagedRuntimeOverrides, reapOrphanManagedLlamaServers, stopAll
 import { syncRuntimeConfigToPython } from './python/workspace-sync';
 import { applyResolvedUserPath } from './runtime/user-path';
 import { clearWorkspaceWatcher, refreshWorkspaceWatcherForCurrentConfig } from './workspace/watcher';
+import { registerAssistantWindowIpc } from './windows/assistant-window';
+import { keepAssistantVoiceWarm } from './tts/warm-voice';
 import { createMainWindow } from './windows/main-window';
+import { isMainWindowFinishing } from './windows/main-window-finishing';
+import { quitForLastWindow } from './windows/window-close-guard';
 import { runPreBootMigrationPrompt } from './windows/migration-window';
 import { registerAllIpc } from './ipc/register-ipc';
 import { killAllWorkspacePtySessions } from './ipc/handlers/workspace-pty';
@@ -97,6 +101,7 @@ function ensureIpcRegistered(): void {
   // Dev-only (`npm run dev:bridge`): must see the ipcMain handlers as they register.
   captureIpcForBrowserBridge();
   registerAllIpc();
+  registerAssistantWindowIpc();
 }
 
 registerPrivilegedSchemes();
@@ -125,6 +130,7 @@ app
     );
 
     startScreenshotMaintenance();
+    keepAssistantVoiceWarm();
     // Show UI immediately — packaged Linux launches used to sit dark for up to ~60s
     // while waitForPython polled a sidecar that had already crashed (missing venv deps).
     registerNemoTtsStreamProtocol();
@@ -211,8 +217,9 @@ app.on('activate', () => {
   if (preBootMigrationHandoff) {
     return;
   }
-  // Hidden browser-tab hosts are not app windows.
-  if (BrowserWindow.getAllWindows().filter((w) => !isBrowserHostWindow(w)).length === 0) {
+  // Hidden browser-tab hosts are not app windows, and a main window hidden while its agents finish
+  // is not on screen: `createMainWindow` shows it again.
+  if (BrowserWindow.getAllWindows().every((w) => isBrowserHostWindow(w) || isMainWindowFinishing(w))) {
     createMainWindow();
   }
 });
@@ -222,7 +229,7 @@ app.on('window-all-closed', () => {
     return;
   }
   if (process.platform !== 'darwin') {
-    app.quit();
+    quitForLastWindow();
   }
 });
 

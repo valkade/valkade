@@ -42,6 +42,11 @@ const routes: Routes = [
     path: 'updater',
     loadComponent: () => import('./app/features/updater/updater/updater').then((m) => m.Updater),
   },
+  {
+    path: 'assistant',
+    loadComponent: () =>
+      import('./app/features/assistant/assistant-window/assistant-window').then((m) => m.AssistantWindow),
+  },
 ];
 
 // Dev builds in a plain browser tab: attach to the main process if `npm run dev:bridge` handed

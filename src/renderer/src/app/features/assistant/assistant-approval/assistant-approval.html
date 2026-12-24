@@ -1,0 +1,196 @@
+<section class="ask" role="group" aria-labelledby="ask-question">
+  @if (text().from || risk()) {
+    <p class="from">
+      @if (text().from) {
+        <span>Asked by {{ text().from }}</span>
+      }
+      @if (risk(); as r) {
+        <span class="risk risk--{{ r.level }}">{{ r.label }}</span>
+      }
+    </p>
+  }
+  <h2 id="ask-question">{{ text().question }}</h2>
+
+  @if (command(); as c) {
+    @if (c.commandText.trim()) {
+      <pre class="code"><code>{{ c.commandText }}</code></pre>
+    }
+    @if (c.message.trim()) {
+      <div class="note" [innerHTML]="html(c.message)"></div>
+    }
+    @if (riskReason()) {
+      <p class="note note--risk-{{ risk()?.level }}">{{ riskReason() }}</p>
+    }
+    @if (details().length) {
+      <ul class="details">
+        @for (d of details(); track $index) {
+          <li>
+            {{ d.name }}
+            @if (d.value) {
+              <code>{{ d.value }}</code>
+            }
+          </li>
+        }
+      </ul>
+    }
+  }
+
+  @if (deletes().length) {
+    <ul class="paths">
+      @for (entry of deletes(); track entry.relativePath) {
+        <li>
+          <code>{{ entry.relativePath }}</code>
+          @if (entry.kind === 'directory') {
+            <span>{{ entry.recursive ? 'folder, with everything in it' : 'folder' }}</span>
+          }
+        </li>
+      }
+    </ul>
+  }
+
+  @if (plan(); as p) {
+    @if (p.title.trim()) {
+      <p class="plan__title">{{ p.title }}</p>
+    }
+    @if (p.message.trim()) {
+      <p class="note">{{ p.message }}</p>
+    }
+    @if (p.steps.length) {
+      <ol class="plan__steps">
+        @for (step of p.steps; track $index) {
+          <li>{{ step }}</li>
+        }
+      </ol>
+    }
+    @if (p.filesToChange.length) {
+      <h3>Files</h3>
+      <ul class="paths">
+        @for (file of p.filesToChange; track $index) {
+          <li>
+            <code>{{ file.path }}</code>
+            <span [class.danger]="file.operation === 'delete'">{{ planOperations[file.operation] }}</span>
+            @if (file.rationale) {
+              <span>{{ file.rationale }}</span>
+            }
+          </li>
+        }
+      </ul>
+    }
+    @if (p.risks.length) {
+      <h3>Risks</h3>
+      <ul class="plan__list">
+        @for (risk of p.risks; track $index) {
+          <li>{{ risk }}</li>
+        }
+      </ul>
+    }
+    @if (p.definitionOfDone.length) {
+      <h3>Done when</h3>
+      <ul class="plan__list">
+        @for (outcome of p.definitionOfDone; track $index) {
+          <li>{{ outcome }}</li>
+        }
+      </ul>
+    }
+    @if (p.markdown?.trim()) {
+      @if (p.steps.length) {
+        <details>
+          <summary>Full plan</summary>
+          <app-assistant-reply [markdown]="p.markdown!" />
+        </details>
+      } @else {
+        <app-assistant-reply [markdown]="p.markdown!" />
+      }
+    }
+    @if (p.planFilePath || p.buildPlanPath; as path) {
+      <p class="note">Saved in <code>{{ path }}</code></p>
+    }
+  }
+
+  @if (ask(); as a) {
+    @if (a.message.trim()) {
+      <p class="note">{{ a.message }}</p>
+    }
+    @for (q of a.questions; track q.id) {
+      <div
+        class="question"
+        [attr.role]="q.multiSelect || singleChoice() || q.inputKind ? 'group' : 'radiogroup'"
+        [attr.aria-label]="q.prompt"
+      >
+        @if (a.questions.length > 1) {
+          <p class="question__prompt">{{ q.prompt }}</p>
+        }
+        @if (q.hint || q.multiSelect) {
+          <p class="note">{{ q.hint }} {{ q.multiSelect ? 'Pick all that apply.' : '' }}</p>
+        }
+        @for (option of q.inputKind ? [] : q.options; track option.id) {
+          <button
+            type="button"
+            class="option"
+            [class.option--picked]="picked(q, option.id)"
+            [attr.role]="singleChoice() ? null : q.multiSelect ? 'checkbox' : 'radio'"
+            [attr.aria-checked]="singleChoice() ? null : picked(q, option.id)"
+            [disabled]="busy()"
+            (click)="pick(q, option.id)"
+          >
+            <span class="option__text">
+              <span>{{ option.label }}</span>
+              @if (option.description) {
+                <span class="option__about">{{ option.description }}</span>
+              }
+            </span>
+            @if (picked(q, option.id)) {
+              <lucide-icon name="check" [size]="16" />
+            }
+          </button>
+        }
+        @if (q.inputKind || q.allowOther) {
+          <!-- Enter does not send: only the button answers. -->
+          <input
+            class="own"
+            [type]="q.inputKind === 'number' ? 'number' : 'text'"
+            [attr.min]="q.min ?? null"
+            [attr.max]="q.max ?? null"
+            [attr.step]="q.step ?? null"
+            [value]="drafts()[q.id]?.text ?? ''"
+            [placeholder]="q.placeholder || (q.inputKind ? 'Your answer' : 'Something else')"
+            [attr.aria-label]="q.inputKind ? q.prompt : 'Your own answer'"
+            [disabled]="busy()"
+            (input)="write(q, $event)"
+            (keydown.enter)="$event.preventDefault()"
+          />
+        }
+      </div>
+    }
+  }
+
+  @if (problem()) {
+    <p class="problem" role="alert">{{ problem() }}</p>
+  }
+
+  <footer>
+    @if (ask()) {
+      @if (!singleChoice() || ask()?.questions?.[0]?.allowOther) {
+        <button type="button" class="act act--main" [disabled]="busy() || !canSend()" (click)="send()">
+          {{ ask()?.questions?.length === 1 ? 'Send answer' : 'Send answers' }}
+        </button>
+      }
+    } @else {
+      <button
+        type="button"
+        class="act act--main"
+        [class.act--danger]="text().danger"
+        [disabled]="busy()"
+        (click)="act('confirm')"
+      >
+        {{ text().confirm }}
+      </button>
+      @if (text().confirmSession) {
+        <button type="button" class="act" [disabled]="busy()" (click)="act('confirm_session')">
+          {{ text().confirmSession }}
+        </button>
+      }
+    }
+    <button type="button" class="act" [disabled]="busy()" (click)="act('cancel')">{{ text().cancel }}</button>
+  </footer>
+</section>

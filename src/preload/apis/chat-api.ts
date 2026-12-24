@@ -65,6 +65,10 @@ export const createChatApi = (ipcRenderer: PreloadIpc) => ({
   /** Main created a sub-agent's conversation row; its stream follows on the parent's response. */
   onSubagentStarted: (callback: (event: unknown, payload: SubagentStartedEvent) => void) =>
     ipcRenderer.on('subagent-started', callback),
+  /** A card of this window was answered in the assistant window (this one was hidden). */
+  onHitlAnsweredElsewhere: (
+    callback: (event: unknown, conversationId: string, requestId: string, action: string) => void,
+  ) => ipcRenderer.on('hitl-answered-elsewhere', callback),
   /** Sub-agent reports wait for a parent with no turn running; start one to hand them over. */
   onSubagentResultsReady: (callback: (event: unknown, payload: SubagentResultsReadyEvent) => void) =>
     ipcRenderer.on('subagent-results-ready', callback),
@@ -208,6 +212,9 @@ export const createChatApi = (ipcRenderer: PreloadIpc) => ({
     ipcRenderer.on('tts-stream-packet', (_event, packet) => callback(packet));
   },
   // Uint8Array survives Electron IPC structured clone more reliably than raw ArrayBuffer.
+  /** This window's microphone was turned on; the other window turns its own off. */
+  claimVoice: () => ipcRenderer.send('voice-claim'),
+  onVoiceClaimedElsewhere: (callback: () => void) => ipcRenderer.on('voice-claimed-elsewhere', callback),
   transcribe: (audio: ArrayBuffer) => ipcRenderer.invoke('transcribe', new Uint8Array(audio)),
   closeSettingsWindow: () => ipcRenderer.send('close-settings-window'),
 });

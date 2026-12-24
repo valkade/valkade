@@ -80,6 +80,8 @@ import {
 } from './ended-turn';
 import { filter, merge, type MonoTypeOperatorFunction } from 'rxjs';
 
+/** Shown on a card that was answered while this window was hidden. */
+export const ANSWERED_IN_ASSISTANT = 'Answered in the assistant window';
 /** How long an interrupt waits for the old turn's `message-done` before sending anyway. */
 const INTERRUPT_DRAIN_TIMEOUT_MS = 5000;
 /** A draft is stored once typing pauses this long (it is kept in memory at once). */
@@ -882,6 +884,33 @@ export class ConversationSessionService {
     if (changed) {
       this.pendingSubagentApprovals.set(next);
     }
+  }
+
+  /**
+   * A card of a conversation that is not open was answered in the assistant window: store the answer,
+   * so the conversation does not keep a card that still looks unanswered.
+   */
+  settleBackgroundCard(conversationId: string, requestId: string, cancelled: boolean): Promise<void> {
+    this.resolveSubagentApproval(requestId);
+    if (this.backgroundAwaitingReview.delete(conversationId)) {
+      this.bumpBackgroundStream();
+    }
+    return this.mutateConversationOnDisk(conversationId, (conv) => {
+      conv.messages = conv.messages.map((m) => {
+        const isCard =
+          m.role === 'accept_command' ||
+          m.role === 'delete_confirm' ||
+          m.role === 'plan_confirm' ||
+          m.role === 'agent_question';
+        if (!isCard || m.payload.requestId !== requestId || (m.reviewStatus ?? 'pending') !== 'pending') {
+          return m;
+        }
+        if (m.role === 'plan_confirm' && !cancelled) {
+          this.patchComposer(conversationId, { mode: 'agent' });
+        }
+        return { ...m, reviewStatus: cancelled ? 'cancelled' : 'complete', reviewSummary: ANSWERED_IN_ASSISTANT };
+      });
+    });
   }
 
   /** Cancel the pending cards in `messages` no one can answer any more (a running sub-agent's still can). */

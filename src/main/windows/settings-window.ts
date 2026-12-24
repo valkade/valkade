@@ -14,6 +14,7 @@ import {
   settingsModalParentOptions,
 } from '../utils/reveal-browser-window';
 import { broadcastThemePreview } from '../ipc/handlers/theme-broadcast';
+import { focusSatellite, satelliteParent } from './satellite-parent';
 import { isSettingsTab, type SettingsTab as SettingsWindowTab } from '../../shared/settings-tabs';
 
 export { SETTINGS_TAB_ENTRIES as SETTINGS_WINDOW_TABS } from '../../shared/settings-tabs';
@@ -155,29 +156,29 @@ function workAreaOf(win: BrowserWindow): WindowRect | null {
   }
 }
 
+/** The main window the open Settings window is a dialog of; null when it stands alone. */
+let settingsOwner: BrowserWindow | null = null;
+
 /**
  * Modal, fixed-center settings dialog (Angular `#/settings`). Reuses preload; notifies the main
- * window when shown/hidden so it blurs and blocks input while Settings is open.
+ * window when shown/hidden so it blurs and blocks input while Settings is open. Asked for by the
+ * assistant window with no main window on screen, it is a movable window of its own instead, and
+ * stays one until it closes.
  * Optional `tab` opens (or switches) a settings category from the titlebar menu.
  */
 export function createSettingsWindow(tab?: SettingsWindowTab): void {
-  const mainWindow = mainState.mainWindow;
-  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const open = mainState.settingsWindow && !mainState.settingsWindow.isDestroyed() ? mainState.settingsWindow : null;
+  const mainWindow = open ? settingsOwner : satelliteParent();
 
   const notifyVisibility = (isOpen: boolean): void => {
     // On quit the main window's webContents can be gone before the window itself.
-    if (mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return;
+    if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return;
     mainWindow.webContents.send('settings-window-visibility-changed', isOpen);
   };
 
-  const mainIsMinimized = (): boolean =>
-    typeof mainWindow.isMinimized === 'function' && mainWindow.isMinimized();
-
-  const effectiveMainBounds = (): WindowRect | null =>
-    mainIsMinimized() ? null : safeGetBounds(mainWindow);
-
   const centerOnMain = (sw: BrowserWindow): void => {
-    if (sw.isDestroyed() || mainWindow.isDestroyed() || mainIsMinimized()) return;
+    if (sw.isDestroyed() || !mainWindow || mainWindow.isDestroyed()) return;
+    if (typeof mainWindow.isMinimized === 'function' && mainWindow.isMinimized()) return;
     const next = settingsWindowBounds(safeGetBounds(mainWindow), workAreaOf(mainWindow));
     if (typeof next.x !== 'number' || typeof next.y !== 'number' || typeof sw.setBounds !== 'function') {
       return;
@@ -207,30 +208,35 @@ export function createSettingsWindow(tab?: SettingsWindowTab): void {
     sw.setBounds({ x: next.x, y: next.y, width: next.width, height: next.height });
   };
 
-  if (mainState.settingsWindow && !mainState.settingsWindow.isDestroyed()) {
+  if (open) {
     notifyVisibility(true);
-    centerOnMain(mainState.settingsWindow);
+    centerOnMain(open);
     if (tab) {
-      queueSettingsWindowTab(mainState.settingsWindow, tab);
+      queueSettingsWindowTab(open, tab);
     }
-    mainState.settingsWindow.focus();
+    focusSatellite(open);
     return;
   }
 
   resetSettingsTabDelivery();
 
   const icon = resolveAppIconPath();
-  const parentOpts = settingsModalParentOptions(mainWindow);
-  const initialBounds = settingsWindowBounds(effectiveMainBounds(), workAreaOf(mainWindow));
+  const parentOpts = mainWindow ? settingsModalParentOptions(mainWindow) : {};
+  // Alone, it only has to fit the display of the assistant window that asked for it.
+  const near = mainWindow ?? mainState.assistantWindow;
+  const initialBounds = settingsWindowBounds(
+    mainWindow ? safeGetBounds(mainWindow) : null,
+    near && !near.isDestroyed() ? workAreaOf(near) : null,
+  );
   mainState.settingsWindow = new BrowserWindow({
     ...initialBounds,
     ...parentOpts,
     frame: false,
     ...framelessWindowShapeOptions(),
-    movable: false,
+    movable: !mainWindow,
     resizable: false,
     maximizable: false,
-    minimizable: false,
+    minimizable: !mainWindow,
     fullscreenable: false,
     show: false,
     backgroundColor: '#0a0a0a',
@@ -240,6 +246,7 @@ export function createSettingsWindow(tab?: SettingsWindowTab): void {
   });
 
   const sw = mainState.settingsWindow;
+  settingsOwner = mainWindow;
   let closing = false;
   hardenBrowserWindow(sw);
   sw.removeMenu();
@@ -267,10 +274,10 @@ export function createSettingsWindow(tab?: SettingsWindowTab): void {
     }
   };
 
-  if (!mainWindow.webContents.isDestroyed() && typeof mainWindow.webContents.on === 'function') {
+  if (mainWindow && !mainWindow.webContents.isDestroyed() && typeof mainWindow.webContents.on === 'function') {
     mainWindow.webContents.on('before-input-event', blockMainInput);
   }
-  if (typeof mainWindow.on === 'function') {
+  if (mainWindow && typeof mainWindow.on === 'function') {
     mainWindow.on('move', onMainGeometryChanged);
     mainWindow.on('resize', onMainGeometryChanged);
     mainWindow.on('maximize', onMainGeometryChanged);
@@ -289,7 +296,7 @@ export function createSettingsWindow(tab?: SettingsWindowTab): void {
   }
 
   sw.on('closed', () => {
-    if (!mainWindow.isDestroyed()) {
+    if (mainWindow && !mainWindow.isDestroyed()) {
       if (!mainWindow.webContents.isDestroyed() && typeof mainWindow.webContents.removeListener === 'function') {
         mainWindow.webContents.removeListener('before-input-event', blockMainInput);
       }
@@ -305,6 +312,7 @@ export function createSettingsWindow(tab?: SettingsWindowTab): void {
     resetSettingsTabDelivery();
     notifyVisibility(false);
     mainState.settingsWindow = null;
+    settingsOwner = null;
     // The renderer is gone before any Angular teardown can run, so a live theme preview
     // started from Settings → Themes would otherwise stay painted in every other window.
     broadcastThemePreview(null);

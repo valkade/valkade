@@ -22,6 +22,8 @@ export const mainState = {
   healthWindow: null as BrowserWindow | null,
   dependenciesWindow: null as BrowserWindow | null,
   updaterWindow: null as BrowserWindow | null,
+  /** The durable assistant's own window; not parented to the main window, so either can close alone. */
+  assistantWindow: null as BrowserWindow | null,
   pythonProcess: null as ChildProcess | null,
   activeConversationId: null as string | null,
   activeConversationWorkspaceId: null as string | null,
@@ -32,7 +34,7 @@ export const mainState = {
   /** One-shot TTS payloads for `nemo-tts://` stream URLs (WAV from local Kokoro). */
   ttsStreamTokens: new Map<string, { text: string; voice: string; speed: number; instructions?: string }>(),
   /**
-   * Active TTS fetch abort handles (`ipc:<seq>` from renderer, `proto:<token>` from `nemo-tts://`).
+   * Active TTS fetch abort handles (`ipc:<webContents id>:<seq>` from a renderer, `proto:<token>` from `nemo-tts://`).
    * Multiple IPC streams may run concurrently so the next chunk can prefetch while the current plays.
    */
   ttsStreamControllers: new Map<string, AbortController>(),

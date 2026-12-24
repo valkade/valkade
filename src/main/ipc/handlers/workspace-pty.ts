@@ -298,6 +298,29 @@ export function killAllWorkspacePtySessions(): void {
   }
 }
 
+/**
+ * Kill the shells the user opened in the terminal dock (its window closed for good; the renderer
+ * cannot attach to them again). Claude terminals stay: a turn may be using them, and the dock of a
+ * new window lists and replays them.
+ */
+export function killUserWorkspacePtySessions(): void {
+  for (const [sessionId, term] of [...sessions]) {
+    if (externalSessionHooks.has(sessionId)) {
+      continue;
+    }
+    disposingSessionIds.add(sessionId);
+    clearPtyWorkspaceTreeRefresh(sessionId);
+    sessions.delete(sessionId);
+    try {
+      term.kill();
+    } catch {
+      /* already dying */
+    }
+    postWorkspacePtyToPython('/workspace-pty/exit', { sessionId, exitCode: null, removed: true });
+  }
+  stopCwdPollerIfIdle();
+}
+
 /** Callbacks for a PTY session that Electron main started itself (not from a dock request). */
 export interface ExternalPtySessionHooks {
   onData?: (data: string) => void;

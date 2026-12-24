@@ -22,6 +22,27 @@ export interface LiveTurn {
 /** Keep the state needed to restore a live turn when its renderer reloads. */
 const liveTurns = new Map<string, { userMessageId: string; cards: Map<string, WaitingCard>; backgroundWaiting: boolean }>();
 
+const changeListeners = new Set<() => void>();
+
+/** Called after a stream starts or ends, or a waiting card appears or is answered. */
+export function onChatStreamStateChange(listener: () => void): () => void {
+  changeListeners.add(listener);
+  return () => changeListeners.delete(listener);
+}
+
+function notifyChange(): void {
+  for (const listener of changeListeners) {
+    listener();
+  }
+}
+
+/** Every approval card a live turn waits on, oldest first per conversation. */
+export function listWaitingCards(): { conversationId: string; card: WaitingCard }[] {
+  return [...liveTurns.entries()].flatMap(([conversationId, turn]) =>
+    [...turn.cards.values()].map((card) => ({ conversationId, card })),
+  );
+}
+
 function conversationWorkspaceMatches(
   conversationWorkspaceId: string | null | undefined,
   workspaceId: string | null,
@@ -56,6 +77,7 @@ export function beginChatStream(
   streamAbortControllers.set(conversationId, abortController);
   streamWorkspaceByConversationId.set(conversationId, workspaceId);
   liveTurns.set(conversationId, { userMessageId, cards: new Map(), backgroundWaiting: false });
+  notifyChange();
   return abortController;
 }
 
@@ -71,13 +93,16 @@ export function rememberWaitingCard(conversationId: string, card: WaitingCard): 
   const turn = liveTurns.get(conversationId);
   if (turn && requestId) {
     turn.cards.set(requestId, card);
+    notifyChange();
   }
 }
 
 /** The card with `requestId` was answered (or its answer was sent): it no longer waits. */
 export function forgetWaitingCard(conversationId: string, requestId: string | undefined): void {
   if (requestId) {
-    liveTurns.get(conversationId)?.cards.delete(requestId);
+    if (liveTurns.get(conversationId)?.cards.delete(requestId)) {
+      notifyChange();
+    }
   }
 }
 
@@ -99,9 +124,9 @@ export function hasActiveChatStream(conversationId: string): boolean {
   return streamAbortControllers.has(conversationId);
 }
 
-/** How many `/chat/stream` turns are open, across every conversation and workspace. */
-export function activeChatStreamCount(): number {
-  return streamAbortControllers.size;
+/** How many `/chat/stream` turns are open, across every conversation and workspace (but `except`). */
+export function activeChatStreamCount(except?: string): number {
+  return streamAbortControllers.size - (except && streamAbortControllers.has(except) ? 1 : 0);
 }
 
 /** True when `controller`'s stream was cancelled by a newer stream for the same conversation. */
@@ -119,6 +144,7 @@ export function endChatStream(conversationId: string, controller?: AbortControll
   streamAbortControllers.delete(conversationId);
   streamWorkspaceByConversationId.delete(conversationId);
   liveTurns.delete(conversationId);
+  notifyChange();
 }
 
 export async function abortChatStream(conversationId: string): Promise<{ ok: boolean; error?: string }> {
@@ -128,6 +154,7 @@ export async function abortChatStream(conversationId: string): Promise<{ ok: boo
     streamAbortControllers.delete(conversationId);
     streamWorkspaceByConversationId.delete(conversationId);
     liveTurns.delete(conversationId);
+    notifyChange();
   }
   const abortedSubagent = abortClaudeCliSubagent(conversationId);
   try {

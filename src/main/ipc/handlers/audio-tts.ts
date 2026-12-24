@@ -1,11 +1,12 @@
-import { ipcMain } from 'electron';
-import { assertTrustedMainRenderer, assertTrustedMainRendererOrThrow } from '../assert-trusted-renderer';
-import { abortAllTtsStreamControllers, mainState } from '../../state';
+import { ipcMain, type WebContents } from 'electron';
+import { assertTrustedVoiceRenderer } from '../assert-trusted-renderer';
+import { mainState } from '../../state';
 import { loadConfig } from '../../config/load-save';
 import { pythonControlFetch } from '../../python/http-client';
 import { registerTtsStreamToken } from '../../protocol/nemo-tts';
 import { streamTtsResponseToIpcPackets } from '../../tts/stream-response-to-packets';
 import { fetchTtsResponse } from '../../tts/fetch';
+import { warmVoiceEngines } from '../../tts/warm-voice';
 
 function ipcAudioPayloadToBuffer(payload: unknown): Buffer {
   if (Buffer.isBuffer(payload)) {
@@ -21,18 +22,46 @@ function ipcAudioPayloadToBuffer(payload: unknown): Buffer {
   throw new Error('Invalid audio payload from renderer');
 }
 
+/** Each window numbers its own streams, so its keys carry the window too. */
+function ttsStreamKeyPrefix(sender: WebContents): string {
+  return `ipc:${sender.id}:`;
+}
+
+/** Stop one window's speech; the other window keeps talking. */
+function abortTtsStreamsOf(sender: WebContents): void {
+  const prefix = ttsStreamKeyPrefix(sender);
+  for (const [key, controller] of [...mainState.ttsStreamControllers]) {
+    if (key.startsWith(prefix)) {
+      controller.abort();
+      mainState.ttsStreamControllers.delete(key);
+    }
+  }
+}
+
 /**
+ * - `voice-claim` — this window's microphone was turned on: turn the other's off, preload the engines.
  * - `transcribe` — POST WAV bytes to Python `/transcribe`.
  * - `tts-stream-start` / `abort` — stream WAV chunks over IPC (`tts-stream-packet`).
  * - `tts-stream-register` — reserve a `nemo-tts://` URL backed by protocol handler.
  */
 export function registerAudioTtsIpc(): void {
-  ipcMain.handle('transcribe', async (event, payload: unknown) => {
+  // Two open microphones would both hear the user and both answer: the latest one wins.
+  ipcMain.on('voice-claim', (event) => {
     try {
-      assertTrustedMainRenderer(event);
+      assertTrustedVoiceRenderer(event);
     } catch {
-      throw new Error('Untrusted IPC sender');
+      return;
     }
+    for (const win of [mainState.mainWindow, mainState.assistantWindow]) {
+      if (win && !win.isDestroyed() && win.webContents !== event.sender) {
+        win.webContents.send('voice-claimed-elsewhere');
+      }
+    }
+    void warmVoiceEngines();
+  });
+
+  ipcMain.handle('transcribe', async (event, payload: unknown) => {
+    assertTrustedVoiceRenderer(event);
     const audio = ipcAudioPayloadToBuffer(payload);
     if (audio.length < 100) {
       throw new Error('Recording was too short or empty; check microphone input.');
@@ -68,11 +97,11 @@ export function registerAudioTtsIpc(): void {
 
   ipcMain.handle('tts-stream-abort', (event) => {
     try {
-      assertTrustedMainRendererOrThrow(event);
+      assertTrustedVoiceRenderer(event);
     } catch {
       return { ok: false, error: 'Untrusted IPC sender' };
     }
-    abortAllTtsStreamControllers();
+    abortTtsStreamsOf(event.sender);
     return { ok: true };
   });
 
@@ -83,16 +112,18 @@ export function registerAudioTtsIpc(): void {
       payload: { text: string; voice: string; speed: number; seq: number; instructions?: string },
     ) => {
       try {
-        assertTrustedMainRendererOrThrow(event);
+        assertTrustedVoiceRenderer(event);
       } catch {
         return { ok: false, error: 'Untrusted IPC sender' };
       }
       const { text, voice, speed, seq, instructions } = payload;
-      const key = `ipc:${seq}`;
+      const wc = event.sender;
+      const key = `${ttsStreamKeyPrefix(wc)}${seq}`;
       const ac = new AbortController();
       mainState.ttsStreamControllers.set(key, ac);
       const signal = ac.signal;
-      const wc = event.sender;
+      const abortWithWindow = (): void => ac.abort();
+      wc.once('destroyed', abortWithWindow);
 
       void (async () => {
         try {
@@ -113,8 +144,11 @@ export function registerAudioTtsIpc(): void {
             return;
           }
           const message = e instanceof Error ? e.message : String(e);
-          wc.send('tts-stream-packet', { kind: 'error', seq, message });
+          if (!wc.isDestroyed()) {
+            wc.send('tts-stream-packet', { kind: 'error', seq, message });
+          }
         } finally {
+          wc.removeListener('destroyed', abortWithWindow);
           if (mainState.ttsStreamControllers.get(key) === ac) {
             mainState.ttsStreamControllers.delete(key);
           }
@@ -129,7 +163,7 @@ export function registerAudioTtsIpc(): void {
     'tts-stream-register',
     (event, payload: { text: string; voice: string; speed: number; instructions?: string }) => {
       try {
-        assertTrustedMainRenderer(event);
+        assertTrustedVoiceRenderer(event);
       } catch {
         return { url: '' };
       }

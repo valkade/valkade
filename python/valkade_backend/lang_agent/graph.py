@@ -75,6 +75,7 @@ from valkade_backend.llm.messages import (
     USER_TURN_KEY,
     build_system_prompt,
     compose_outer_turn_human_content,
+    history_to_messages,
     session_to_messages,
 )
 from valkade_backend.session.state import (
@@ -626,11 +627,13 @@ async def _stream_langgraph_tool_agent(
         if reports:
             pending_event_messages.append(HumanMessage(content=format_subagent_reports(reports)))
     user_turn = HumanMessage(content=human_content, additional_kwargs={USER_TURN_KEY: True})
+    # Only the thread ``/load`` kept lacks these; a turn on any other one has them from history.
+    missed, session.missed_history = session.missed_history, []
     if has_checkpoint_messages:
         # A stopped turn's open tool calls get their results first, so the new input follows a
-        # complete step (``[*repairs, *notes, Human]``).
+        # complete step (``[*repairs, *missed exchanges, *notes, Human]``).
         repairs = await _interrupted_call_repairs(config, session, cfg.graph_name)
-        input_messages: list[Any] = [*repairs, *pending_event_messages, user_turn]
+        input_messages: list[Any] = [*repairs, *history_to_messages(missed), *pending_event_messages, user_turn]
     else:
         input_messages = [*session_to_messages(session), *pending_event_messages, user_turn]
     inputs: dict[str, Any] = {'messages': input_messages}

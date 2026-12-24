@@ -1,0 +1,121 @@
+:host {
+  display: block;
+  height: 168px;
+}
+
+.strip {
+  position: relative;
+  height: 100%;
+  overflow: hidden;
+  border-radius: 24px !important;
+  cursor: ew-resize;
+  touch-action: none;
+  user-select: none;
+}
+
+.strip:focus-visible {
+  outline: none;
+}
+
+.strip:focus-visible .head path {
+  stroke: var(--t-primary);
+  stroke-width: 3;
+}
+
+.when {
+  position: absolute;
+  top: 16px;
+  left: 0;
+  width: 0;
+  color: var(--t-text-muted);
+  font-size: 0.95rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.when span {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+
+.when--middle span {
+  transform: translateX(-50%);
+}
+
+.when--end span {
+  right: 0;
+  left: auto;
+}
+
+.feathers {
+  position: absolute;
+  inset: 40px 0 auto;
+  display: block;
+}
+
+.base {
+  stroke: color-mix(in srgb, var(--t-fg) 18%, transparent);
+}
+
+.moment {
+  opacity: 0.62;
+  transition:
+    transform 0.22s cubic-bezier(0.3, 0.9, 0.3, 1),
+    opacity 0.15s;
+}
+
+.moment--current {
+  opacity: 1;
+}
+
+.moment--assistant {
+  fill: var(--t-primary);
+}
+
+.moment--you {
+  fill: var(--t-fg);
+}
+
+.moment--work {
+  fill: none;
+  stroke: var(--t-log-level-info);
+  stroke-width: 3;
+}
+
+.head {
+  transition: transform 0.18s cubic-bezier(0.3, 0.9, 0.3, 1);
+}
+
+.head path {
+  stroke: var(--t-fg);
+  stroke-width: 2;
+}
+
+.when {
+  transition: transform 0.18s cubic-bezier(0.3, 0.9, 0.3, 1);
+}
+
+.strip--dragging .head,
+.strip--dragging .when {
+  transition: none;
+}
+
+.empty {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  margin: 0;
+  padding: 0 2rem;
+  color: var(--t-text-muted);
+  font-size: 0.95rem;
+  text-align: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .moment,
+  .head,
+  .when {
+    transition: none;
+  }
+}

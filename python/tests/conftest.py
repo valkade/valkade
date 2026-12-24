@@ -20,6 +20,7 @@ for _suffix, _path in (
     ('LOG_DIR', _TEST_STATE_DIR / 'logs'),
     ('STAGING_DIR', _TEST_STATE_DIR / 'staging'),
     ('WORKSPACE_INDEX_DIR', _TEST_STATE_DIR / 'workspace-index'),
+    ('MEMORY_DIR', _TEST_STATE_DIR / 'assistant-memory'),
 ):
     # Set under the legacy ``CLARA_`` name, which tests' own ``monkeypatch.setenv`` calls use: a
     # ``VALKADE_`` value would shadow those through the fallback. ``VALKADE_``/``NEMO_`` must not be set.

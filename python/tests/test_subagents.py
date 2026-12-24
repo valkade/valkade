@@ -1157,7 +1157,7 @@ async def test_continue_turn_builds_its_input_from_the_waiting_reports(monkeypat
         parent.subagent_pending_reports['c1'] = SubagentReport('c1', 'scout', 'Sub-agent `scout` finished. X', 'completed')
         await _run_turn(sid, 'ignored', continue_with_subagent_results=True)
         assert seen[-1].startswith(REPORTS_ARRIVED_HEADER) and 'Sub-agent `scout` finished. X' in seen[-1]
-        assert parent.history[-2] == {'role': 'user', 'content': seen[-1]}
+        assert parent.history[-2] == {'role': 'user', 'content': seen[-1], 'subagent_results': True}
         assert parent.subagent_pending_reports == {} and parent.subagent_live_turns == 0
 
         await _run_turn(sid, 'ignored', continue_with_subagent_results=True)

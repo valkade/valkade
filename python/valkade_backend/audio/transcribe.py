@@ -64,6 +64,13 @@ def transcribe_whisper(wav_path: str) -> str:
         return ''.join(seg.text for seg in segments).strip()
 
 
+def preload_whisper() -> None:
+    """Load the configured model now, so the first utterance does not wait for it."""
+    audio = runtime_config.audio
+    model_name = (audio.model or DEFAULT_WHISPER_MODEL).strip() or DEFAULT_WHISPER_MODEL
+    _get_whisper_model(model_name, str(whisper_models_dir(audio.custom_models_dir)))
+
+
 def _looks_like_missing_weights(exc: BaseException) -> bool:
     name = type(exc).__name__
     if name in ('LocalEntryNotFoundError', 'EntryNotFoundError'):
