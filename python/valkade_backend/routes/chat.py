@@ -87,7 +87,7 @@ async def chat_stream(request: ChatRequest) -> StreamingResponse:
             connection_id=request.connection_id,
             model=request.model,
             front_agent=request.front_agent,
-            projects=request.projects,
+            project=request.project,
         )
 
     def on_superseded() -> None:

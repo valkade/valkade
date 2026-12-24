@@ -91,9 +91,9 @@ class ChatRequest(BaseModel):
     )
     #: The durable assistant's turn runs as its front agent, which starts agents for the work.
     front_agent: bool = Field(default=False, validation_alias=AliasChoices('front_agent', 'frontAgent'))
-    #: With ``front_agent``: the projects agents can work in. ``context`` is what ``POST /workspace-context``
-    #: would get for one, without ``session_id``.
-    projects: list[dict[str, Any]] = Field(default_factory=list)
+    #: With ``front_agent``: ``{id, name, context}`` of the project it is in. ``context`` is what
+    #: ``POST /workspace-context`` would get for it, without ``session_id``.
+    project: dict[str, Any] | None = None
 
     @field_validator('structured_content')
     @classmethod

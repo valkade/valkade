@@ -83,16 +83,22 @@ def settings():
 
 @pytest_asyncio.fixture(loop_scope='function')
 async def assistant(checkpoints, settings, tmp_path):
-    """The assistant's session in project ``app``, with another project ``site`` to work in."""
-    projects = []
+    """The assistant's session in project ``app``; ``site`` is another one (see ``_switch``)."""
     for name in ('app', 'site'):
         (tmp_path / name).mkdir()
-        context = {'workspace_path': str(tmp_path / name), 'workspace_id': f'w-{name}', 'skip_env_bootstrap': True}
-        projects.append({'id': f'w-{name}', 'name': name, 'context': context})
     session = state.get_session(SID)
-    session.workspace_path, session.workspace_id = str(tmp_path / 'app'), 'w-app'
-    session.front_projects = projects
+    _switch(session, tmp_path / 'app')
     yield session
+
+
+def _switch(session: SessionState, folder: Path | None) -> None:
+    """The user moves the assistant to the project in ``folder`` (None: to none)."""
+    if folder is None:
+        session.workspace_path, session.workspace_id, session.front_project = '', '', None
+        return
+    session.workspace_path, session.workspace_id = str(folder), f'w-{folder.name}'
+    context = {'workspace_path': str(folder), 'workspace_id': session.workspace_id, 'skip_env_bootstrap': True}
+    session.front_project = {'id': session.workspace_id, 'name': folder.name, 'context': context}
 
 
 def _start(call_id: str, name: str, task: str, **args: Any) -> dict[str, Any]:
@@ -104,7 +110,7 @@ def _tell(call_id: str, name: str, message: str) -> dict[str, Any]:
 
 
 async def _front(session: SessionState, text: str, *, umid: str = 'u1', **kwargs: Any) -> list[str]:
-    options = {'apply_mode': True, 'front_agent': True, 'projects': session.front_projects, **kwargs}
+    options = {'apply_mode': True, 'front_agent': True, 'project': session.front_project, **kwargs}
     return [line async for line in stream_agent_reply(SID, text, user_message_id=umid, **options)]
 
 
@@ -155,7 +161,7 @@ async def test_native_tools_follow_who_asks(assistant) -> None:
     ordinary = names(assistant)
     assert changing <= ordinary and not ALL_AGENT_TOOLS & ordinary
 
-    assert assistant_agents.begin_front_turn(assistant, projects=[], connection=None, user_text='hi')
+    assert assistant_agents.begin_front_turn(assistant, project=None, connection=None, user_text='hi')
     front = names(assistant, apply_mode=False)
     assert FRONT_TOOLS <= front and 'wait_for_agents' not in front
     assert not (changing | {'wait_for_subagents', 'stop_subagent'}) & front
@@ -171,10 +177,10 @@ async def test_native_tools_follow_who_asks(assistant) -> None:
         got = names(child, apply_mode=kind != 'lead')
         assert got & ALL_AGENT_TOOLS == expected, kind
         assert not {'propose_theme', 'spawn_subagent', 'write_workspace_file'} & got
-    # Only the assistant starts teams and picks projects.
+    # Only the assistant starts teams, and nobody picks a project: the user does.
     start = {t.name: set(t.args) for kind in ('front',) for t in agent_tools(kind)}['start_agent']
     member_start = next(set(t.args) for t in agent_tools('lead') if t.name == 'start_agent')
-    assert {'team', 'project', 'role'} <= start and member_start == {'task', 'name', 'role'}
+    assert start == {'task', 'name', 'team', 'role'} and member_start == {'task', 'name', 'role'}
 
 
 async def test_front_mode_is_off_when_subagents_are(assistant, settings, use_model) -> None:
@@ -210,11 +216,11 @@ async def test_the_chat_route_passes_front_mode_on(monkeypatch: pytest.MonkeyPat
         yield 'data: [DONE]\n\n'
 
     monkeypatch.setattr(chat, 'stream_agent_reply', fake)
-    projects = [{'id': 'w1', 'name': 'app', 'context': {'workspace_path': '/x'}}]
-    request = ChatRequest.model_validate({'session_id': SID, 'message': 'hi', 'front_agent': True, 'projects': projects})
+    project = {'id': 'w1', 'name': 'app', 'context': {'workspace_path': '/x'}}
+    request = ChatRequest.model_validate({'session_id': SID, 'message': 'hi', 'front_agent': True, 'project': project})
     async for _line in (await chat.chat_stream(request)).body_iterator:
         pass
-    assert (seen['front_agent'], seen['projects']) == (True, projects)
+    assert (seen['front_agent'], seen['project']) == (True, project)
     assert ChatRequest(session_id=SID, message='hi').front_agent is False
 
 
@@ -320,7 +326,7 @@ async def test_the_front_turn_ends_at_once_and_the_report_starts_the_next(assist
     assert '- Your agents: `login-fix` (done).' in said
 
 
-async def test_the_front_turn_is_read_only_and_its_agent_edits_in_another_project(
+async def test_the_front_turn_is_read_only_and_its_agent_edits_where_it_was_started(
     assistant, bus, use_model, tmp_path: Path
 ) -> None:
     from valkade_backend.lsp.manager import lsp_owner_session_id
@@ -330,7 +336,7 @@ async def test_the_front_turn_is_read_only_and_its_agent_edits_in_another_projec
         AgentScripts(
             scripts={
                 'parent': [
-                    AIMessage(content='', tool_calls=[_start('s1', 'page', 'Make a page.', project='Site')]),
+                    AIMessage(content='', tool_calls=[_start('s1', 'page', 'Make a page.')]),
                     AIMessage(content='On it.'),
                 ],
                 'page': [
@@ -342,10 +348,12 @@ async def test_the_front_turn_is_read_only_and_its_agent_edits_in_another_projec
             }
         )
     )
+    _switch(assistant, tmp_path / 'site')
     await _front(assistant, 'a page please')
     assert 'project `site`' in _tool_result(model, 's1')
     front_system, front_said = str(model.views()[0][0].content), _texts(model.views()[0])[-1]
-    assert 'Projects: `app`, `site`.' in front_system and 'enable Editor' not in front_system
+    assert 'one project at a time, now `site`' in front_system and 'enable Editor' not in front_system
+    assert '`app`' not in front_system
     assert 'editor=' not in front_said
     await _wait_for(lambda: bus.finished('page'))
 
@@ -370,17 +378,58 @@ async def test_the_front_turn_is_read_only_and_its_agent_edits_in_another_projec
     assert [(j['op'], j.get('beforeContent')) for j in journal()] == [('create', None), ('modify', 'hi\n')]
 
 
-async def test_an_agent_can_work_in_a_project_when_the_assistant_has_none(assistant, bus, use_model, tmp_path) -> None:
-    assistant.workspace_path = assistant.workspace_id = ''
-    use_model(AgentScripts(scripts={'a': [AIMessage(content='ok')], 'b': [AIMessage(content='ok')]}))
-    assistant_agents.begin_front_turn(assistant, projects=assistant.front_projects, connection=None, user_text='x')
-    await _call_as(SID, lambda: assistant_agents.start_agent(task='t', name='a', project='w-site'))
-    await _call_as(SID, lambda: assistant_agents.start_agent(task='t', name='b'))
-    error = await _call_as(SID, lambda: assistant_agents.start_agent(task='t', name='c', project='nope'))
-    assert _agent(assistant, 'a').child.workspace_path == str(tmp_path / 'site')
-    assert bus.of(_agent(assistant, 'b').id)[0]['workspace_id'] == ''
-    assert error == 'Tool error: no project named `nope`. Projects: `app`, `site`.'
-    await _wait_for(lambda: bus.finished('a') and bus.finished('b'))
+async def test_agents_stay_in_their_project_when_the_user_switches(assistant, bus, use_model, tmp_path) -> None:
+    gate = asyncio.Event()
+    model = use_model(
+        AgentScripts(
+            scripts={
+                'early': [AIMessage(content='ok'), AIMessage(content='Went on.')],
+                'busy': [(AIMessage(content='done'), gate), AIMessage(content='Read it.')],
+                'here': [AIMessage(content='ok')],
+                'nowhere': [AIMessage(content='ok')],
+                'parent': [AIMessage(content='Hm.')],
+            }
+        )
+    )
+
+    async def start(name: str) -> str:
+        return await _call_as(SID, lambda: assistant_agents.start_agent(task='t', name=name))
+
+    async def tell(name: str) -> str:
+        return await _call_as(SID, lambda: assistant_agents.message_agent(name=name, message='go on'))
+
+    assistant_agents.begin_front_turn(assistant, project=assistant.front_project, connection=None, user_text='x')
+    await start('early')
+    await start('busy')
+    await _wait_for(lambda: bus.finished('early') and model.views('busy'))
+
+    _switch(assistant, tmp_path / 'site')
+    assistant_agents.begin_front_turn(assistant, project=assistant.front_project, connection=None, user_text='x')
+    assert 'project `site`' in await start('here')
+    assert _agent(assistant, 'here').child.workspace_path == str(tmp_path / 'site')
+    # One at work can still be told something; one that ended is not sent back to work over there.
+    assert (await tell('busy')).startswith('Sent.')
+    assert '`early` has ended and worked in project `app`' in await tell('early')
+    assert _agent(assistant, 'early').run is None
+    line = assistant_agents.front_agents_line(assistant)
+    assert '`early` (done, in project `app`)' in line and '`here` (' in line and line.count('in project') == 2
+    gate.set()
+    await _wait_for(lambda: bus.finished('busy') and bus.finished('here'))
+    assert _agent(assistant, 'busy').child.workspace_path == str(tmp_path / 'app')
+
+    _switch(assistant, None)
+    assistant_agents.begin_front_turn(assistant, project=None, connection=None, user_text='x')
+    assert 'No project is chosen' in assistant_agents.front_prompt(assistant)
+    await start('nowhere')
+    assert bus.of(_agent(assistant, 'nowhere').id)[0]['workspace_id'] == ''
+    assert 'has ended and worked in' in await tell('here')
+    await _wait_for(lambda: bus.finished('nowhere'))
+
+    # Back in its project it goes on with all it knew.
+    _switch(assistant, tmp_path / 'app')
+    assistant_agents.begin_front_turn(assistant, project=assistant.front_project, connection=None, user_text='x')
+    assert 'now goes on with your message' in await tell('early')
+    await _wait_for(lambda: _count(bus, _agent(assistant, 'early').id, 'subagent_finished') == 2)
 
 
 async def test_limits_names_and_auto_run(assistant, bus, use_model, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -395,7 +444,7 @@ async def test_limits_names_and_auto_run(assistant, bus, use_model, monkeypatch:
             scripts={'boss': list(hang), 'one': list(hang), 'done': [AIMessage(content='ok'), *hang], 'done-2': list(hang)}
         )
     )
-    assistant_agents.begin_front_turn(assistant, projects=assistant.front_projects, connection=None, user_text='x')
+    assistant_agents.begin_front_turn(assistant, project=assistant.front_project, connection=None, user_text='x')
 
     def start(sid: str, name: str, **options: Any) -> Any:
         return _call_as(sid, lambda: assistant_agents.start_agent(task='t', name=name, **options))
@@ -465,7 +514,7 @@ async def test_a_message_that_comes_as_the_agent_ends_keeps_it_going(assistant, 
             scripts={'fix': [(AIMessage(content='First report.'), gate), AIMessage(content='First and second report.')]}
         )
     )
-    assistant_agents.begin_front_turn(assistant, projects=[], connection=None, user_text=None)
+    assistant_agents.begin_front_turn(assistant, project=None, connection=None, user_text=None)
     await _call_as(SID, lambda: assistant_agents.start_agent(task='t', name='fix'))
     await _wait_for(lambda: model.views('fix'))
     await _call_as(SID, lambda: assistant_agents.message_agent(name='fix', message='And the footer.'))
@@ -493,7 +542,7 @@ async def test_an_agent_goes_on_after_its_report_and_after_a_stop_with_what_it_k
             }
         )
     )
-    assistant_agents.begin_front_turn(assistant, projects=[], connection=None, user_text=None)
+    assistant_agents.begin_front_turn(assistant, project=None, connection=None, user_text=None)
 
     def tell(message: str) -> Any:
         return _call_as(SID, lambda: assistant_agents.message_agent(name='fix', message=message))
@@ -536,7 +585,7 @@ async def test_an_agent_stopped_before_it_began_gets_its_task_when_it_goes_on(
     model = use_model(
         AgentScripts(scripts={'busy': [(AIMessage(content='Working on'), _HANG)], 'late': [AIMessage(content='ok')]})
     )
-    assistant_agents.begin_front_turn(assistant, projects=[], connection=None, user_text=None)
+    assistant_agents.begin_front_turn(assistant, project=None, connection=None, user_text=None)
     for name in ('busy', 'late'):
         await _call_as(SID, lambda n=name: assistant_agents.start_agent(task=f'the {n} job', name=n))
     await _wait_for(lambda: model.views('busy'))
@@ -675,7 +724,7 @@ async def test_a_failed_agent_keeps_its_thread_and_gets_what_it_missed(
     assistant, bus, use_model, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     model = use_model(AgentScripts(scripts={'fix': [AIMessage(content='Found it.'), AIMessage(content='All good.')]}))
-    assistant_agents.begin_front_turn(assistant, projects=[], connection=None, user_text=None)
+    assistant_agents.begin_front_turn(assistant, project=None, connection=None, user_text=None)
     await _call_as(SID, lambda: assistant_agents.start_agent(task='Find it.', name='fix'))
     await _wait_for(lambda: bus.finished('fix'))
     fix = _agent(assistant, 'fix')
@@ -950,7 +999,7 @@ async def test_a_member_whose_lead_is_gone_reports_to_the_assistant(assistant, b
 async def test_who_may_write_to_whom(assistant, bus, use_model) -> None:
     hang = [(AIMessage(content='Working on'), _HANG)]
     use_model(AgentScripts(scripts={'boss': list(hang), 'one': list(hang), 'solo': list(hang)}))
-    assistant_agents.begin_front_turn(assistant, projects=[], connection=None, user_text=None)
+    assistant_agents.begin_front_turn(assistant, project=None, connection=None, user_text=None)
 
     def tell(sid: str, name: str) -> Any:
         return _call_as(sid, lambda: assistant_agents.message_agent(name=name, message='hi'))
@@ -970,16 +1019,18 @@ async def test_who_may_write_to_whom(assistant, bus, use_model) -> None:
 
 
 async def test_only_the_latest_ended_agents_are_kept_and_an_idle_assistant_keeps_its_session(
-    assistant, bus, use_model, monkeypatch: pytest.MonkeyPatch
+    assistant, bus, use_model, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     from valkade_backend.session.checkpointing import get_graph_checkpointer
 
     monkeypatch.setattr(assistant_agents, 'KEEP_ENDED', 1)
     use_model(AgentScripts(scripts={n: [AIMessage(content='ok')] for n in ('a', 'b', 'c')}))
-    assistant_agents.begin_front_turn(assistant, projects=assistant.front_projects, connection=None, user_text=None)
-    await _call_as(SID, lambda: assistant_agents.start_agent(task='t', name='a', project='site'))
+    _switch(assistant, tmp_path / 'site')
+    assistant_agents.begin_front_turn(assistant, project=assistant.front_project, connection=None, user_text=None)
+    await _call_as(SID, lambda: assistant_agents.start_agent(task='t', name='a'))
     await _wait_for(lambda: bus.finished('a'))
     a = _agent(assistant, 'a')
+    _switch(assistant, tmp_path / 'app')
     await _call_as(SID, lambda: assistant_agents.start_agent(task='t', name='b'))
     await _wait_for(lambda: a.id not in state.sessions and a.workspace_host not in state.sessions)
     assert [agent.name for agent in assistant.assistant_agents.values()] == ['b']
@@ -1074,11 +1125,11 @@ async def test_bridge_front_turn_tools_prompt_and_agents_on_the_users_settings(a
         return {t['name'] for t in (await _bridge('tools/list', headers))['tools']}
 
     begun = await _bridge(
-        '/claude-bridge/turn/begin', {}, session_id=SID, front_agent=True, projects=assistant.front_projects,
+        '/claude-bridge/turn/begin', {}, session_id=SID, front_agent=True, project=assistant.front_project,
         workspace_id='w-app', workspace_root=assistant.workspace_path, user_text='  do both  ', user_message_id='u7',
     )
     assert begun['front_agent'] is True
-    assert '`mcp__valkade__start_agent`' in begun['agent_prompt'] and '`site`' in begun['agent_prompt']
+    assert '`mcp__valkade__start_agent`' in begun['agent_prompt'] and 'now `app`' in begun['agent_prompt']
     front = await names(_FRONT)
     assert front & (ALL_AGENT_TOOLS | {'spawn_subagent', 'propose_theme', 'lsp_rename_symbol'}) == FRONT_TOOLS
 
@@ -1109,14 +1160,14 @@ async def test_bridge_front_turn_tools_prompt_and_agents_on_the_users_settings(a
     assert member_tools == {'message_agent', 'list_agents', 'lsp_rename_symbol'}
 
     settings.subagents = RuntimeSubagentsConfig(enabled=False)
-    begun = await _bridge('/claude-bridge/turn/begin', {}, session_id=SID, front_agent=True, projects=[])
+    begun = await _bridge('/claude-bridge/turn/begin', {}, session_id=SID, front_agent=True, project=None)
     assert begun == {'ok': True, 'front_agent': False, 'agent_prompt': ''}
     assert not ALL_AGENT_TOOLS & await names(_FRONT)
 
 
 async def _claude_agent(assistant: SessionState, bus: BusTap, name: str = 'fix', **options: Any) -> Agent:
     if not assistant.front_agent:
-        assistant_agents.begin_front_turn(assistant, projects=[], connection=None, user_text=None)
+        assistant_agents.begin_front_turn(assistant, project=None, connection=None, user_text=None)
     await _call_as(SID, lambda: assistant_agents.start_agent(task='Fix it.', name=name, **options))
     agent = _agent(assistant, name)
     await _wait_for(lambda: _runs(bus, agent.id))

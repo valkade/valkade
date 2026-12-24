@@ -346,23 +346,26 @@ describe('AssistantHost with agents', () => {
 
   const edits = () => host.currentSnapshot().shown.filter((s) => s.kind === 'edits').map((s) => s.files.map((f) => f.relativePath));
 
-  it('is a front agent that can hand work to any project, unless sub-agents are off', async () => {
-    mocks.workspaceSyncBody.mockImplementation(async (w: { id: string; path: string }) => {
-      if (w.id === 'b') {
-        throw new Error('The drive is gone');
-      }
-      return { workspace_path: w.path };
-    });
+  it('is a front agent that hands work on in the one project it is in, unless sub-agents are off', async () => {
+    mocks.workspaceSyncBody.mockImplementation(async (w: { path: string }) => ({ workspace_path: w.path }));
     const front = await say('Hello');
     expect(front.body).toMatchObject({
       front_agent: true,
-      projects: [{ id: 'a', name: 'Alpha', context: { workspace_path: '/a' } }],
+      project: { id: 'a', name: 'Alpha', context: { workspace_path: '/a' } },
     });
     await reply(front, 'Hi');
+    host.setProject('b');
+    const moved = await say('Now here');
+    expect(moved.body['project']).toMatchObject({ id: 'b', name: 'Beta' });
+    await reply(moved, 'Yes');
+    host.setProject(null);
+    const nowhere = await say('And nowhere');
+    expect(nowhere.body).toMatchObject({ front_agent: true, project: null });
+    await reply(nowhere, 'Yes');
     mocks.config['subagents'] = { enabled: false };
     const alone = await say('Hello again');
     expect(alone.body).not.toHaveProperty('front_agent');
-    expect(alone.body).not.toHaveProperty('projects');
+    expect(alone.body).not.toHaveProperty('project');
   });
 
   it('shows its agents, and goes on talking while one of them asks something', async () => {
@@ -597,7 +600,7 @@ describe('AssistantHost across model providers', () => {
       expect(callsTo('/claude-bridge/turn/begin').at(-1)).toMatchObject({
         front_agent: true,
         user_text: 'The backend has no front mode',
-        projects: [{ id: 'a' }, { id: 'b' }],
+        project: { id: 'a' },
       });
       expect(list('--disallowedTools')).not.toContain('Bash');
 

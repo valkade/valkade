@@ -358,7 +358,7 @@ export class AssistantHost {
     try {
       const config = await loadConfig();
       const workspaceNotes = await this.prepareSession(turn, config);
-      const frontAgent = await this.frontAgent(config);
+      const frontAgent = await this.frontAgent(turn.project, config);
       if (turn.ending || turn.settled) {
         return;
       }
@@ -398,25 +398,16 @@ export class AssistantHost {
   }
 
   /**
-   * What makes it a front agent that hands work on: the projects its agents can work in. Without
+   * What makes it a front agent that hands work on: the project it is in, where its agents work. Without
    * sub-agents (Settings) it does everything itself, as it does when the backend has no front mode.
    */
-  private async frontAgent(config: AppConfig): Promise<ChatTurnRequest['frontAgent']> {
+  private async frontAgent(project: Workspace | null, config: AppConfig): Promise<ChatTurnRequest['frontAgent']> {
     if (config.subagents?.enabled === false) {
       return undefined;
     }
-    const projects = await Promise.all(
-      config.workspaces.map(async (w) => {
-        try {
-          return [{ id: w.id, name: w.name, context: await workspaceSyncBody(w) }];
-        } catch (err) {
-          // Its folder cannot be read (a drive that is gone): no agent could work there either.
-          console.error('[Assistant] Left out a project:', err);
-          return [];
-        }
-      }),
-    );
-    return { projects: projects.flat() };
+    return {
+      project: project && { id: project.id, name: project.name, context: await workspaceSyncBody(project) },
+    };
   }
 
   /** The model is given every report that waits by now. */

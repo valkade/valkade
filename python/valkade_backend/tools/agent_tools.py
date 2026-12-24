@@ -45,10 +45,9 @@ async def start_agent_tool(
     task: Annotated[str, _TASK_HELP],
     name: Annotated[str, _NAME_HELP],
     team: Annotated[bool, 'it leads a team; only when the work splits into parts that touch different files'] = False,
-    project: Annotated[str, 'project name or id; empty for the current one'] = '',
     role: Annotated[str, f'{_ROLE_HELP}. Not with `team`'] = '',
 ) -> str:
-    return await assistant_agents.start_agent(task=task, name=name, team=team, project=project, role_name=role)
+    return await assistant_agents.start_agent(task=task, name=name, team=team, role_name=role)
 
 
 @tool(START_AGENT_NAME, description=_START_MEMBER_DESCRIPTION)

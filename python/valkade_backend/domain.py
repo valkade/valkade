@@ -236,8 +236,8 @@ class SessionAgentState:
     # The durable assistant's agents (see :mod:`valkade_backend.lang_agent.assistant_agents`).
     #: The conversation's turns run as the front agent: they talk and start agents, which do the work.
     front_agent: bool = False
-    #: The projects the front agent can start agents in: ``{id, name, context}`` rows from Electron.
-    front_projects: list[dict[str, Any]] = field(default_factory=list)
+    #: The project it is in, and the only one it starts agents in: ``{id, name, context}`` from Electron.
+    front_project: dict[str, Any] | None = None
     #: The connection its agents run on: the user's settings, without the front turn's lowest thinking.
     front_connection: Any = None
     #: What the user said last, word for word, and whether the turn now running is the answer to it.

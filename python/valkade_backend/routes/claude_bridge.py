@@ -927,7 +927,7 @@ async def claude_bridge_turn_begin(request: Request) -> JSONResponse:
         _plan_entered_sessions.discard(sid)
     front = bool(body.get('front_agent') or body.get('frontAgent')) and begin_front_turn(
         sess,
-        projects=body.get('projects') if isinstance(body.get('projects'), list) else None,
+        project=body.get('project') if isinstance(body.get('project'), dict) else None,
         # Its tool calls bring the user's model and effort with them.
         connection=_claude_cli_main_connection(),
         user_text=str(body.get('user_text') or body.get('userText') or ''),

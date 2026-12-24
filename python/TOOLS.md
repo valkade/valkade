@@ -233,7 +233,7 @@ conversation, so the session fork, bus, approval cards and stops above are reuse
 
 | tool | front | lead | member | solo |
 |---|---|---|---|---|
-| `start_agent(task, name, team, project, role)` | yes (`team=true`: a lead) | members (no `team`, `project`) | - | - |
+| `start_agent(task, name, team, role)` | yes (`team=true`: a lead) | members (no `team`) | - | - |
 | `message_agent(name, message)` | any agent | its members, `assistant` | teammates, `lead` | `assistant` |
 | `stop_agent(name)` | any, a lead with its team | its members | - | - |
 | `list_agents()` | all | its team | its team | - |
@@ -246,8 +246,10 @@ conversation, so the session fork, bus, approval cards and stops above are reuse
   (`subagent_results_ready`). It keeps the browser tools, actions included: no agent ever gets them.
 - **Agents keep the user's settings**, not the front turn's thinking, and may edit (a lead may not; a role can forbid
   it). The user's latest message is added word for word to what the front agent hands out.
-- **Projects:** agents of one project share a hidden session with its workspace and language servers, apart from the
-  assistant's own, which moves between projects. Each run of an agent has its own edit journal.
+- **One project at a time:** the front agent starts agents only in the project it is in. The user switches it; agents
+  at work finish where they are, and an ended one goes on only while the assistant is in its project. Agents of one
+  project share a hidden session with its workspace and language servers, apart from the assistant's own, which moves
+  between projects. Each run of an agent has its own edit journal.
 - **Runs:** an ended agent (the latest 24) is kept and continued by a message from the front agent or its lead, with its
   whole context. A teammate's message does not wake it. At most 8 members per lead and 16 agents working at once.
 - **A lead ends after its team.** While it waits it holds no concurrency slot.

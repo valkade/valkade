@@ -141,7 +141,7 @@ async def stream_agent_reply(
     connection_id: str | None = None,
     model: str | None = None,
     front_agent: bool = False,
-    projects: list[dict[str, Any]] | None = None,
+    project: dict[str, Any] | None = None,
 ) -> AsyncIterator[str]:
     """Run one user turn and yield SSE lines until ``data: [DONE]``.
 
@@ -178,9 +178,9 @@ async def stream_agent_reply(
         thinking from Settings). They apply to this turn only, through
         :data:`current_connection_override`, so a turn running at the same time in another
         conversation keeps its own. Ignored for sub-agents, which follow their role.
-    front_agent, projects:
+    front_agent, project:
         The durable assistant's turn as its front agent: read-only, on the lowest thinking its model has,
-        with the tools to start agents in ``projects``
+        with the tools to start agents in ``project``
         (:mod:`~valkade_backend.lang_agent.assistant_agents`). An ordinary turn when Settings have
         sub-agents off.
     """
@@ -205,7 +205,7 @@ async def stream_agent_reply(
             and (composer_mode or 'agent').strip().lower() == 'agent'
             and begin_front_turn(
                 session,
-                projects=projects,
+                project=project,
                 connection=thinking_pin,
                 user_text=None if continue_with_subagent_results else stringify_content(user_message),
             )

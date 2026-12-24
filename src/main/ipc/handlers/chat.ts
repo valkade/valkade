@@ -181,8 +181,8 @@ export interface ChatTurnRequest {
   turnSettings: unknown;
   /** Shortens a past that Python can only be given as text (its checkpoint is gone). */
   cutBackHistory?: (messages: readonly ConversationFileMessage[]) => readonly ConversationFileMessage[];
-  /** The assistant as a front agent that hands its work to agents, which may run in any of these projects. */
-  frontAgent?: { projects: { id: string; name: string; context: Record<string, unknown> }[] };
+  /** The assistant as a front agent that hands its work to agents, which run in its project (null: in none). */
+  frontAgent?: { project: { id: string; name: string; context: Record<string, unknown> } | null };
 }
 
 /**
@@ -240,7 +240,7 @@ export async function runChatTurn(request: ChatTurnRequest, send: RendererSend):
   }
   if (frontAgent) {
     body.front_agent = true;
-    body.projects = frontAgent.projects;
+    body.project = frontAgent.project;
   }
   if (Array.isArray(structuredContent) && structuredContent.length > 0) {
     const ok = structuredContent.every((p) => p !== null && typeof p === 'object' && !Array.isArray(p));
@@ -321,7 +321,7 @@ export async function runChatTurn(request: ChatTurnRequest, send: RendererSend):
             ...(asksForFront
               ? {
                   front_agent: true,
-                  projects: frontAgent.projects,
+                  project: frontAgent.project,
                   // What the user said goes with every task that is handed on.
                   user_text: continueWithSubagentResults ? '' : message,
                 }

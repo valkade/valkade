@@ -187,7 +187,7 @@ class Agent:
 def begin_front_turn(
     session: SessionState,
     *,
-    projects: Iterable[Any] | None,
+    project: dict[str, Any] | None,
     connection: RuntimeConnection | None,
     user_text: str | None,
 ) -> bool:
@@ -201,9 +201,7 @@ def begin_front_turn(
         return False
     session.front_agent = True
     session.front_connection = connection
-    session.front_projects = [
-        row for row in projects or [] if isinstance(row, dict) and str(row.get('id') or '').strip()
-    ]
+    session.front_project = project if project and str(project.get('id') or '').strip() else None
     said = (user_text or '').strip()
     session.front_user_turn = bool(said)
     if said:
@@ -215,9 +213,23 @@ def begin_front_turn(
 
 def front_prompt(session: SessionState, *, claude_code: bool = False) -> str:
     return front_agent_block(
-        [str(row.get('name') or '') for row in session.front_projects],
+        _front_project_name(session),
         tool_prefix=CLAUDE_TOOL_PREFIX if claude_code else '',
     )
+
+
+def _front_project_name(session: SessionState) -> str:
+    row = session.front_project or {}
+    return str(row.get('name') or row.get('id') or '').strip() or Path(session.workspace_path or '').name
+
+
+def _in_another_project(agent: Agent) -> bool:
+    """The user has moved the assistant to another project since the agent started."""
+
+    def place(session: SessionState) -> str:
+        return (session.workspace_id or session.workspace_path or '').strip()
+
+    return bool(place(agent.child)) and place(agent.child) != place(agent.parent)
 
 
 def front_agents_line(session: SessionState) -> str:
@@ -225,7 +237,12 @@ def front_agents_line(session: SessionState) -> str:
     agents = sorted(session.assistant_agents.values(), key=lambda a: (a.run is None, -a.ended_at))
     if not agents:
         return ''
-    shown = ', '.join(f'`{agent.name}` ({_state(agent)})' for agent in agents[:12])
+
+    def words(agent: Agent) -> str:
+        where = f', in project `{agent.project_name}`' if _in_another_project(agent) else ''
+        return f'`{agent.name}` ({_state(agent)}{where})'
+
+    shown = ', '.join(words(agent) for agent in agents[:12])
     more = f' and {len(agents) - 12} more' if len(agents) > 12 else ''
     return f'- Your agents: {shown}{more}.'
 
@@ -439,25 +456,14 @@ async def _thread_messages(session_id: str, *, apply_mode: bool) -> list[Any]:
 # ---------------------------------------------------------------------------
 
 
-async def _project_workspace(caller: _Caller, project: str) -> tuple[str, SessionState, str] | str:
+async def _project_workspace(caller: _Caller) -> tuple[str, SessionState, str] | str:
     """``(host session id, its session, project name)`` for a new agent of the assistant, or a tool error.
 
-    The host session holds one project's workspace and language servers for all agents in it. The assistant's
+    It is always the project the assistant is in: it knows nothing of the others. The host session holds one project's workspace and language servers for all agents in it. The assistant's
     own session cannot: the user moves it to another project while they work.
     """
     parent = caller.parent
-    wanted = _clean(project)
-    rows = parent.front_projects
-    row: dict[str, Any] | None = None
-    if wanted:
-        row = next((r for r in rows if wanted in (r.get('id'), r.get('name'))), None) or next(
-            (r for r in rows if str(r.get('name') or '').casefold() == wanted.casefold()), None
-        )
-        if row is None:
-            names = ', '.join(f'`{r.get("name")}`' for r in rows) or 'none'
-            return f'Tool error: no project named `{wanted}`. Projects: {names}.'
-    elif parent.workspace_id:
-        row = next((r for r in rows if r.get('id') == parent.workspace_id), None)
+    row = parent.front_project
 
     def host_id(key: str) -> str:
         return f'{caller.parent_session_id}-project-{uuid.uuid5(uuid.NAMESPACE_URL, key).hex}'
@@ -562,7 +568,7 @@ def _with_user_words(text: str, parent: SessionState) -> str:
     return f"{text}\n\nThe user's latest message, word for word:\n{said}" if said else text
 
 
-async def start_agent(*, task: str, name: str, team: bool = False, project: str = '', role_name: str = '') -> str:
+async def start_agent(*, task: str, name: str, team: bool = False, role_name: str = '') -> str:
     """``start_agent`` for the calling agent: the assistant starts solo agents and leads, a lead its members."""
     from valkade_backend.tools.spawn_subagent import _clean_name
 
@@ -592,7 +598,7 @@ async def start_agent(*, task: str, name: str, team: bool = False, project: str 
     if lead is not None:
         workspace_host, source, project_name = lead.workspace_host, lead.child, lead.project_name
     else:
-        found = await _project_workspace(caller, project)
+        found = await _project_workspace(caller)
         if isinstance(found, str):
             return found
         workspace_host, source, project_name = found
@@ -1016,6 +1022,11 @@ async def message_agent(*, name: str, message: str) -> str:
         return (
             f'Tool error: `{to.name}` has ended and cannot go on now: {MAX_LIVE_AGENTS} agents are working already. '
             'Wait for one to end, or stop one.'
+        )
+    if sender is None and to.run is None and _in_another_project(to):
+        return (
+            f'Tool error: `{to.name}` has ended and worked in project `{to.project_name}`, which you are not in now. '
+            'The user has to switch back to it before that agent can go on.'
         )
     if sender is None and parent.front_user_turn:
         text = _with_user_words(text, parent)

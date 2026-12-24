@@ -10,7 +10,7 @@ Everything here stays the same for as long as an agent lives, so its prompt cach
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from textwrap import dedent
 from typing import Any
 
@@ -23,11 +23,7 @@ _REPORT_LINE = (
 )
 
 
-def _names(names: Iterable[str]) -> str:
-    return ', '.join(f'`{name}`' for name in names)
-
-
-def front_agent_block(projects: Sequence[str], *, tool_prefix: str = '') -> str:
+def front_agent_block(project: str, *, tool_prefix: str = '') -> str:
     """What the assistant is told while its agents do the work."""
     p = tool_prefix
     text = dedent(
@@ -52,11 +48,16 @@ def front_agent_block(projects: Sequence[str], *, tool_prefix: str = '') -> str:
         - You have no tools to edit files or run commands, and no setting changes that: do not ask the user for Editor mode.
         """
     ).strip()
-    names = [name for name in projects if name.strip()]
-    if names:
+    if project:
         text += (
-            f'\n- Projects: {_names(names)}. An agent works in the current project unless you name another one as '
-            '`project`.'
+            f'\n- You are in one project at a time, now `{project}`, and the agents you start work in it. Only the user '
+            'can switch it, in this window. For work in another project, ask them to switch to it first; do not start '
+            'an agent for it here. Agents started before a switch finish where they are.'
+        )
+    else:
+        text += (
+            '\n- No project is chosen, so your agents have no folder to work in. For work on files, ask the user to '
+            'choose a project in this window first.'
         )
     return text
 
