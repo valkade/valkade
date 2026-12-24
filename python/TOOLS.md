@@ -234,7 +234,7 @@ conversation, so the session fork, bus, approval cards and stops above are reuse
 | tool | front | lead | member | solo |
 |---|---|---|---|---|
 | `start_agent(task, name, team, role)` | yes (`team=true`: a lead) | members (no `team`) | - | - |
-| `message_agent(name, message)` | any agent | its members, `assistant` | teammates, `lead` | `assistant` |
+| `message_agent(name, message, interrupt)` | any agent | its members, `assistant` | teammates, `lead` | `assistant` |
 | `stop_agent(name)` | any, a lead with its team | its members | - | - |
 | `list_agents()` | all | its team | its team | - |
 | `wait_for_agents(names, timeout)` | - | yes | - | - |
@@ -252,6 +252,9 @@ conversation, so the session fork, bus, approval cards and stops above are reuse
   between projects. Each run of an agent has its own edit journal.
 - **Runs:** an ended agent (the latest 24) is kept and continued by a message from the front agent or its lead, with its
   whole context. A teammate's message does not wake it. At most 8 members per lead and 16 agents working at once.
+- **Interrupting:** with `interrupt=true` (front agent, and a lead to its members) the receiver's current turn is cut
+  short and its run goes on with the message: no report, no `subagent_finished`, and a lead's team works on. The
+  `agent_message` says `interrupts`; `agent_interrupted` follows once the dropped step has wound down.
 - **A lead ends after its team.** While it waits it holds no concurrency slot.
 - **Messages** arrive before the next model call (`AgentMailMiddleware`), or in the running Claude Code process
   (`subagent_claude_cli_message`; what that could not take comes back to `/subagents/claude-cli/undelivered`).

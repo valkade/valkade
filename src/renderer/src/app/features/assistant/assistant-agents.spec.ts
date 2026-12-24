@@ -73,6 +73,9 @@ it('heads what was sent from the side of the agent it is shown under', () => {
   expect(head({ from: 'l', to: 'm1' })).toBe('What Lead sent');
   expect(head({ from: 'l', to: 'm1' }, lead)).toBe('What it sent One');
   expect(head({ to: 'm1', kind: 'message' })).toBe('I sent');
+  expect(head({ to: 'm1', kind: 'message', interrupts: true })).toBe('I interrupted it');
+  expect(head({ from: 'l', to: 'm1', kind: 'message', interrupts: true })).toBe('Lead interrupted it');
+  expect(head({ from: 'l', to: 'm1', kind: 'message', interrupts: true }, lead)).toBe('It interrupted One');
   expect(head({ from: 'm1', to: 'm2', kind: 'message' })).toBe('It told Two');
   expect(head({ from: 'm2', to: 'm1', kind: 'message' })).toBe('Two told it');
   expect(head({ from: 'm1', to: 'l', kind: 'report' })).toBe('Its report to Lead');

@@ -128,6 +128,13 @@ export type ParsedAgentStreamPayload =
       to: string;
       kind: 'message' | 'report';
       text: string;
+      /** The receiver drops the step it is in for it; `agent_interrupted` tells when that has wound down. */
+      interrupts?: true;
+    }
+  | {
+      /** What an agent sends from here on belongs to its next step, not to the one it was interrupted in. */
+      type: 'agent_interrupted';
+      conversationId: string;
     }
   | {
       type: 'subagent_event';
@@ -262,6 +269,7 @@ type RawAgentStreamPayload = {
   to?: unknown;
   kind?: unknown;
   text?: unknown;
+  interrupts?: unknown;
 };
 
 const SUBAGENT_OUTCOMES: ReadonlySet<string> = new Set(['completed', 'aborted', 'error']);
@@ -284,6 +292,7 @@ function isSubagentPayload(payload: ParsedAgentStreamPayload): boolean {
     payload.type === 'subagent_started' ||
     payload.type === 'subagent_continued' ||
     payload.type === 'agent_message' ||
+    payload.type === 'agent_interrupted' ||
     payload.type === 'subagent_event' ||
     payload.type === 'subagent_finished' ||
     payload.type === 'subagent_results_ready' ||
@@ -418,7 +427,15 @@ export function parseAgentStreamValue(value: unknown): ParsedAgentStreamPayload 
       if (parentConversationId && messageId && from && to && typeof parsed.text === 'string') {
         const kind = parsed.kind === 'report' ? 'report' : 'message';
         // The user can read exactly what was sent, so the text is not touched.
-        return { type: 'agent_message', parentConversationId, messageId, from, to, kind, text: parsed.text };
+        const interrupts = parsed.interrupts === true ? { interrupts: true as const } : {};
+        return { type: 'agent_message', parentConversationId, messageId, from, to, kind, text: parsed.text, ...interrupts };
+      }
+    }
+
+    if (parsed.type === 'agent_interrupted') {
+      const conversationId = optionalTrimmedString(parsed.conversation_id);
+      if (conversationId) {
+        return { type: 'agent_interrupted', conversationId };
       }
     }
 

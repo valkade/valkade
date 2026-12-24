@@ -35,7 +35,7 @@ import logging
 import time
 import uuid
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterator, Coroutine, Iterable
 from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -142,6 +142,10 @@ class Agent:
     workspace_host: str = ''
     run: SubagentRun | None = None
     slot: _Slot | None = None
+    #: The model turn its run is in right now; None between turns.
+    turn: asyncio.Future[None] | None = None
+    #: That turn was cut short for a message; the run goes on with it.
+    cut: bool = False
     #: How its last run ended (``completed`` | ``aborted`` | ``error``); empty before.
     outcome: str = ''
     ended_at: float = 0.0
@@ -358,10 +362,12 @@ def _post(
     outcome: str = '',
     wake: bool = True,
     shown: str = '',
+    interrupts: bool = False,
 ) -> None:
     """Send something, once: tell Electron, then hand it over (``to`` None: the assistant).
 
     ``shown``: what the user reads instead of ``text``, when that has notes for the receiving model in it.
+    ``interrupts``: the receiver's turn is cut short for it (:func:`_cut_short`), so its next one takes it.
     """
     mail = SubagentReport(
         child_id=sender.id if sender is not None else ASSISTANT,
@@ -381,13 +387,14 @@ def _post(
             'to': to.id if to is not None else ASSISTANT,
             'kind': kind,
             'text': shown or text,
+            **({'interrupts': True} if interrupts else {}),
         }
     )
     if to is None:
         parent.subagent_pending_reports[mail.key] = mail
         sub.maybe_publish_results_ready(parent_session_id)
         return
-    if sub.claude_cli_turn_open(to.id) and not to.waiting and not _stopping(to):
+    if not interrupts and sub.claude_cli_turn_open(to.id) and not to.waiting and not _stopping(to):
         to.sent[mail.key] = mail
         while len(to.sent) > _SENT_KEPT:
             to.sent.popitem(last=False)
@@ -698,14 +705,20 @@ def _new_run(agent: Agent) -> SubagentRun:
     )
 
 
-def _launch(agent: Agent, run: SubagentRun) -> None:
-    """Start one run with nothing left over from the one before."""
+def _clear_abort(agent: Agent) -> None:
     child = agent.child
-    child.subagent_cancel_requested = False
+    agent.cut = False
     child.abort_event.clear()
     child.agent_pause_event = None
     child.pending_accept_command_request = None
     child.pending_delete_request = None
+
+
+def _launch(agent: Agent, run: SubagentRun) -> None:
+    """Start one run with nothing left over from the one before."""
+    child = agent.child
+    child.subagent_cancel_requested = False
+    _clear_abort(agent)
     child.harness_final_text = ''
     child.subagent_touched_paths = set()
     child.auto_apply_mode = agent.parent.auto_apply_mode
@@ -772,16 +785,23 @@ async def _work(agent: Agent, run: SubagentRun, slot: _Slot) -> None:
         try:
             if agent.on_claude_code:
                 assert run.connection is not None
-                await sub._run_claude_cli_subagent(
+                turn = sub._run_claude_cli_subagent(
                     run,
                     run.connection,
                     task=text,
                     extra={'agent_kind': agent.kind, 'agent_prompt': agent.prompt, 'resume': not fresh},
                 )
             else:
-                await _stream_turn(agent, run, text)
+                turn = _stream_turn(agent, run, text)
+            await _run_turn(agent, run, turn)
         finally:
             await _after_turn(agent, run)
+        if agent.cut and not _stopping(agent):
+            done = run.outcome.state == AgentLoopOutcome.COMPLETED
+            await _after_cut(agent, run)
+            if not done:
+                closing = ''
+                continue
         if run.outcome.state != AgentLoopOutcome.COMPLETED:
             return
         if agent.kind == 'lead':
@@ -832,6 +852,77 @@ async def _stream_turn(agent: Agent, run: SubagentRun, text: str) -> None:
     ) as lines:
         async for line in lines:
             sub._forward_child_line(run, line)
+
+
+async def _run_turn(agent: Agent, run: SubagentRun, coro: Coroutine[Any, Any, None]) -> None:
+    """One model turn as a task of its own: it can be cut short while the run goes on."""
+    turn = agent.turn = asyncio.ensure_future(coro)
+    try:
+        await asyncio.wait({turn})
+    finally:
+        agent.turn = None
+        if not turn.done():
+            # The run itself was cancelled.
+            turn.cancel()
+            await asyncio.wait({turn})
+    if turn.cancelled():
+        run.outcome.mark_aborted(partial_text=run.outcome.best_available_text())
+    else:
+        turn.result()
+
+
+async def _cut_short(agent: Agent) -> None:
+    """Drop the step an agent is in. Its run goes on with what waits for it, and a lead's team works on."""
+    from valkade_backend.llm.http_transport import abort_in_flight_llm_requests
+
+    turn, child = agent.turn, agent.child
+    if turn is None:
+        return
+    agent.cut = True
+    child.abort_event.set()
+    if child.agent_pause_event is not None:
+        # It waits for the user's answer to a card, which goes with the step.
+        child.agent_pause_event.set()
+    if sub.claude_cli_turn_open(agent.id):
+        sub._publish({'type': 'subagent_claude_cli_abort', 'conversation_id': agent.id})
+
+    async def reap() -> None:
+        _done, pending = await asyncio.wait({turn}, timeout=sub.SUBAGENT_STOP_GRACE_SEC)
+        if pending:
+            logger.warning('the step of agent %s did not end when interrupted; cancelling', agent.id)
+            turn.cancel()
+
+    sub._keep(asyncio.get_running_loop().create_task(reap()))
+    try:
+        await abort_in_flight_llm_requests(agent.id)
+    except Exception:
+        logger.debug("closing an interrupted agent's generation failed", exc_info=True)
+
+
+async def _after_cut(agent: Agent, run: SubagentRun) -> None:
+    """The dropped step has wound down: clear the way for the next turn and tell the agent."""
+    from valkade_backend.tools.run_command import stop_running_session_commands
+
+    stopped: list[str] = []
+    if run.outcome.state != AgentLoopOutcome.COMPLETED:
+        try:
+            stopped = await stop_running_session_commands(agent.id)
+        except Exception:
+            logger.debug("stopping an interrupted agent's commands failed", exc_info=True)
+        if _stopping(agent):
+            return
+        also = f' Commands that were still running were stopped: {", ".join(stopped)}.' if stopped else ''
+        _note_what_remains(agent, run, 'You were interrupted in the middle of a step to read what came in.', also)
+    _clear_abort(agent)
+    sub._publish({'type': 'agent_interrupted', 'conversation_id': agent.id})
+
+
+def _note_what_remains(agent: Agent, run: SubagentRun, why: str, also: str = '') -> None:
+    unsaved = run.outcome.uncommitted_text.strip()[-1_500:]
+    writing = f'\nYou were writing:\n"""\n{unsaved}\n"""' if unsaved else ''
+    queue_user_event_note(
+        agent.child, f'{why} Edits on disk and commands that ran remain; check the current state first.{also}{writing}'
+    )
 
 
 async def _after_turn(agent: Agent, run: SubagentRun) -> None:
@@ -930,11 +1021,7 @@ def _settle(agent: Agent, run: SubagentRun, finish: str) -> None:
             if finish == 'aborted'
             else f'Your last run failed ({(run.outcome.error_detail or "unknown error").strip()[:200]}).'
         )
-        unsaved = run.outcome.uncommitted_text.strip()[-1_500:]
-        writing = f'\nYou were writing:\n"""\n{unsaved}\n"""' if unsaved else ''
-        queue_user_event_note(
-            child, f'{why} Edits on disk and commands that ran remain; check the current state first.{writing}'
-        )
+        _note_what_remains(agent, run, why)
     if finish == 'error' and agent.kind == 'lead':
         # Nobody is left to read what its team sent it.
         for key, mail in list(agent.mail.items()):
@@ -979,8 +1066,11 @@ async def dismiss_agents(parent: SessionState) -> None:
 # ---------------------------------------------------------------------------
 
 
-async def message_agent(*, name: str, message: str) -> str:
-    """``message_agent`` for the calling agent. Goes in while the receiver works, or continues one that ended."""
+async def message_agent(*, name: str, message: str, interrupt: bool = False) -> str:
+    """``message_agent`` for the calling agent. Goes in while the receiver works, or continues one that ended.
+
+    ``interrupt`` (the assistant, and a lead to its members): drops the step the receiver is in.
+    """
     caller = _caller()
     if isinstance(caller, str):
         return caller
@@ -990,8 +1080,8 @@ async def message_agent(*, name: str, message: str) -> str:
         return 'Tool error: `message` is empty.'
     wanted = _clean(name).casefold()
 
-    def post(to: Agent | None, words: str, *, wake: bool = True) -> None:
-        _post(caller.parent_session_id, parent, sender, to, words, wake=wake)
+    def post(to: Agent | None, words: str, *, wake: bool = True, interrupts: bool = False) -> None:
+        _post(caller.parent_session_id, parent, sender, to, words, wake=wake, interrupts=interrupts)
 
     answer_comes = 'The answer reaches you by itself; if you cannot go on without it, end your turn.'
     if sender is None:
@@ -1030,7 +1120,13 @@ async def message_agent(*, name: str, message: str) -> str:
         )
     if sender is None and parent.front_user_turn:
         text = _with_user_words(text, parent)
-    post(to, text, wake=in_charge)
+    # A lead that waits for its team is in no step: a message ends the wait by itself.
+    interrupts = interrupt and in_charge and to.turn is not None and not to.waiting and not _stopping(to)
+    post(to, text, wake=in_charge, interrupts=interrupts)
+    if interrupts:
+        await _cut_short(to)
+        team = ' Its team works on; it decides what changes for them.' if to.kind == 'lead' else ''
+        return f'Sent. `{to.name}` drops the step it was in and goes on with your message.{team}'
     if to.run is not None:
         late = '' if in_charge else ' If it ends first, your message waits until it runs again.'
         return f'Sent. `{to.name}` reads it before its next step.{late}'
@@ -1129,6 +1225,9 @@ async def wait_for_agents(*, names: list[str] | None = None, timeout: float = 60
                 await wait_for_news(lead, timeout=left)
     if _stopping(lead):
         return 'You are being stopped.'
+    if lead.cut:
+        # What came in is for the next turn: nobody reads this result.
+        return 'You are being interrupted.'
     reports = sub.drain_subagent_reports(lead.child)
     if reports:
         lines = [sub.format_subagent_reports(reports, header='')]

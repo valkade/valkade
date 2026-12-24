@@ -44,7 +44,11 @@ def front_agent_block(project: str, *, tool_prefix: str = '') -> str:
           can decide, ask the user and pass the answer on.
         - Follow-up to work an agent did (a fix, a question, "go on"): send it to that agent with `{p}message_agent`,
           also when it has ended; it still knows all of it. Start a new agent only for new work.
-        - `{p}list_agents` shows who works on what. `{p}stop_agent` stops one, a lead together with its team.
+        - The user changes what an agent at work should do, or says it is on the wrong track: `{p}message_agent` with
+          `interrupt=true`. It drops the step it is in and goes on with your message; a lead's team works on. When the
+          user only adds something, leave `interrupt` out, and the agent reads it before its next step.
+        - `{p}list_agents` shows who works on what. `{p}stop_agent` ends the work of one, a lead's whole team with it:
+          for work that is no longer wanted.
         - You have no tools to edit files or run commands, and no setting changes that: do not ask the user for Editor mode.
         """
     ).strip()
@@ -75,7 +79,9 @@ def _lead_block(name: str, tool_prefix: str, max_members: int) -> str:
         - Reports and messages from members reach you by themselves. With nothing left to do but wait, end your turn or
           call `{p}wait_for_agents`; you go on as soon as something comes in. Do not poll.
         - Answer members' questions with `{p}message_agent`. The same call continues a member that has ended, with all it
-          knows: use it for fixes in that member's files instead of starting another. `{p}stop_agent` stops one.
+          knows: use it for fixes in that member's files instead of starting another. With `interrupt=true` a member at
+          work drops the step it is in for your message: use it when the plan changes for that member, not for
+          additions. `{p}stop_agent` stops one.
         - Check the result before you report: read what changed, and have a member run the tests.
         - If only the user can decide something, ask with `{p}message_agent(name="assistant")` and go on with the rest. If
           nothing can go on without the answer, end your turn; you are continued with it.

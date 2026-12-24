@@ -197,6 +197,44 @@ describe('what the agents do', () => {
     expect(getRecentConversationSummaries(10)).toEqual([]);
   });
 
+  it('drops the step of one that is interrupted, with its question, and shows the next', async () => {
+    start(ONE);
+    own(ONE, { type: 'chunk', delta: 'Painting it red' });
+    tool(ONE, 'running');
+    noteSubagentCard(ASSISTANT_CONVERSATION_ID, ONE, { channel: 'message-accept-command', payload: { requestId: 'r1' } });
+    expect(listed(ONE).state).toBe('waiting');
+    send({
+      type: 'agent_message',
+      parent_conversation_id: ASSISTANT_CONVERSATION_ID,
+      message_id: 'm1',
+      from: 'assistant',
+      to: ONE,
+      kind: 'message',
+      text: 'Blue.',
+      interrupts: true,
+    });
+    expect(listed(ONE)).toMatchObject({ state: 'working', activity: '' });
+    expect(agents.list().exchanges.at(-1)).toMatchObject({ id: 'm1', interrupts: true });
+    // The dropped step winds down unseen, but what it changed counts.
+    own(ONE, { type: 'chunk', delta: ' all over' });
+    noteSubagentCard(ASSISTANT_CONVERSATION_ID, ONE, { channel: 'message-accept-command', payload: { requestId: 'r2' } });
+    write(ONE, 'a', 'x.txt', null, 'red');
+    send({ type: 'agent_interrupted', conversation_id: ONE });
+    expect(listed(ONE).state).toBe('working');
+    expect((await agents.detail(ONE))?.writing).toBe('');
+    own(ONE, { type: 'chunk', delta: 'It is blue.' });
+    expect((await agents.detail(ONE))?.writing).toBe('It is blue.');
+    await finishRun(ONE);
+    expect((await agents.detail(ONE))?.files.map((f) => f.relativePath)).toEqual(['x.txt']);
+    expect(getConversationById(ONE)?.messages.map((m) => ('text' in m ? [m.role, m.text] : []))).toEqual([
+      ['user', TASK],
+      ['assistant', 'Painting it red'],
+      ['user', 'Blue.'],
+      ['assistant', 'It is blue.'],
+    ]);
+    expect(log.map((e) => e.text)).toEqual(['Handed "Scout" a task in Alpha.', '"Scout" finished.']);
+  });
+
   it('says that a lead with nothing to do itself waits for its team', () => {
     start(ONE, { agent_kind: 'lead' });
     tool(ONE, 'running');

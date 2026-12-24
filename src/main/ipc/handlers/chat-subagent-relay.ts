@@ -259,6 +259,13 @@ export function createSubagentRelay(rendererFor: (parentConversationId: string) 
         case 'subagent_continued':
           resume(parsed.conversationId);
           return true;
+        case 'agent_interrupted': {
+          const child = children.get(parsed.conversationId);
+          if (child) {
+            rendererFor(child.parentConversationId)('agent-interrupted', parsed.conversationId);
+          }
+          return true;
+        }
         case 'agent_message': {
           const { type: _type, ...message } = parsed;
           if (!isConversationDeleted(message.parentConversationId)) {

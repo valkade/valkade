@@ -136,6 +136,8 @@ export interface AssistantAgentExchange {
   to: string;
   /** `task`: what started the agent. `report`: what it came back with. `message`: anything between. */
   kind: 'task' | 'message' | 'report';
+  /** The receiver dropped the step it was in for it. */
+  interrupts?: true;
 }
 
 /** One agent opened up. */

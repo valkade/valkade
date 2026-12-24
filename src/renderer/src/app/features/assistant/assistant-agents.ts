@@ -160,6 +160,10 @@ export function exchangeHeading(
     if (exchange.from === agent.id) return `What it sent ${nameOf(exchange.to)}`;
     return mine ? 'What I sent' : `What ${nameOf(exchange.from)} sent`;
   }
+  if (exchange.interrupts) {
+    const by = mine ? 'I' : exchange.from === agent.id ? 'It' : nameOf(exchange.from);
+    return `${by} interrupted ${exchange.to === agent.id ? 'it' : nameOf(exchange.to)}`;
+  }
   if (mine) return exchange.to === agent.id ? 'I sent' : `I sent to ${nameOf(exchange.to)}`;
   if (exchange.kind === 'report' && exchange.from === agent.id) {
     return toMe ? 'Its report to me' : `Its report to ${nameOf(exchange.to)}`;

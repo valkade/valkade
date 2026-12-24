@@ -77,6 +77,19 @@ async def message_agent_tool(
     return await assistant_agents.message_agent(name=name, message=message)
 
 
+@tool(MESSAGE_AGENT_NAME, description=message_agent_tool.description)
+async def message_or_interrupt_agent_tool(
+    name: Annotated[str, 'who it is for'],
+    message: Annotated[str, 'what to say; it stands alone'],
+    interrupt: Annotated[
+        bool,
+        'drop the step the agent is in and read this now; for a change of course or something it must not go on '
+        'with, not for additions',
+    ] = False,
+) -> str:
+    return await assistant_agents.message_agent(name=name, message=message, interrupt=interrupt)
+
+
 @tool(
     STOP_AGENT_NAME,
     description=describe('Stop an agent and get what it has so far', shape='a lead stops with its whole team'),
@@ -120,9 +133,9 @@ def agent_tools(kind: str) -> list[Any]:
     """The tools the assistant (``front``) or one of its agents has for the others."""
     if kind not in _MESSAGE_SHAPE:
         return []
-    message = message_agent_tool.model_copy(
-        update={'description': describe(message_agent_tool.description, shape=_MESSAGE_SHAPE[kind])}
-    )
+    # Only who is in charge of an agent may interrupt it.
+    message = message_or_interrupt_agent_tool if kind in ('front', 'lead') else message_agent_tool
+    message = message.model_copy(update={'description': describe(message.description, shape=_MESSAGE_SHAPE[kind])})
     if kind == 'solo':
         return [message]
     if kind == 'member':

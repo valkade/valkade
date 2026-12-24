@@ -68,6 +68,8 @@ interface AgentRecord {
   outcome: SubagentOutcome | null;
   /** It did something since it was last started: it no longer waits for a free slot. */
   begun: boolean;
+  /** Interrupted: what still comes of the step it dropped is not shown. */
+  interrupted: boolean;
   version: number;
   /** As last listed, to tell when a card came or went. */
   state: AssistantAgentState;
@@ -119,6 +121,16 @@ export class AssistantAgents {
       // A late word of a run that is over.
       return true;
     }
+    if (channel === 'agent-interrupted') {
+      agent.interrupted = false;
+      // One more may have come while the step wound down.
+      forgetCardsOfSubagent(agent.id);
+      agent.version++;
+      return true;
+    }
+    if (agent.interrupted && channel !== 'message-done') {
+      return true;
+    }
     agent.begun = true;
     agent.version++;
     if (channel === 'message-done') {
@@ -147,6 +159,7 @@ export class AssistantAgents {
       endedAt: null,
       outcome: null,
       begun: false,
+      interrupted: false,
       version: 1,
       state: 'queued',
       runs: [],
@@ -176,6 +189,7 @@ export class AssistantAgents {
     agent.endedAt = null;
     agent.outcome = null;
     agent.begun = false;
+    agent.interrupted = false;
     agent.version++;
     this.addRun(agent, userMessageId);
     return true;
@@ -196,18 +210,37 @@ export class AssistantAgents {
     });
   }
 
-  private message({ messageId, from, to, kind, text }: AgentMessageEvent): void {
+  private message({ messageId, from, to, kind, text, interrupts }: AgentMessageEvent): void {
     if (this.exchanges.some((e) => e.id === messageId)) {
       return;
     }
-    this.exchanges.push({ id: messageId, at: new Date().toISOString(), from, to, kind, text });
+    this.exchanges.push({ id: messageId, at: new Date().toISOString(), from, to, kind, text, ...(interrupts ? { interrupts } : {}) });
     this.touch(from);
     this.touch(to);
     if (kind === 'report' && to === ASSISTANT_AGENT_ID) {
       this.reported.add(from);
     }
-    if (this.agents.has(to)) {
+    const receiver = this.agents.get(to);
+    if (receiver && interrupts) {
+      this.dropStep(receiver);
+    }
+    if (receiver) {
       this.saveMessage(to, { role: 'user', id: messageId, text, fromAgent: true });
+    }
+  }
+
+  /** It was interrupted: keep what it wrote so far, and nobody needs to answer what it asked. */
+  private dropStep(agent: AgentRecord): void {
+    forgetCardsOfSubagent(agent.id);
+    const run = agent.runs[agent.runs.length - 1];
+    if (!run || agent.outcome || agent.interrupted) {
+      return;
+    }
+    agent.interrupted = true;
+    const { text } = run.reply.finish('aborted');
+    run.reply = new ReplyAccumulator();
+    if (text) {
+      this.saveMessage(agent.id, { role: 'assistant', text, endedEarly: 'interrupted' });
     }
   }
 
@@ -314,9 +347,9 @@ export class AssistantAgents {
     const waiting = subagentsWithCards();
     const exchanges: AssistantAgentExchange[] = [];
     for (let i = this.exchanges.length - 1; i >= 0 && exchanges.length < LISTED_EXCHANGES; i--) {
-      const { id, at, from, to, kind } = this.exchanges[i]!;
-      if ([from, to].every((side) => side === ASSISTANT_AGENT_ID || shown.has(side))) {
-        exchanges.push({ id, at, from, to, kind });
+      const { text: _text, ...exchange } = this.exchanges[i]!;
+      if ([exchange.from, exchange.to].every((side) => side === ASSISTANT_AGENT_ID || shown.has(side))) {
+        exchanges.push(exchange);
       }
     }
     return {

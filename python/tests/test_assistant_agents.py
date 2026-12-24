@@ -578,6 +578,125 @@ async def test_an_agent_goes_on_after_its_report_and_after_a_stop_with_what_it_k
     assert order == ['agent_message', 'agent_message', 'subagent_continued', 'agent_message', 'agent_message', 'subagent_continued', 'agent_message']
 
 
+def _interrupts(bus: BusTap, agent: Agent) -> list[str]:
+    """What interrupted the agent and when that was through, in order."""
+    out = []
+    for e in bus.events():
+        if e['type'] == 'agent_message' and e['to'] == agent.id and e.get('interrupts'):
+            out.append('told')
+        elif e['type'] == 'agent_interrupted' and e['conversation_id'] == agent.id:
+            out.append('through')
+    return out
+
+
+async def test_an_interrupted_agent_drops_its_step_and_goes_on_in_the_same_run(assistant, bus, use_model) -> None:
+    model = use_model(
+        AgentScripts(
+            scripts={'fix': [(AIMessage(content='Painting it red'), _HANG), AIMessage(content='It is blue now.')]}
+        )
+    )
+    assistant_agents.begin_front_turn(assistant, project=None, connection=None, user_text='no, blue!')
+    await _call_as(SID, lambda: assistant_agents.start_agent(task='Paint it red.', name='fix'))
+    await _wait_for(lambda: 'Painting' in bus.child_text('fix'))
+    fix = _agent(assistant, 'fix')
+    run = fix.run
+    said = await _call_as(SID, lambda: assistant_agents.message_agent(name='fix', message='Blue.', interrupt=True))
+    assert said == 'Sent. `fix` drops the step it was in and goes on with your message.'
+    await _wait_for(lambda: bus.finished('fix'))
+    assert run is not None and run.finish == 'completed'
+    seen = _texts(model.views('fix')[1])
+    assert any('Paint it red.' in t for t in seen)
+    note = next(t for t in seen if 'You were interrupted in the middle of a step' in t)
+    assert 'Painting' in note
+    assert "Message from the assistant:\nBlue.\n\nThe user's latest message, word for word:\nno, blue!" in seen[-1]
+    # Not stopped: one run, one end, one report.
+    kinds = [e['type'] for e in bus.of(fix.id) if e['type'] not in ('subagent_event', 'agent_interrupted')]
+    assert kinds == ['subagent_started', 'subagent_finished'] and bus.finished('fix') == 'completed'
+    assert [m['text'] for m in _messages(bus, 'report')] == ['It is blue now.']
+    assert _interrupts(bus, fix) == ['told', 'through']
+
+
+async def test_an_interrupted_lead_keeps_its_team_at_work(assistant, bus, use_model) -> None:
+    gate = asyncio.Event()
+    model = use_model(
+        AgentScripts(
+            scripts={
+                'boss': [
+                    AIMessage(content='', tool_calls=[_start('m1', 'one', 'part one')]),
+                    (AIMessage(content='Planning the wrong thing'), _HANG),
+                    AIMessage(content='Waiting for one.'),
+                    AIMessage(content='The team is done.'),
+                ],
+                'one': [(AIMessage(content='One is done.'), gate)],
+            }
+        )
+    )
+    assistant_agents.begin_front_turn(assistant, project=None, connection=None, user_text=None)
+    await _call_as(SID, lambda: assistant_agents.start_agent(task='Big job.', name='boss', team=True))
+    await _wait_for(lambda: 'Planning' in bus.child_text('boss') and model.views('one'))
+
+    def tell(sid: str, name: str, message: str) -> Any:
+        return _call_as(sid, lambda: assistant_agents.message_agent(name=name, message=message, interrupt=True))
+
+    assert 'Its team works on' in await tell(SID, 'boss', 'Other plan.')
+    boss = _agent(assistant, 'boss')
+    await _wait_for(lambda: boss.waiting)
+    assert bus.finished('one') is None and bus.finished('boss') is None
+    # In a wait there is no step to drop, and a message ends the wait anyway.
+    gate.set()
+    await _wait_for(lambda: bus.finished('boss') == 'completed')
+    assert _interrupts(bus, boss) == ['told', 'through']
+    assert bus.finished('one') == 'completed' and [m['to'] for m in _messages(bus, 'report')] == [boss.id, 'assistant']
+
+
+async def test_only_who_is_in_charge_can_interrupt(assistant, bus, use_model) -> None:
+    from valkade_backend.tools.agent_tools import agent_tools
+
+    def args(kind: str) -> set[str]:
+        return next(set(t.args) for t in agent_tools(kind) if t.name == 'message_agent')
+
+    assert 'interrupt' in args('front') & args('lead')
+    assert not {'interrupt'} & (args('member') | args('solo'))
+    hang = [(AIMessage(content='Working on'), _HANG)]
+    use_model(AgentScripts(scripts={n: list(hang) for n in ('boss', 'one', 'two')}))
+    assistant_agents.begin_front_turn(assistant, project=None, connection=None, user_text=None)
+    await _call_as(SID, lambda: assistant_agents.start_agent(task='t', name='boss', team=True))
+    boss = _agent(assistant, 'boss')
+    for name in ('one', 'two'):
+        await _call_as(boss.id, lambda n=name: assistant_agents.start_agent(task='t', name=n))
+    one, two = _agent(assistant, 'one'), _agent(assistant, 'two')
+    await _wait_for(lambda: 'Working' in bus.child_text('one'))
+    await _call_as(two.id, lambda: assistant_agents.message_agent(name='one', message='hey', interrupt=True))
+    assert not one.cut and not _interrupts(bus, one)
+    await subagents.stop_subagents(assistant)
+
+
+async def test_a_step_that_does_not_end_when_interrupted_is_cancelled(
+    assistant, bus, use_model, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+
+    async def deaf(agent: Agent, run: Any, text: str) -> None:
+        calls.append(text)
+        if len(calls) == 1:
+            await asyncio.Future()
+        run.outcome.mark_completed(final_text='Done.', partial_text='')
+
+    monkeypatch.setattr(assistant_agents, '_stream_turn', deaf)
+    monkeypatch.setattr(subagents, 'SUBAGENT_STOP_GRACE_SEC', 0.05)
+    use_model(AgentScripts(scripts={}))
+    assistant_agents.begin_front_turn(assistant, project=None, connection=None, user_text=None)
+    await _call_as(SID, lambda: assistant_agents.start_agent(task='t', name='fix'))
+    await _wait_for(lambda: calls)
+    fix = _agent(assistant, 'fix')
+    for message in ('One.', 'Two.'):
+        await _call_as(SID, lambda m=message: assistant_agents.message_agent(name='fix', message=m, interrupt=True))
+    await _wait_for(lambda: bus.finished('fix') == 'completed')
+    # Both messages came, in order, in one go.
+    assert len(calls) == 2 and calls[1].index('One.') < calls[1].index('Two.')
+    assert _interrupts(bus, fix) == ['told', 'told', 'through']
+
+
 async def test_an_agent_stopped_before_it_began_gets_its_task_when_it_goes_on(
     assistant, settings, bus, use_model
 ) -> None:
@@ -1207,6 +1326,44 @@ async def test_messages_to_claude_code_go_to_its_process_or_to_its_next_run(assi
     subagents.complete_claude_cli_subagent(fix.id, final_text='Did three.')
     await _wait_for(lambda: _count(bus, fix.id, 'subagent_finished') == 2)
     assert _count(bus, fix.id, 'subagent_continued') == 1 and len(_messages(bus, 'message')) == 3
+
+
+async def test_interrupting_claude_code_ends_its_process_and_resumes_its_session(assistant, claude, bus) -> None:
+    fix = await _claude_agent(assistant, bus)
+
+    def tell(message: str, **options: Any) -> Any:
+        return _call_as(SID, lambda: assistant_agents.message_agent(name='fix', message=message, **options))
+
+    await tell('Also this.')
+    [unread] = _live_messages(bus, fix.id)
+    await tell('No, that.', interrupt=True)
+    # It does not go to the process that is being ended.
+    assert len(_live_messages(bus, fix.id)) == 1 and _count(bus, fix.id, 'subagent_claude_cli_abort') == 1
+    assert _interrupts(bus, fix) == ['told']
+    assistant_agents.return_undelivered(fix.id, unread['message_id'])
+    subagents.complete_claude_cli_subagent(fix.id, outcome='aborted', partial_text='Halfway')
+    await _wait_for(lambda: len(_runs(bus, fix.id)) == 2)
+    again = _runs(bus, fix.id)[1]
+    assert again['resume'] is True and 'You were interrupted in the middle of a step' in again['task']
+    assert 'Also this.' in again['task'] and 'No, that.' in again['task']
+    assert _interrupts(bus, fix) == ['told', 'through'] and bus.finished('fix') is None
+    subagents.complete_claude_cli_subagent(fix.id, final_text='Did that.')
+    await _wait_for(lambda: bus.finished('fix') == 'completed')
+    assert [m['text'] for m in _messages(bus, 'report')] == ['Did that.']
+
+
+async def test_what_interrupts_a_waiting_claude_code_lead_is_not_lost_in_the_ended_call(assistant, claude, bus) -> None:
+    boss = await _claude_agent(assistant, bus, 'boss', team=True)
+    await _call_as(boss.id, lambda: assistant_agents.start_agent(task='part', name='one'))
+    await _wait_for(lambda: _runs(bus, _agent(assistant, 'one').id))
+    # The lead is in a step, and only then asks to wait: the message is for the process that comes next.
+    await _call_as(SID, lambda: assistant_agents.message_agent(name='boss', message='Other plan.', interrupt=True))
+    text = await asyncio.wait_for(_bridge_call(_child_headers(boss), 'wait_for_agents'), timeout=5)
+    assert text == 'You are being interrupted.'
+    subagents.complete_claude_cli_subagent(boss.id, outcome='aborted', partial_text='x')
+    await _wait_for(lambda: len(_runs(bus, boss.id)) == 2)
+    assert 'Other plan.' in _runs(bus, boss.id)[1]['task']
+    assert bus.finished('one') is None and not _count(bus, _agent(assistant, 'one').id, 'subagent_claude_cli_abort')
 
 
 async def test_a_claude_code_agent_that_never_answered_starts_over_with_its_task(assistant, claude, bus) -> None:
